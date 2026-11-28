@@ -1347,3 +1347,25 @@ async fn a_wildcard_event_is_not_a_statically_resolved_topic_so_its_arrows_are_d
         "{text}"
     );
 }
+
+#[tokio::test]
+async fn an_engine_heuristic_site_starts_a_dashed_chain() {
+    // Go consumers anchored on a constructor are an inference of the engine (`heuristic`), though
+    // the Go reader names its broker: the first arrow is dashed, and so is everything after it.
+    let state = state_for("examples/eda/layered-go");
+    let text = call(
+        &state,
+        json!({ "event": "orders.placed", "direction": "downstream" }),
+    )
+    .await;
+    assert_mermaid_sane(&text);
+    for line in [
+        r#"n0(["kafka:orders.placed"]):::mm_centre"#,
+        "n0 -.-> n1",
+        r#"n1 -.->|"? 2 calls"| n2"#,
+        r#"n3 -.->|"?"| n4"#,
+        r#"n5 -.->|"?"| n6"#,
+    ] {
+        assert!(has_line(&text, line), "missing `{line}` in\n{text}");
+    }
+}
