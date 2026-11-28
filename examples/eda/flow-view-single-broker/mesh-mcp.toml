@@ -1,0 +1,14 @@
+# Fixture: `orders` exists on Kafka only. One consumer is a NestJS @EventPattern whose file names
+# no broker (its broker is not recorded by the extractor), one is a Go Kafka reader (known).
+# 9.0 T13 flow view: the unknown site is a dashed guess even with a single broker.
+[workspace]
+name = "flow-view-single-broker"
+version = "1.0.0"
+roots = ["."]
+exclude_patterns = ["**/node_modules/**"]
+
+[engines.docs]
+enabled = true
+
+[engines.contracts]
+enabled = true

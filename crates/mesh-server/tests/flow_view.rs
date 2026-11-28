@@ -1136,7 +1136,7 @@ async fn an_unknown_broker_site_joins_a_qualified_event_as_a_dashed_guess() {
     assert_eq!(edge_style(&kafka, "n0", "n8"), Some("-.->"), "{kafka}");
     assert_eq!(edge_style(&kafka, "n0", "n4"), Some("-->"), "{kafka}");
     assert!(
-        kafka.contains("its arrows to a broker-qualified event are dashed"),
+        kafka.contains("joins an event of a known broker by name only"),
         "{kafka}"
     );
     // Bare name: the unknown site hangs off EVERY broker's centre, always dashed.
@@ -1189,4 +1189,139 @@ async fn over_long_and_non_ascii_names_are_printed_as_the_marker_not_echoed() {
         );
         assert!(!text.contains(name), "{text}");
     }
+}
+
+#[tokio::test]
+async fn a_weak_first_link_stays_weak_down_the_whole_chain_both_ways() {
+    let state = state_for("examples/eda/flow-view-unknown-hop");
+    // Downstream: the NestJS consumer of `orders` (broker not named in its file) joins the Kafka
+    // channel by name; every arrow after that guess is dashed, across the hop boundary too.
+    let down = call(
+        &state,
+        json!({ "event": "kafka:orders", "direction": "downstream" }),
+    )
+    .await;
+    assert_mermaid_sane(&down);
+    for line in [
+        "n0 -.-> n1",
+        r#"n1 -.->|"1 call"| n2"#,
+        "n2 -.-> n3",
+        "n3 -.-> n4",
+    ] {
+        assert!(has_line(&down, line), "missing `{line}` in\n{down}");
+    }
+    let down_detail = call(
+        &state,
+        json!({ "event": "kafka:orders", "direction": "downstream", "detail": true }),
+    )
+    .await;
+    assert_mermaid_sane(&down_detail);
+    for line in ["n0 -.-> n1", "n1 -.-> n2", "n2 -.-> n3", "n3 -.-> n4"] {
+        assert!(
+            has_line(&down_detail, line),
+            "missing `{line}` in\n{down_detail}"
+        );
+    }
+    // Upstream: the chain runs outwards from the centre; the arrow into `kafka:orders` is the
+    // guess, so the producers beyond it are dashed too, on both brokers' events.
+    let up = call(
+        &state,
+        json!({ "event": "kafka:invoice.created", "direction": "upstream" }),
+    )
+    .await;
+    assert_mermaid_sane(&up);
+    for line in [
+        "n1 --> n0",
+        r#"n2 -->|"1 call"| n1"#,
+        "n3 -.-> n2",
+        "n4 -.-> n2",
+        "n5 -.-> n3",
+        "n6 -.-> n4",
+    ] {
+        assert!(has_line(&up, line), "missing `{line}` in\n{up}");
+    }
+    let up_detail = call(
+        &state,
+        json!({ "event": "kafka:invoice.created", "direction": "upstream", "detail": true }),
+    )
+    .await;
+    assert_mermaid_sane(&up_detail);
+    for line in [
+        "n1 --> n0",
+        "n2 --> n1",
+        "n3 -.-> n2",
+        "n5 -.-> n3",
+        "n6 -.-> n4",
+    ] {
+        assert!(
+            has_line(&up_detail, line),
+            "missing `{line}` in\n{up_detail}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_broker_site_is_dashed_even_when_one_broker_uses_the_name() {
+    let state = state_for("examples/eda/flow-view-single-broker");
+    let text = call(&state, json!({ "event": "orders" })).await;
+    assert_mermaid_sane(&text);
+    // The Kafka producer and the Go Kafka reader name their broker: solid. The NestJS consumer
+    // does not: a dashed guess.
+    for line in [
+        r#"n0(["kafka:orders"]):::mm_centre"#,
+        "n1 --> n0",
+        "n0 --> n2",
+        "n0 -.-> n3",
+    ] {
+        assert!(has_line(&text, line), "missing `{line}` in\n{text}");
+    }
+    assert!(
+        text.contains("| n2 | consumer | `consume NewOrderReader` | `ledger/consumer.go:5` |"),
+        "{text}"
+    );
+    assert!(
+        text.contains("| n3 | consumer | `consume orders` | `src/legacy.ts:7` |"),
+        "{text}"
+    );
+    assert!(
+        text.contains("A site whose own file does not name its broker"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn a_placeholder_default_is_drawn_dashed_and_a_credential_default_is_not_printed() {
+    let kafka = |topic: &str| {
+        format!(
+            "import {{ Kafka }} from 'kafkajs';\nconst kafka = new Kafka({{ clientId: 's', brokers: ['localhost:9092'] }});\nconst producer = kafka.producer();\nconst consumer = kafka.consumer({{ groupId: 'g' }});\nexport async function put(): Promise<void> {{\n  await producer.send({{ topic: '{topic}', messages: [] }});\n}}\nexport async function get(): Promise<void> {{\n  await consumer.subscribe({{ topic: '{topic}' }});\n}}\n"
+        )
+    };
+    // A plain default is the topic's name; the engine links it heuristic, so the arrows are
+    // dashed (the node keeps the normal style: the config origin is not recorded per event).
+    let (_d, state) = temp_workspace(&[("k.ts", &kafka("${K:ph_default}"))]);
+    let text = call(&state, json!({ "event": "ph_default" })).await;
+    assert_mermaid_sane(&text);
+    for line in [
+        r#"n0(["kafka:ph_default"]):::mm_centre"#,
+        "n1 -.-> n0",
+        "n0 -.-> n2",
+    ] {
+        assert!(has_line(&text, line), "missing `{line}` in\n{text}");
+    }
+    // A credential-shaped default is never printed: asking for the placeholder or for the value
+    // gives no match or the redaction marker, and the event is drawn under the marker.
+    let canary = format!("{}{}", "tok_", "a1b2c3d4e5f6a7b8");
+    let (_d2, state2) = temp_workspace(&[("k.ts", &kafka(&format!("${{K:{canary}}}")))]);
+    for ev in ["${K}", canary.as_str()] {
+        let text = call(&state2, json!({ "event": ev })).await;
+        assert!(!text.to_ascii_lowercase().contains(&canary), "{text}");
+    }
+    let drawn = call(&state2, json!({ "event": canary })).await;
+    assert!(
+        has_line(
+            &drawn,
+            r#"n0(["kafka:#91;REDACTED_SECRET: USE_ENV_OR_LO..."]):::mm_centre"#
+        ),
+        "{drawn}"
+    );
 }

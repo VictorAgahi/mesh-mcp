@@ -134,6 +134,9 @@ struct Builder<'a, 'g> {
     sites: HashMap<NodeId, usize>,
     edge_index: HashMap<(usize, usize), usize>,
     known_sites: HashSet<NodeId>,
+    /// The confidence of the arrow into each event a hop leads to, per `(hop id, event label)`:
+    /// the child hop starts from it (one running confidence per path), not from the engine's.
+    carry: HashMap<(String, String), EdgeConfidence>,
     marker_seen: HashSet<(usize, bool, String)>,
     totals: Totals,
 }
@@ -217,6 +220,7 @@ impl<'a, 'g> Builder<'a, 'g> {
             sites: HashMap::new(),
             edge_index: HashMap::new(),
             known_sites: input.graph.sites_with_known_broker(),
+            carry: HashMap::new(),
             marker_seen: HashSet::new(),
             totals: Totals::default(),
         };
@@ -235,7 +239,6 @@ impl<'a, 'g> Builder<'a, 'g> {
         if let Some(&i) = self.events.get(label) {
             return i;
         }
-        let qualified = split_qualified_topic_key(label).is_some();
         let (qualifier, rest) = match split_qualified_topic_key(label) {
             Some((b, bare)) => (b.slug(), bare),
             None => (
@@ -246,6 +249,9 @@ impl<'a, 'g> Builder<'a, 'g> {
                 label,
             ),
         };
+        // Qualified: a broker is known for the event (written in its name, or the only one that
+        // uses it). An unknown-broker site meeting such an event only joins it by name.
+        let qualified = qualifier != "?";
         let name = format!("{qualifier}:{}", shown_key(rest));
         let kind = if self.is_centre(label) {
             Kind::Centre
@@ -343,16 +349,38 @@ impl<'a, 'g> Builder<'a, 'g> {
         add_edge(&mut self.edges, &mut self.edge_index, from, to, conf, label);
     }
 
-    /// The confidence of attaching `site` to `evs`: a site whose broker is not statically known
-    /// that meets a broker-qualified event joins it by name only, a guess the engine makes
-    /// (heuristic, dashed) whatever label it gave it. A site known to be on several of the
-    /// events is on each of them.
+    /// The confidence of attaching `site` to `evs`, whatever the engine labelled it:
+    /// - a site whose own file does not name its broker, meeting an event with a known broker,
+    ///   joins it by name only (heuristic, dashed), even when one broker uses the name;
+    /// - an event whose name is a placeholder or a wildcard is not a statically resolved topic
+    ///   (heuristic).
+    /// A site known to be on several of the events is on each of them.
     fn join_conf(&self, site: &ContractNode, evs: &[usize]) -> EdgeConfidence {
-        if !self.known_sites.contains(&site.id) && evs.iter().any(|&e| self.nodes[e].qualified) {
+        let unknown_meets_known =
+            !self.known_sites.contains(&site.id) && evs.iter().any(|&e| self.nodes[e].qualified);
+        if unknown_meets_known || evs.iter().any(|&e| self.nodes[e].dynamic) {
             EdgeConfidence::Heuristic
         } else {
             EdgeConfidence::Exact
         }
+    }
+
+    /// Where a hop starts: the engine's chain confidence up to its parent, weakened by the
+    /// view's own overrides on the arrow that led here (see `carry`).
+    fn base_conf(&self, trace: &FlowTrace<'g>, hop: &mesh_core::FlowHop<'_>) -> EdgeConfidence {
+        let Some(parent) = hop.parent.and_then(|p| trace.hops.get(p)) else {
+            return EdgeConfidence::Exact;
+        };
+        let topic = hop
+            .steps
+            .first()
+            .and_then(|st| st.topic.as_deref())
+            .unwrap_or_default();
+        self.carry
+            .get(&(parent.id.clone(), topic.to_string()))
+            .map_or(parent.chain_confidence, |c| {
+                weakest(parent.chain_confidence, *c)
+            })
     }
 
     fn marker(&mut self, parent: usize, upstream: bool, kind: MarkKind, text: String) {
@@ -380,6 +408,8 @@ impl<'a, 'g> Builder<'a, 'g> {
         for nx in &hop.next {
             let evs = self.events_of(Some(&nx.topic));
             let conf = weakest(conf, self.join_conf(site, &evs));
+            self.carry
+                .insert((hop.id.clone(), nx.topic.to_string()), conf);
             for ev in evs {
                 if up {
                     self.edge(ev, from, conf, String::new());
@@ -469,6 +499,7 @@ impl<'a, 'g> Builder<'a, 'g> {
     /// Folds the forward trace: centre -> consumer -> calls -> producer -> event -> ...
     fn add_down(&mut self, trace: &FlowTrace<'g>) {
         let bounds = trace.bounds;
+        self.carry.clear();
         for hop in &trace.hops {
             let Some(start) = hop.steps.first() else {
                 continue;
@@ -480,10 +511,7 @@ impl<'a, 'g> Builder<'a, 'g> {
             };
             // The confidence so far: the chain up to this hop, then each step; every arrow at
             // or after a weaker step is at most that weak (the legend's weakest-arrow rule).
-            let mut cur = hop
-                .parent
-                .and_then(|p| trace.hops.get(p))
-                .map_or(EdgeConfidence::Exact, |h| h.chain_confidence);
+            let mut cur = self.base_conf(trace, hop);
             let first = self.site(start.node, Kind::Consumer);
             let evs = self.events_of(start.topic.as_deref());
             cur = weakest(
@@ -565,6 +593,7 @@ impl<'a, 'g> Builder<'a, 'g> {
     /// Folds the reverse trace: entry -> calls -> producer -> centre event, upstream first.
     fn add_up(&mut self, trace: &FlowTrace<'g>) {
         let bounds = trace.bounds;
+        self.carry.clear();
         for hop in &trace.hops {
             let Some(start) = hop.steps.first() else {
                 continue;
@@ -574,10 +603,7 @@ impl<'a, 'g> Builder<'a, 'g> {
             } else {
                 EdgeConfidence::Exact
             };
-            let mut cur = hop
-                .parent
-                .and_then(|p| trace.hops.get(p))
-                .map_or(EdgeConfidence::Exact, |h| h.chain_confidence);
+            let mut cur = self.base_conf(trace, hop);
             let producer = self.site(start.node, Kind::Producer);
             let evs = self.events_of(start.topic.as_deref());
             cur = weakest(
@@ -969,7 +995,7 @@ fn draw(g: &Builder<'_, '_>, limit: usize) -> Drawn {
 }
 
 /// The legend printed under every diagram.
-const LEGEND: &str = "*Legend: a rounded node is an event (broker-qualified: `kafka:orders`; `?:` = broker not statically known), the thick yellow one is the centre; a box is a code site (`name`, `path:line`); a slanted box is where a chain starts (a route, handler or schedule). Solid arrow = exact, dashed arrow = heuristic, dashed red arrow labelled `?` = ambiguous; a chain is as strong as its weakest arrow, so every arrow after a weaker one is at most that weak. A site whose broker is not statically known joins every channel of its name by name only: its arrows to a broker-qualified event are dashed. A dashed hexagon is NOT STATICALLY RESOLVED (the flow may continue at runtime: a runtime-built topic, a registry, an unindexed root); an orange stub is a bound (depth, fan-out, cap) that cut the walk, not an end. A dashed thick border (a `class ... mm_cycle` line) marks a node reached again by a cycle or a join, drawn once. The table gives each node's name in full up to 160 characters (a longer one is cut and says its length); a name or key that is not a plain name is replaced by the redaction marker, a long or non-ASCII one included.*\n";
+const LEGEND: &str = "*Legend: a rounded node is an event (broker-qualified: `kafka:orders`; `?:` = broker not statically known), the thick yellow one is the centre; a box is a code site (`name`, `path:line`); a slanted box is where a chain starts (a route, handler or schedule). Solid arrow = exact, dashed arrow = heuristic, dashed red arrow labelled `?` = ambiguous; a chain is as strong as its weakest arrow, so every arrow after a weaker one is at most that weak. A site whose own file does not name its broker (a NestJS `@EventPattern`, for example) joins an event of a known broker by name only, even when one broker uses the name: its arrow to that event is dashed. A dashed hexagon is NOT STATICALLY RESOLVED (the flow may continue at runtime: a runtime-built topic, a registry, an unindexed root); an orange stub is a bound (depth, fan-out, cap) that cut the walk, not an end. A dashed thick border (a `class ... mm_cycle` line) marks a node reached again by a cycle or a join, drawn once. The table gives each node's name in full up to 160 characters (a longer one is cut and says its length); a name or key that is not a plain name is replaced by the redaction marker, a long or non-ASCII one included.*\n";
 
 /// Renders the flow view: the header, the diagram, the legend, the table of full names and the
 /// notes. Output stays under the 48 KB cap by halving the node cap until it fits.

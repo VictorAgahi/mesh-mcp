@@ -715,10 +715,13 @@ view does not walk the graph a second time.
   (`kafka:orders`), matched exactly like `trace_flow` matches a topic. A bare name used on several
   brokers draws one centre per broker, and brokers never join: a Kafka consumer that calls a
   bridge publishing the same name on RabbitMQ reaches a RabbitMQ event node of its own, never the
-  Kafka centre (`examples/eda/flow-view-crossbroker`). A site whose broker is not statically known
-  (a NestJS `@EventPattern`, a declarative pattern) joins every channel of its name, as everywhere
-  in MeshMCP, and its arrows to a broker-qualified event are drawn dashed (a guess by name, not an
-  exact link). A name that only matches several DIFFERENT events by substring (`order` against
+  Kafka centre (`examples/eda/flow-view-crossbroker`). A site whose own file does not name its
+  broker (a NestJS `@EventPattern`, a declarative pattern: the extractor records no broker for
+  it) joins every channel of its name, as everywhere in MeshMCP, and its arrow to an event of a
+  known broker is drawn dashed (a guess by name, not an exact link), even when only one broker
+  uses the name; `trace_flow` may still print such a join as `exact`, the view does not. A site
+  that names its broker (a kafkajs or Go Kafka client, an amqplib channel) is exact.
+  A name that only matches several DIFFERENT events by substring (`order` against
   `order.requested`, `order.shipped`, `orders.archive`) is not one event: nothing is drawn, the
   answer is `ambiguous event: N events match` with a table (key, broker, producer and consumer
   site counts, at most 20 rows and the rest counted) and asks for the exact key. Every event node
@@ -729,19 +732,27 @@ view does not walk the graph a second time.
 - **Arrows**: solid = exact, dashed = heuristic, dashed red labelled `?` = ambiguous. A chain is as
   strong as its weakest link: once a hop is heuristic or ambiguous (the same-file rule, an
   ambiguous call, an unknown-broker join) every arrow after it, down the chain from the event,
-  carries at most that confidence, exactly like `trace_flow`'s "chain" confidence. When two paths
-  reach the same arrow, the weaker one is drawn. By default the calls between a consumer and the publish it reaches fold into
+  carries at most that confidence, exactly like `trace_flow`'s "chain" confidence. The chain confidence
+  runs across hop boundaries: an arrow into an event, and every arrow of the hops that continue
+  from it, carry the weakest confidence of the path from the centre (a dashed guess at the first
+  link keeps the whole chain dashed, both upstream and downstream, with `detail` on or off). When
+  two paths reach the same arrow, the weaker one is drawn. By default the calls between a consumer and the publish it reaches fold into
   the arrow label (`3 calls`; `same file` for the legacy same-file rule); `detail: true` draws
   every call as a node (it costs nodes).
 - **Not a dead end**: where the engine finds no continuation the diagram draws a dashed hexagon,
   `not statically resolved: no consumer found` / `no producer found` / `no publish found` / `no entry
   found` (a runtime-built topic, a registry or an unindexed root may continue the flow). A topic
-  whose name is a `${PLACEHOLDER}` or a wildcard is itself drawn with that dashed style. A bound
+  whose name is a `${PLACEHOLDER}` or a wildcard is itself drawn with that dashed style, and the
+  arrows into it are dashed. Limit: a placeholder that has a default (`${K:ph_default}`) is indexed
+  under the default's name with a heuristic link, so its arrows are dashed but the event node keeps
+  the normal style, because the index does not record per event that a name came from
+  configuration; a default that is not a plain name is removed before indexing and a
+  credential-shaped one is printed as the redaction marker. A bound
   that cut the walk is an orange stub that names it (`1 consumer(s) not expanded: depth limit (1)`,
   `+9 more consumer site(s) not followed (fan_out 3)`, `call depth limit (6)`), followed by a
   **Depth limit reached** / **Fan-out cap** / **Call depth limit reached** note, never as a chain end.
 - **Cycles and joins** are drawn once: the event or site that is reached again keeps one node, the
-  edge back to it is drawn, and the node gets a dashed thick border (`class nN revisit`).
+  edge back to it is drawn, and the node gets a dashed thick border (`class nN mm_cycle`).
 - **Bounds** (all in the schema; larger values are clamped and the header shows the value used):
   `hops_up` / `hops_down` 1-5 (default 2 each; one level is one consumer or producer hop through a
   topic), `fan_out` 1-50 (default 20, per node), `limit` 1-200 nodes (default 60). The node cap
