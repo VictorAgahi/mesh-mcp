@@ -1146,6 +1146,7 @@ impl ContractGraph {
                 confidence,
                 via,
                 broker: None,
+                channel_named: false,
             });
         }
 
@@ -1224,21 +1225,23 @@ impl ContractGraph {
                 let via = (role == ImpactRole::Producer)
                     .then(|| self.enclosing_declaration(node))
                     .flatten();
+                let broker = self.row_broker(
+                    node,
+                    match role {
+                        ImpactRole::Producer => Some(true),
+                        ImpactRole::Consumer => Some(false),
+                        _ => None,
+                    },
+                    &site_masks,
+                );
                 rows.push(ImpactRow {
                     node,
                     role,
                     scope: Self::scope_of(node, &async_owners),
                     confidence: self.async_match_confidence(node, &target_lc),
                     via,
-                    broker: self.row_broker(
-                        node,
-                        match role {
-                            ImpactRole::Producer => Some(true),
-                            ImpactRole::Consumer => Some(false),
-                            _ => None,
-                        },
-                        &site_masks,
-                    ),
+                    broker,
+                    channel_named: broker.is_some() && self.named_after_channel(node),
                 });
             }
         }

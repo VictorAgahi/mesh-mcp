@@ -425,6 +425,10 @@ pub struct ImpactRow<'g> {
     /// name already carries it), for a site whose broker is not statically known, and for a
     /// site known on several brokers.
     pub broker: Option<Broker>,
+    /// With `broker`: the site is named after its channel (`orders`), so the renderer writes
+    /// `kafka:orders`; a function or class (`startBilling`) is written `startBilling (kafka)`,
+    /// which no reader takes for a channel name.
+    pub channel_named: bool,
 }
 
 /// Impact matrix of a change to a gRPC method/service or an async event

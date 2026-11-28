@@ -881,7 +881,10 @@ impl MarkdownFormatter {
                 row.scope.label(),
                 row.role.label(),
                 Self::code_cell(&match row.broker {
-                    Some(b) => mesh_core::qualified_topic_key(b, &row.node.name),
+                    Some(b) if row.channel_named => {
+                        mesh_core::qualified_topic_key(b, &row.node.name)
+                    }
+                    Some(b) => format!("{} ({})", row.node.name, b.slug()),
                     None => row.node.name.to_string(),
                 }),
                 Self::code_cell(label_of(row.node.repo_id)),
@@ -1579,6 +1582,7 @@ mod tests {
                     confidence: mesh_core::EdgeConfidence::Heuristic,
                     via: None,
                     broker: None,
+                    channel_named: false,
                 })
                 .collect(),
         }

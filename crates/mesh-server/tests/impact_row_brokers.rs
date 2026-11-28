@@ -93,7 +93,7 @@ async fn csharp_producer_and_consumer_rows_keep_their_broker() {
     );
     assert_eq!(
         element(&t, "producer", "src/Brk/KafkaOrders.cs:11"),
-        "kafka:Send"
+        "Send (kafka)"
     );
 }
 
@@ -107,11 +107,11 @@ async fn one_name_on_six_brokers_gives_one_qualified_row_per_site() {
         ("producer", "src/sns.ts:6", "sns:orders"),
         ("producer", "src/nats.ts:5", "nats:orders"),
         ("producer", "src/redis.ts:6", "redis:orders"),
-        ("producer", "ledger/publisher.go:5", "kafka:NewOrderWriter"),
-        ("consumer", "src/sqs.ts:5", "sqs:pollOrders"),
-        ("consumer", "src/rabbit.ts:8", "rabbitmq:startFulfilment"),
-        ("consumer", "src/kafka.ts:12", "kafka:startBilling"),
-        ("consumer", "ledger/consumer.go:5", "kafka:NewOrderReader"),
+        ("producer", "ledger/publisher.go:5", "NewOrderWriter (kafka)"),
+        ("consumer", "src/sqs.ts:5", "pollOrders (sqs)"),
+        ("consumer", "src/rabbit.ts:8", "startFulfilment (rabbitmq)"),
+        ("consumer", "src/kafka.ts:12", "startBilling (kafka)"),
+        ("consumer", "ledger/consumer.go:5", "NewOrderReader (kafka)"),
     ] {
         assert_eq!(element(&t, role, loc), want, "{role} {loc}");
     }

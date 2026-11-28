@@ -197,6 +197,21 @@ impl ContractGraph {
             .flatten()
     }
 
+    /// Whether `node` is a site named after the channel it is registered on (a call site named
+    /// `orders` for topic `orders`), as opposed to a function or class that happens to publish or
+    /// consume (`startBilling`).
+    pub(super) fn named_after_channel(&self, node: &ContractNode) -> bool {
+        let keys = [
+            node.name.to_string(),
+            super::normalize_topic_key(&node.name),
+        ];
+        keys.iter().any(|key| {
+            [&self.topic_producers, &self.topic_consumers]
+                .into_iter()
+                .any(|m| m.get(key.as_str()).is_some_and(|ids| ids.contains(&node.id)))
+        })
+    }
+
     /// Every broker some site of `key` is known to talk to, as a mask.
     pub(super) fn known_brokers(&self, key: &str) -> u32 {
         [&self.producer_brokers, &self.consumer_brokers]
@@ -595,6 +610,16 @@ mod tests {
                 .find(|row| row.node.id == id && row.role.label() == role)
                 .map(|row| row.broker)
         };
+        // `orders` is named after its channel (`kafka:orders`); `relay` is a function, written
+        // `relay (kafka)`.
+        let named = |id: NodeId, role: &str| {
+            m.rows
+                .iter()
+                .find(|row| row.node.id == id && row.role.label() == role)
+                .map(|row| row.channel_named)
+        };
+        assert_eq!(named(k, "producer"), Some(true));
+        assert_eq!(named(relay, "consumer"), Some(false));
         assert_eq!(broker_of(k, "producer"), Some(Some(Broker::Kafka)));
         assert_eq!(broker_of(r, "producer"), Some(Some(Broker::RabbitMq)));
         assert_eq!(broker_of(relay, "consumer"), Some(Some(Broker::Kafka)));
