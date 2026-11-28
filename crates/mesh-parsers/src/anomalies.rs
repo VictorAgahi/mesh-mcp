@@ -82,7 +82,7 @@ pub fn shown_key(key: &str) -> String {
 }
 
 /// A type or field name that is safe to print (the shared name gate), else the redaction marker.
-fn shown_name(name: &str) -> String {
+pub(crate) fn shown_name(name: &str) -> String {
     if mesh_core::member_consts::name_is_printable(name)
         && !mesh_core::member_consts::identifier_is_credential_named(name)
     {
@@ -93,7 +93,7 @@ fn shown_name(name: &str) -> String {
 }
 
 /// `path:line` of a line in a file, relative to its root.
-fn file_line(
+pub(crate) fn file_line(
     file: &std::path::Path,
     repo_id: mesh_core::RepoId,
     line: u32,
@@ -108,7 +108,7 @@ fn file_line(
     }
 }
 
-fn confidence(c: EdgeConfidence) -> &'static str {
+pub(crate) fn confidence(c: EdgeConfidence) -> &'static str {
     match c {
         EdgeConfidence::Exact => "exact",
         EdgeConfidence::Heuristic => "heuristic",
