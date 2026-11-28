@@ -1204,8 +1204,7 @@ Bounds: at most 40 operations per direction on one channel (`x-mesh-operations-n
 the rest; when one channel alone would pass the page budget its operations are halved, down to one
 per direction, until it fits); the document of a page stays under 28 KB (a unit test pins 28 * 1024 bytes), so a page holds *at most* `limit` channels
 (default 20, 1 to 100) and fewer when the budget says so, never fewer than one. A page that is not
-the whole graph says `PARTIAL DOCUMENT`, the channel numbers it holds, how many are not in it and
-the `offset` of the next page (`x-mesh.partial`, `channels_not_shown_after`, `next_offset`); it is a
+the whole graph says `PARTIAL DOCUMENT` (`x-mesh.partial: true`) when any channel or operation is left out: the channel numbers it holds, how many channels are not in it and the `offset` of the next page (`channels_not_shown_after`, `next_offset`), `the last page` on the last one (no next page is named), and how many operations are not listed (`x-mesh.operations_not_listed`, and `x-mesh-operations-not-listed` on each channel: a channel with more than 40 sites per direction, or one the page budget cut, is never presented as complete; narrow with `scope`); it is a
 valid AsyncAPI 3.0 document of its own channels (every `$ref` resolves inside it). Output is sorted
 (pages follow the address order then the broker, and the map of a page is sorted by channel id; ids
 are assigned over the whole graph so a channel keeps its id on every page and under every scope) and
@@ -1213,11 +1212,16 @@ byte-identical across runs. `format: json` gives the same
 document as JSON; the YAML is written by the tool so that every string that a YAML 1.1 or 1.2
 parser could read as a boolean, null, number (`1_000`, `0x1F`, `1e3`, `.5`), sexagesimal or date
 (`no`, `on`, `y`, `~`, `1:30`, `2024-01-01`) is double-quoted, and only plain letters, digits and
-`_ - . /` starting with a letter are left bare (a test reads a document of such names back through
-serde_yaml and, where installed, Ruby's Psych). Topic and type names that are credential-shaped (the shared name gate; type and
-field names also `member_consts::identifier_is_credential_named`) that the gates refuse do not reach the document (see the residual under Known limits): a
-channel whose name fails the gate is counted as unresolved without its name, a type is `type name
-redacted`, a credential-shaped field is left out and counted (`x-mesh-fields-redacted`).
+`_ - . /` starting with a letter are left bare, and every character outside the YAML printable set or read as a line break by a YAML 1.1 parser (control characters, U+007F to U+009F, U+0085, U+2028, U+2029, U+FEFF, U+FFFE, U+FFFF and the like) is escaped (`\xNN`, `\uNNNN`, `\UNNNNNNNN`) (tests read documents of such names and file names with those characters back through
+serde_yaml and, where installed, Ruby's Psych, and check that the JSON form is the same data). Topic names (channel addresses, diff rows, the unresolved listing, declared and observed side) pass the shared
+name gate and then a stricter rule of this tool: a name holding a credential word (`password`, `token`,
+`secret`, `key`, ... by `member_consts::identifier_is_credential_named`) together with the `api` + `key` pair or
+a segment of four or more letters and digits holding a digit (`api_key_x`, `token-zq7731`,
+`${process.env.api_key_x}`) prints as `[REDACTED_SECRET: USE_ENV_OR_LOCAL_FALLBACK]` and is counted (in
+`x-mesh.not_statically_resolved.count` for the export, in a footer line for the diff); `password-reset-jobs`,
+`token-refresh-jobs`, `secretary-jobs` and `orders.created` stay names (tested). Type and field names use
+`identifier_is_credential_named` alone: a type is `type name redacted`, a credential-shaped field is left out and
+counted (`x-mesh-fields-redacted`).
 
 **`mode: diff`** compares the declared AsyncAPI 2.x / 3.x documents the index found (files that
 contributed channels to the graph: named like `asyncapi.yaml`, or holding an `asyncapi:` key;
@@ -1248,7 +1252,7 @@ only through the path jail, never through a symlink (a symlinked document is nam
 `asyncapi.yaml` / `asyncapi.json`, 384 KB otherwise), at most 20 per call, the documents under `scope` first (the cap counts them before the others, so a scope never loses its own document to out-of-scope ones); the YAML is streamed with
 the alias-expansion budget of the indexer. `limit` / `offset` page each class independently, like
 `event_anomalies`, and `scope` keeps the rows with a code site or a declared file under it (the
-analysis always reads every root). A file that held no channel node in the index (unparsable, an alias bomb) is not discovered at all, so a document of only such channels is not listed.
+analysis always reads every root). A file that held no channel node in the index is not discovered through the graph (an unparsable or alias-bomb file named like `asyncapi.yaml` is listed as skipped when the indexer rejected it, otherwise it is not seen); when every candidate is skipped the code channels are listed under `Not compared`, never as undeclared. Declared documents outside `scope` are not named anywhere (the table, the counts and the footer leave them out; an incomplete one still turns `undeclared` into `Not compared`, without its name).
 
 > **Negative constraints:** DO NOT USE to find who publishes or consumes one named event (use
 > `analyze_impact`), to trace a flow (use `trace_flow`), to list anomalies (use
@@ -1296,7 +1300,7 @@ analysis always reads every root). A file that held no channel node in the index
   - declared server protocol(s) `amqp`; the code uses `kafka`
 ```
 
-Known limits: credential-shaped names the shared name gate accepts (compound words such as `token-<id>` or `pw_<id>`) can still reach an export address or a diff row: tightening the gate is a known, accepted follow-up, and the secrets claims above cover exactly what the tests prove (a `tok_` token, a `password` / `api_key` field or type name, a `${KEY:default}` placeholder default). A literal topic such as `a{x}b` is exported as the address `a{x}b`, which AsyncAPI reads as a parameter; a placeholder default `${K:orders-x}` becomes the address (the shared engine rule, not re-keyed here). The export has no channel bindings (the broker is a server and `x-mesh-broker`, not a
+Known limits: a credential-shaped topic name with a credential word and neither the `api` + `key` pair nor a digit-bearing segment of four or more characters (`pw_abc`, a word the list does not hold) still passes, and so does one with no credential word at all; tightening the shared gate is a known, accepted follow-up. The secrets claims above cover what the tests prove (a `tok_` token, `api_key_...` and `token-<digits>` topics, a `password` / `api_key` field or type name, a `${KEY:default}` placeholder default). A literal topic such as `a{x}b` is exported as the address `a{x}b`, which AsyncAPI reads as a parameter; a placeholder default `${K:orders-x}` becomes the address (the shared engine rule, not re-keyed here). The export has no channel bindings (the broker is a server and `x-mesh-broker`, not a
 `bindings` object) and no `host`; the channel address is the engine's lower-case key, which is not
 the case-sensitive topic name when the code spells it with capitals; a v3 declared channel with no
 `address` (dynamic) and an external `$ref` are counted, not compared; payloads are

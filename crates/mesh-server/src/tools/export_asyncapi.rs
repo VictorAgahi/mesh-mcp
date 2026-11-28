@@ -147,6 +147,13 @@ impl McpTool for ExportAsyncApiTool {
                     SearchScope::Global => true,
                     SearchScope::Scoped(dir) => starts_with_folded(path, dir.as_path()),
                 };
+                let shown = |path: &Path, label: &str| {
+                    if under(path) {
+                        format!("`{label}`")
+                    } else {
+                        "a declared document outside the scope".to_string()
+                    }
+                };
                 let label_of = |path: &Path, repo_id: Option<usize>| {
                     let root = match repo_id {
                         Some(i) => state.allowed_roots.get(i),
@@ -162,9 +169,11 @@ impl McpTool for ExportAsyncApiTool {
                 files.sort_by_key(|(path, _)| !under(path));
                 for (i, (path, repo_id)) in files.iter().enumerate() {
                     let label = label_of(path, Some(*repo_id as usize));
+                    // A document outside the scope is never named.
+                    let named = shown(path, &label);
                     if i >= MAX_DECLARED_FILES {
                         let why = format!(
-                            "`{label}` (past the {MAX_DECLARED_FILES} declared documents read per call)"
+                            "{named} (past the {MAX_DECLARED_FILES} declared documents read per call)"
                         );
                         unread.push(why.clone());
                         skipped.push(why);
@@ -174,7 +183,7 @@ impl McpTool for ExportAsyncApiTool {
                     let content = match read_declared(path, state) {
                         Ok(c) => c,
                         Err(why) => {
-                            let why = format!("`{label}` ({why})");
+                            let why = format!("{named} ({why})");
                             unread.push(why.clone());
                             skipped.push(why);
                             continue;
@@ -183,11 +192,11 @@ impl McpTool for ExportAsyncApiTool {
                     match parse_declared(&label, &content) {
                         DeclaredParse::Doc(d) => docs.push((d, under(path))),
                         DeclaredParse::NotAsyncApi => skipped.push(format!(
-                            "`{label}` (no top-level `asyncapi` version: not an AsyncAPI document)"
+                            "{named} (no top-level `asyncapi` version: not an AsyncAPI document)"
                         )),
                         DeclaredParse::Unsupported(v) => {
                             let why = format!(
-                                "`{label}` (AsyncAPI version `{}` is not 2.x or 3.x)",
+                                "{named} (AsyncAPI version `{}` is not 2.x or 3.x)",
                                 v.replace(['`', '\n', '\r'], "'")
                             );
                             unread.push(why.clone());
@@ -195,7 +204,7 @@ impl McpTool for ExportAsyncApiTool {
                         }
                         DeclaredParse::Unreadable(e) => {
                             let why = format!(
-                                "`{label}` (not readable as YAML: {})",
+                                "{named} (not readable as YAML: {})",
                                 e.replace(['`', '\n', '\r'], "'")
                             );
                             unread.push(why.clone());
@@ -215,8 +224,8 @@ impl McpTool for ExportAsyncApiTool {
                         && [".yaml", ".yml", ".json"].iter().any(|e| name.ends_with(e));
                     if spec {
                         let why = format!(
-                            "`{}` (not indexed: {})",
-                            label_of(&r.path, None),
+                            "{} (not indexed: {})",
+                            shown(&r.path, &label_of(&r.path, None)),
                             r.describe()
                         );
                         unread.push(why.clone());
@@ -237,7 +246,9 @@ impl McpTool for ExportAsyncApiTool {
                     roots: state.allowed_roots.len(),
                     skipped_files: skipped,
                 };
-                let text = if docs.is_empty() {
+                // With no readable document but a candidate that may have declared channels, the
+                // diff still runs: every code channel is then "not compared", never "undeclared".
+                let text = if docs.is_empty() && unread.is_empty() {
                     no_declared_document(&view, indexed)
                 } else {
                     format_diff(&diff_asyncapi(&observed, &docs, &unread), &view)

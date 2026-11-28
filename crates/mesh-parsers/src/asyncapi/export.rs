@@ -24,8 +24,9 @@
 //! (never fewer than one); it is a valid standalone document with `x-mesh.partial: true` and
 //! the number of channels not shown, never presented as the whole graph.
 
+use super::shown_topic;
 use super::{ObsPayload, ObsType, Observed, ObservedSet};
-use crate::anomalies::{shown_key, shown_name, REDACTED};
+use crate::anomalies::{shown_name, REDACTED};
 use mesh_core::{payload_json_family, Broker};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -158,7 +159,7 @@ fn rows(set: &ObservedSet) -> (Vec<Row<'_>>, Vec<&Observed>) {
     let mut redacted: Vec<&Observed> = Vec::new();
     let mut out = Vec::new();
     for o in &set.channels {
-        let key = shown_key(&o.key);
+        let key = shown_topic(&o.key);
         if key == REDACTED {
             redacted.push(o);
             continue;
@@ -196,7 +197,10 @@ fn rows(set: &ObservedSet) -> (Vec<Row<'_>>, Vec<&Observed>) {
     (out, redacted)
 }
 
-fn page_document(rows: &[&Row<'_>], meta: Value, ops_cap: usize) -> Value {
+/// The document of a page without its `x-mesh` block, and the number of operations left out of
+/// it (the per-direction cap or the page budget).
+fn page_document(rows: &[&Row<'_>], ops_cap: usize) -> (Map<String, Value>, usize) {
+    let mut omitted = 0usize;
     let mut servers = Map::new();
     let mut channels = Map::new();
     let mut operations = Map::new();
@@ -322,6 +326,7 @@ fn page_document(rows: &[&Row<'_>], meta: Value, ops_cap: usize) -> Value {
             }
         }
         if cut > 0 {
+            omitted += cut;
             chan.insert("x-mesh-operations-not-listed".into(), json!(cut));
         }
         channels.insert(r.id.clone(), Value::Object(chan));
@@ -349,8 +354,7 @@ fn page_document(rows: &[&Row<'_>], meta: Value, ops_cap: usize) -> Value {
     if !components.is_empty() {
         doc.insert("components".into(), Value::Object(components));
     }
-    doc.insert("x-mesh".into(), meta);
-    Value::Object(doc)
+    (doc, omitted)
 }
 
 fn render(doc: &Value, json: bool) -> String {
@@ -377,10 +381,35 @@ fn yaml_string(s: &str) -> String {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))
         && !YAML_RESERVED.contains(&s.to_ascii_lowercase().as_str());
     if plain {
-        s.to_string()
-    } else {
-        serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
+        return s.to_string();
     }
+    // A double-quoted scalar: every character outside the YAML printable set, and the ones a
+    // YAML 1.1 parser reads as a line break or drops (U+0085, U+2028, U+2029, U+FEFF), is escaped.
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_ascii_graphic() || c == ' ' => out.push(c),
+            c if c.is_ascii() => out.push_str(&format!("\\x{:02X}", c as u32)),
+            c if matches!(c as u32, 0x80..=0x9F | 0x2028 | 0x2029 | 0xFEFF)
+                || (c as u32 & 0xFFFE) == 0xFFFE =>
+            {
+                match c as u32 {
+                    v if v <= 0xFF => out.push_str(&format!("\\x{v:02X}")),
+                    v if v <= 0xFFFF => out.push_str(&format!("\\u{v:04X}")),
+                    v => out.push_str(&format!("\\U{v:08X}")),
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 fn yaml_scalar(v: &Value) -> Option<String> {
@@ -480,7 +509,7 @@ pub fn format_export(set: &ObservedSet, view: &ExportView<'_>) -> String {
     let start = view.offset.min(total);
     let mut n = view.limit.min(total - start);
     let mut ops_cap = OPS_PER_DIRECTION;
-    let (text, shown) = loop {
+    let (text, shown, omitted) = loop {
         let page = &in_scope[start..start + n];
         let not_shown = total - start - n;
         let listed: Vec<Value> = if start == 0 {
@@ -489,7 +518,7 @@ pub fn format_export(set: &ObservedSet, view: &ExportView<'_>) -> String {
                 .take(UNRESOLVED_LISTED)
                 .map(|u| {
                     json!({
-                        "name": shown_key(&u.key),
+                        "name": shown_topic(&u.key),
                         "broker": u.broker.map_or("unknown", Broker::slug),
                         "reason": "name is a ${KEY} placeholder no configuration file resolved",
                         "sources": u.sites.iter().take(3).map(|s| s.replace('`', "'")).collect::<Vec<_>>(),
@@ -499,9 +528,15 @@ pub fn format_export(set: &ObservedSet, view: &ExportView<'_>) -> String {
         } else {
             Vec::new()
         };
+        let (mut doc, omitted) = page_document(page, ops_cap);
         let mut meta = Map::new();
         meta.insert("generator".into(), json!("MeshMCP export_asyncapi"));
-        meta.insert("partial".into(), json!(not_shown > 0 || start > 0));
+        // Any channel or operation left out makes the page partial, never "the graph".
+        meta.insert(
+            "partial".into(),
+            json!(not_shown > 0 || start > 0 || omitted > 0),
+        );
+        meta.insert("operations_not_listed".into(), json!(omitted));
         meta.insert("channels_in_scope".into(), json!(total));
         meta.insert("channels_in_document".into(), json!(n));
         meta.insert("channels_before_document".into(), json!(start));
@@ -517,8 +552,8 @@ pub fn format_export(set: &ObservedSet, view: &ExportView<'_>) -> String {
                 "topics_listed_on_first_page": listed,
             }),
         );
-        let doc = page_document(page, Value::Object(meta), ops_cap);
-        let text = render(&doc, view.json);
+        doc.insert("x-mesh".into(), Value::Object(meta));
+        let text = render(&Value::Object(doc), view.json);
         if text.len() > BUDGET {
             if n > 1 {
                 n -= 1;
@@ -531,7 +566,7 @@ pub fn format_export(set: &ObservedSet, view: &ExportView<'_>) -> String {
                 continue;
             }
         }
-        break (text, n);
+        break (text, n, omitted);
     };
 
     let not_shown = total - start - shown;
@@ -546,18 +581,32 @@ pub fn format_export(set: &ObservedSet, view: &ExportView<'_>) -> String {
             "Offset {start} is past the last channel ({total} in scope)."
         );
     } else {
-        if not_shown > 0 || start > 0 {
+        if not_shown > 0 || start > 0 || omitted > 0 {
+            let mut parts: Vec<String> = Vec::new();
+            if not_shown > 0 {
+                parts.push(format!(
+                    "channels {}-{} of {total}: {} channel(s) are not in this page; next page: `offset: {}`",
+                    start + 1,
+                    start + shown,
+                    start + not_shown,
+                    start + shown
+                ));
+            } else if start > 0 {
+                parts.push(format!(
+                    "channels {}-{} of {total}, the last page: the {start} earlier channel(s) are on the previous pages (`offset: 0` onward)",
+                    start + 1,
+                    start + shown
+                ));
+            }
+            if omitted > 0 {
+                parts.push(format!(
+                    "{omitted} operation(s) of the channels on this page are not listed (each says `x-mesh-operations-not-listed`; the per-direction cap is 40 and the page budget can lower it); narrow with `scope` (a repository or directory) or read the sites of the topic with `analyze_impact`"
+                ));
+            }
             let _ = writeln!(
                 out,
-                "> **PARTIAL DOCUMENT**: channels {}-{} of {total}. {} channel(s) are not in this page{}. It is a valid AsyncAPI document of its own channels, never the whole graph.\n",
-                start + 1,
-                start + shown,
-                start + not_shown,
-                if not_shown > 0 {
-                    format!("; next page: `offset: {}`", start + shown)
-                } else {
-                    String::new()
-                }
+                "> **PARTIAL DOCUMENT**: {}. It is a valid AsyncAPI document of what it holds, never the whole graph.\n",
+                parts.join("; ")
             );
         }
         let fence = fence_for(&text);
@@ -955,6 +1004,216 @@ mod tests {
                 .expect("write");
             let out = child.wait_with_output().expect("ruby");
             if out.status.success() {
+                let parsed: Value = serde_json::from_slice(&out.stdout).expect("json from ruby");
+                assert_eq!(parsed, doc, "Psych read the document differently");
+            }
+        }
+    }
+
+    #[test]
+    fn any_omitted_operation_makes_the_page_partial_and_says_how_many() {
+        let sites = (0..45)
+            .map(|j| s(true, &format!("src/p.ts:{j}"), ObsPayload::Untyped))
+            .collect();
+        let set = ObservedSet {
+            channels: vec![o("hot.topic", None, sites, vec![])],
+            ..ObservedSet::default()
+        };
+        let page = format_export(&set, &view(0, 10));
+        let d = document(&page);
+        assert_eq!(
+            d["channels"]["hot.topic"]["x-mesh-operations-not-listed"],
+            json!(5)
+        );
+        assert_eq!(d["operations"].as_object().expect("ops").len(), 40);
+        assert_eq!(d["x-mesh"]["partial"], json!(true));
+        assert_eq!(d["x-mesh"]["operations_not_listed"], json!(5));
+        assert_eq!(d["x-mesh"]["channels_not_shown_after"], json!(0));
+        assert!(
+            page.contains("> **PARTIAL DOCUMENT**: 5 operation(s) of the channels on this page are not listed"),
+            "{page}"
+        );
+        assert!(page.contains("narrow with `scope`"), "{page}");
+        // 40 sites are not omitted: complete, no notice.
+        let set = ObservedSet {
+            channels: vec![o(
+                "hot.topic",
+                None,
+                (0..40)
+                    .map(|j| s(true, &format!("src/p.ts:{j}"), ObsPayload::Untyped))
+                    .collect(),
+                vec![],
+            )],
+            ..ObservedSet::default()
+        };
+        let page = format_export(&set, &view(0, 10));
+        assert_eq!(document(&page)["x-mesh"]["partial"], json!(false));
+        assert!(!page.contains("PARTIAL DOCUMENT"), "{page}");
+    }
+
+    #[test]
+    fn the_last_page_says_it_is_the_last_and_names_no_next_page() {
+        let set = ObservedSet {
+            channels: (0..30)
+                .map(|i| {
+                    o(
+                        &format!("t{i:02}"),
+                        None,
+                        vec![s(true, "a.ts:1", ObsPayload::Untyped)],
+                        vec![],
+                    )
+                })
+                .collect(),
+            ..ObservedSet::default()
+        };
+        let page = format_export(&set, &view(24, 12));
+        assert!(
+            page.contains("channels 25-30 of 30, the last page: the 24 earlier channel(s) are on the previous pages"),
+            "{page}"
+        );
+        assert!(!page.contains("next page"), "{page}");
+        assert!(!page.contains("not in this page"), "{page}");
+    }
+
+    #[test]
+    fn credential_named_topics_are_refused_and_counted_but_ordinary_names_stay() {
+        let key = |k: &str| {
+            o(
+                k,
+                None,
+                vec![s(true, "a.ts:1", ObsPayload::Untyped)],
+                vec![],
+            )
+        };
+        // Built at runtime: none of these is a key-shaped literal.
+        let api = ["api", "_", "key", "_", "codea"].concat();
+        let tok = ["token", "-", "zq", "7731"].concat();
+        let set = ObservedSet {
+            channels: vec![
+                key(&api),
+                key("orders.created"),
+                key("password-reset-jobs"),
+                key("secretary-jobs"),
+                key("token-refresh-jobs"),
+                key(&tok),
+            ],
+            unresolved: vec![super::super::ObsUnresolved {
+                key: ["${process.env.", "api", "_", "key", "_", "x}"].concat(),
+                broker: None,
+                sites: vec!["a.ts:2".into()],
+                in_scope: true,
+            }],
+            ..ObservedSet::default()
+        };
+        let page = format_export(&set, &view(0, 20));
+        let d = document(&page);
+        let addresses: BTreeSet<String> = d["channels"]
+            .as_object()
+            .expect("channels")
+            .values()
+            .map(|c| c["address"].as_str().expect("address").to_string())
+            .collect();
+        let want: BTreeSet<String> = [
+            "orders.created",
+            "password-reset-jobs",
+            "secretary-jobs",
+            "token-refresh-jobs",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(addresses, want);
+        // Two refused channels and the placeholder are counted, none is printed.
+        assert_eq!(d["x-mesh"]["not_statically_resolved"]["count"], json!(3));
+        for leaked in [api.as_str(), tok.as_str(), "process.env"] {
+            assert!(!page.contains(leaked), "{leaked} in {page}");
+        }
+        let listed =
+            &d["x-mesh"]["not_statically_resolved"]["topics_listed_on_first_page"][0]["name"];
+        assert_eq!(
+            listed,
+            &json!("[REDACTED_SECRET: USE_ENV_OR_LOCAL_FALLBACK]")
+        );
+    }
+
+    #[test]
+    fn characters_a_yaml_parser_could_misread_are_escaped_and_json_agrees() {
+        let names = [
+            "del\u{7f}.ts",
+            "c1\u{80}.ts",
+            "c1b\u{9f}.ts",
+            "nel\u{85}.ts",
+            "ls\u{2028}.ts",
+            "ps\u{2029}.ts",
+            "bom\u{feff}.ts",
+            "nc\u{fffe}.ts",
+            "nc\u{ffff}.ts",
+            "nc\u{1ffff}.ts",
+            "ctl\u{1}.ts",
+            "tab\t.ts",
+            "nl\n.ts",
+            "q\"b\\.ts",
+        ];
+        let want = [
+            "\"del\\x7F.ts\"",
+            "\"c1\\x80.ts\"",
+            "\"c1b\\x9F.ts\"",
+            "\"nel\\x85.ts\"",
+            "\"ls\\u2028.ts\"",
+            "\"ps\\u2029.ts\"",
+            "\"bom\\uFEFF.ts\"",
+            "\"nc\\uFFFE.ts\"",
+            "\"nc\\uFFFF.ts\"",
+            "\"nc\\U0001FFFF.ts\"",
+            "\"ctl\\x01.ts\"",
+            "\"tab\\t.ts\"",
+            "\"nl\\n.ts\"",
+            "\"q\\\"b\\\\.ts\"",
+        ];
+        for (name, expected) in names.iter().zip(want) {
+            assert_eq!(yaml_string(name), expected, "{name:?}");
+        }
+        // Ordinary non-ASCII text stays readable.
+        assert_eq!(yaml_string("caf\u{e9}.ts"), "\"caf\u{e9}.ts\"");
+        let mut m = Map::new();
+        for name in names {
+            m.insert(name.to_string(), json!([name]));
+        }
+        let doc = Value::Object(m);
+        let text = to_yaml(&doc);
+        assert!(
+            !text.chars().any(|c| matches!(
+                c as u32,
+                0x7F..=0x9F | 0x2028 | 0x2029 | 0xFEFF | 0xFFFE | 0xFFFF | 0x1FFFF
+            )),
+            "{text}"
+        );
+        let from_yaml: Value = serde_yaml::from_str(&text).expect("valid YAML");
+        let from_json: Value = serde_json::from_str(&render(&doc, true)).expect("json");
+        assert_eq!(from_yaml, doc);
+        assert_eq!(from_json, doc);
+        let ruby = std::process::Command::new("ruby")
+            .args([
+                "-ryaml",
+                "-rjson",
+                "-e",
+                "puts JSON.generate(YAML.safe_load(STDIN.read))",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        if let Ok(mut child) = ruby {
+            use std::io::Write;
+            child
+                .stdin
+                .take()
+                .expect("stdin")
+                .write_all(text.as_bytes())
+                .expect("write");
+            let out = child.wait_with_output().expect("ruby");
+            assert!(out.status.success(), "Psych rejected the document");
+            {
                 let parsed: Value = serde_json::from_slice(&out.stdout).expect("json from ruby");
                 assert_eq!(parsed, doc, "Psych read the document differently");
             }

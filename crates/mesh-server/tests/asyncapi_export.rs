@@ -1065,6 +1065,166 @@ async fn the_scope_is_applied_before_the_declared_document_cap() {
 }
 
 #[tokio::test]
+async fn when_every_declared_candidate_is_skipped_the_code_channels_are_not_compared() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "mesh-mcp.toml", CONFIG);
+    write(
+        dir.path(),
+        "package.json",
+        "{\"name\":\"w\",\"dependencies\":{\"@nestjs/microservices\":\"^10\"}}",
+    );
+    write(dir.path(), "src/p.ts", NEST_PUBLISHER);
+    write(
+        dir.path(),
+        "asyncapi.yaml",
+        "asyncapi: '1.2.0'\nchannels:\n  c:\n    publish: {}\n",
+    );
+    let page = text(&state_in(dir.path()), json!({"mode": "diff"})).await;
+    assert_eq!(
+        sections(&page),
+        (vec![], vec!["orders.noaddr".to_string()]),
+        "{page}"
+    );
+    assert!(
+        page.contains("Every indexed AsyncAPI candidate was skipped"),
+        "{page}"
+    );
+    assert!(
+        page.contains("AsyncAPI version `1.2.0` is not 2.x or 3.x"),
+        "{page}"
+    );
+}
+
+#[tokio::test]
+async fn a_channel_over_the_operation_cap_is_never_presented_as_complete() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "mesh-mcp.toml", CONFIG);
+    write(
+        dir.path(),
+        "package.json",
+        "{\"name\":\"w\",\"dependencies\":{\"@nestjs/microservices\":\"^10\"}}",
+    );
+    let mut ts = String::from("import { Inject } from '@nestjs/common';\nimport { ClientKafka } from '@nestjs/microservices';\nexport class P {\n  constructor(@Inject('K') private readonly client: ClientKafka) {}\n");
+    for i in 0..45 {
+        ts.push_str(&format!(
+            "  m{i}() {{ this.client.emit('hot.topic', {{ n: {i} }}); }}\n"
+        ));
+    }
+    ts.push_str("}\n");
+    write(dir.path(), "src/p.ts", &ts);
+    let page = text(&state_in(dir.path()), json!({})).await;
+    let doc = document(&page);
+    assert_eq!(
+        doc["channels"]["hot.topic"]["x-mesh-operations-not-listed"].as_u64(),
+        Some(5)
+    );
+    assert_eq!(doc["x-mesh"]["partial"].as_bool(), Some(true));
+    assert_eq!(doc["x-mesh"]["operations_not_listed"].as_u64(), Some(5));
+    assert!(
+        page.contains(
+            "> **PARTIAL DOCUMENT**: 5 operation(s) of the channels on this page are not listed"
+        ),
+        "{page}"
+    );
+}
+
+#[tokio::test]
+async fn credential_named_topics_are_refused_but_password_reset_jobs_stays() {
+    let key = ["api", "_", "key", "_", "codea"].concat();
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "mesh-mcp.toml", CONFIG);
+    write(
+        dir.path(),
+        "package.json",
+        "{\"name\":\"w\",\"dependencies\":{\"@nestjs/microservices\":\"^10\"}}",
+    );
+    let mut ts = String::from("import { Inject } from '@nestjs/common';\nimport { ClientKafka } from '@nestjs/microservices';\nexport class P {\n  constructor(@Inject('K') private readonly client: ClientKafka) {}\n");
+    for (i, topic) in [
+        key.as_str(),
+        "password-reset-jobs",
+        "token-refresh-jobs",
+        "secretary-jobs",
+        "orders.created",
+    ]
+    .iter()
+    .enumerate()
+    {
+        ts.push_str(&format!(
+            "  m{i}() {{ this.client.emit('{topic}', {{ n: {i} }}); }}\n"
+        ));
+    }
+    ts.push_str("}\n");
+    write(dir.path(), "src/p.ts", &ts);
+    write(
+        dir.path(),
+        "asyncapi.yaml",
+        &format!("asyncapi: 3.0.0\nchannels:\n  c:\n    address: '{key}_decl'\n"),
+    );
+    let state = state_in(dir.path());
+    let export = text(&state, json!({})).await;
+    let doc = document(&export);
+    let addresses: BTreeSet<String> = doc["channels"]
+        .as_mapping()
+        .expect("channels")
+        .values()
+        .map(|c| c["address"].as_str().expect("a").to_string())
+        .collect();
+    assert_eq!(
+        addresses,
+        [
+            "orders.created",
+            "password-reset-jobs",
+            "secretary-jobs",
+            "token-refresh-jobs"
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+    );
+    let diff = text(&state, json!({"mode": "diff"})).await;
+    for page in [&export, &diff] {
+        assert!(
+            !page.contains("codea") && !page.contains("api_key_decl"),
+            "{page}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_scoped_diff_never_names_a_declared_document_outside_the_scope() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "mesh-mcp.toml", CONFIG);
+    write(dir.path(), "package.json", "{\"name\":\"w\"}");
+    write(
+        dir.path(),
+        "repoA/asyncapi.yaml",
+        "asyncapi: 3.0.0\nchannels:\n  a:\n    address: a.topic\n",
+    );
+    for i in 0..3 {
+        write(
+            dir.path(),
+            &format!("repoB/decl{i:02}/asyncapi.yaml"),
+            &format!("asyncapi: 3.0.0\nchannels:\n  b:\n    address: b.t{i}\n"),
+        );
+    }
+    let scope = dir.path().join("repoA").to_string_lossy().into_owned();
+    let page = text(
+        &state_in(dir.path()),
+        json!({"mode": "diff", "scope": scope}),
+    )
+    .await;
+    assert!(
+        page.contains("| `repoA/asyncapi.yaml` | 3.0.0 | 1 | 0 |"),
+        "{page}"
+    );
+    assert!(!page.contains("repoB") && !page.contains("b.t0"), "{page}");
+    assert!(
+        page.contains("*1 declared document(s) (1 channel(s))"),
+        "{page}"
+    );
+}
+
+#[tokio::test]
 async fn a_file_that_is_not_asyncapi_is_skipped_and_said() {
     let dir = tempfile::tempdir().expect("tempdir");
     write(dir.path(), "mesh-mcp.toml", CONFIG);

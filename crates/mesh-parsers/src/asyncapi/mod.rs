@@ -14,7 +14,7 @@ mod declared;
 mod diff;
 mod export;
 
-use crate::anomalies::{confidence, file_line};
+use crate::anomalies::{confidence, file_line, shown_key, REDACTED};
 use mesh_core::{Broker, ContractNode, ObservedChannel, ObservedEvents, SitePayload};
 use std::path::PathBuf;
 
@@ -24,6 +24,43 @@ pub use declared::{
 };
 pub use diff::{diff_asyncapi, format_diff, DiffReport, DiffRow, DiffView, RowClass, RowKind};
 pub use export::{format_export, ExportView};
+
+/// A topic key (observed or declared, a channel address or a diff row) that is safe to print:
+/// [`shown_key`] (the shared name gate and the placeholder-default mask), and on top of it a
+/// credential word (`password`, `token`, `secret`, `key`, ... through
+/// `member_consts::identifier_is_credential_named`) together with the `api` + `key` pair or an
+/// opaque segment (four or more letters and digits holding a digit) refuses the key, so
+/// `api_key_x` and `token-zq7731` print as the redaction marker while `password-reset-jobs`,
+/// `token-refresh-jobs`, `secretary-jobs` and `orders.created` stay names. The shared gate is not
+/// changed: a compound name with a credential word and no such segment (`pw_abc`) still passes.
+/// A `${KEY}` placeholder is judged on the text inside it.
+pub(crate) fn shown_topic(key: &str) -> String {
+    let shown = shown_key(key);
+    if shown == REDACTED {
+        return shown;
+    }
+    let probe: String = shown
+        .chars()
+        .map(|c| if matches!(c, '$' | '{' | '}') { ' ' } else { c })
+        .collect();
+    if !mesh_core::member_consts::identifier_is_credential_named(&probe) {
+        return shown;
+    }
+    let words: Vec<String> = probe
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let api_key = words.windows(2).any(|p| p[0] == "api" && p[1] == "key");
+    let opaque = words
+        .iter()
+        .any(|w| w.len() >= 4 && w.chars().any(|c| c.is_ascii_digit()));
+    if api_key || opaque {
+        REDACTED.to_string()
+    } else {
+        shown
+    }
+}
 
 /// One field of an observed payload type.
 #[derive(Debug, Clone, PartialEq, Eq)]

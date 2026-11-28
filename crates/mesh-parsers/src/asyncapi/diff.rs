@@ -24,8 +24,9 @@
 //! many topics were not resolved. Everything is sorted; nothing depends on hash order.
 
 use super::declared::{Action, DeclaredChannel, DeclaredDoc, DeclaredSchema};
+use super::shown_topic;
 use super::{ObsPayload, ObservedSet};
-use crate::anomalies::{shown_key, shown_name};
+use crate::anomalies::shown_name;
 use mesh_core::{is_subject_pattern, payload_json_family, subject_matches, Broker};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -78,6 +79,8 @@ pub struct DocSummary {
     pub version: String,
     pub channels: usize,
     pub operations: usize,
+    /// The document's file is under the caller's scope: only those are named in the output.
+    pub in_scope: bool,
     /// Channels not compared (no static address, past the read cap) and `$ref`s not read.
     pub notes: Vec<String>,
 }
@@ -248,17 +251,22 @@ pub fn diff_asyncapi(
     // Whatever bound or failure left a declared document incomplete is a reason an observed
     // channel may be declared where this diff did not look.
     rep.incomplete = unread.to_vec();
-    for (doc, _) in docs {
-        let file = doc.file.replace(['`', '\n', '\r'], "'");
+    for (doc, doc_in_scope) in docs {
+        // A document outside the scope is never named: its incompleteness still counts.
+        let file = if *doc_in_scope {
+            format!("`{}`", doc.file.replace(['`', '\n', '\r'], "'"))
+        } else {
+            "a declared document outside the scope".to_string()
+        };
         if doc.no_address > 0 {
             rep.incomplete.push(format!(
-                "`{file}`: {} channel(s) have no static address",
+                "{file}: {} channel(s) have no static address",
                 doc.no_address
             ));
         }
         if doc.channels_cut > 0 {
             rep.incomplete.push(format!(
-                "`{file}`: {} channel(s) past the read cap",
+                "{file}: {} channel(s) past the read cap",
                 doc.channels_cut
             ));
         }
@@ -298,6 +306,7 @@ pub fn diff_asyncapi(
             version: doc.version.clone(),
             channels: doc.channels.len(),
             operations: doc.channels.iter().map(|c| c.ops.len()).sum(),
+            in_scope: *doc_in_scope,
             notes,
         });
         rep.declared_channels += doc.channels.len();
@@ -599,7 +608,7 @@ fn compare_payloads(
             if t.incomplete || !schema.complete {
                 rep.payload_not_compared.push(format!(
                     "`{}`: a partial field list on the {} side, only the findings that hold anyway are shown",
-                    shown_key(&o.key),
+                    shown_topic(&o.key),
                     if t.incomplete { "code" } else { "declared" }
                 ));
             }
@@ -630,7 +639,7 @@ fn compare_payloads(
     if !typed_any || !compared_any {
         rep.payload_not_compared.push(format!(
             "`{}`: no statically typed payload in code",
-            shown_key(&ch.key)
+            shown_topic(&ch.key)
         ));
     }
 }
@@ -664,7 +673,7 @@ fn class_title(c: RowClass) -> (&'static str, &'static str) {
 }
 
 fn row_line(r: &DiffRow) -> String {
-    let key = shown_key(&r.key);
+    let key = shown_topic(&r.key);
     let key = if key == REDACTED_ROW {
         key
     } else {
@@ -705,19 +714,23 @@ pub fn format_diff(report: &DiffReport, view: &DiffView<'_>) -> String {
         format!("`{}`", s.replace(['`', '\n', '\r'], "'"))
     });
     let in_scope: Vec<&DiffRow> = report.rows.iter().filter(|r| r.in_scope).collect();
+    let docs: Vec<&DocSummary> = report.docs.iter().filter(|d| d.in_scope).collect();
     let mut out = String::from("## AsyncAPI declared-versus-code diff\n");
     let _ = writeln!(
         out,
         "*{} declared document(s) ({} channel(s)) against {} observed channel(s) over {} root(s); rows shown for {scope}.*\n",
-        report.docs.len(),
-        report.declared_channels,
+        docs.len(),
+        docs.iter().map(|d| d.channels).sum::<usize>(),
         report.observed_channels,
         view.roots
     );
+    if report.docs.is_empty() {
+        out.push_str("Every indexed AsyncAPI candidate was skipped, so no declaration was compared (see the footer); the code channels are listed under \"Not compared\", never as undeclared.\n\n");
+    }
     out.push_str(
         "| Declared document | AsyncAPI | Channels | Operations |\n| :--- | :--- | ---: | ---: |\n",
     );
-    for d in &report.docs {
+    for d in &docs {
         let _ = writeln!(
             out,
             "| `{}` | {} | {} | {} |",
@@ -757,7 +770,7 @@ pub fn format_diff(report: &DiffReport, view: &DiffView<'_>) -> String {
                 let _ = writeln!(
                     out,
                     "*Complete for the {} declared document(s) the index found, all fully read.*\n",
-                    report.docs.len()
+                    docs.len()
                 );
             }
             RowClass::DeclaredNotInCode
@@ -813,13 +826,23 @@ pub fn format_diff(report: &DiffReport, view: &DiffView<'_>) -> String {
         out.push('\n');
     }
     out.push_str("---\n");
-    for d in &report.docs {
+    for d in &docs {
         for n in &d.notes {
             let _ = writeln!(out, "- `{}`: {n}.", d.file.replace(['`', '\n', '\r'], "'"));
         }
     }
     for f in &view.skipped_files {
         let _ = writeln!(out, "- Not compared: {f}.");
+    }
+    let redacted_rows = in_scope
+        .iter()
+        .filter(|r| shown_topic(&r.key) == REDACTED_ROW)
+        .count();
+    if redacted_rows > 0 {
+        let _ = writeln!(
+            out,
+            "- {redacted_rows} row(s) name a topic the name gate refuses (a credential-shaped name): printed as the redaction marker, never as the name."
+        );
     }
     if report.unresolved_topics > 0 {
         let _ = writeln!(
@@ -857,8 +880,9 @@ pub fn format_diff(report: &DiffReport, view: &DiffView<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::super::declared::{parse_declared, DeclaredParse};
-    use super::super::{ObsField, ObsSite, ObsType, Observed};
+    use super::super::{shown_topic, ObsField, ObsSite, ObsType, Observed};
     use super::*;
+    use crate::anomalies::REDACTED;
 
     fn site(producer: bool, loc: &str, payload: ObsPayload) -> ObsSite {
         ObsSite {
@@ -1403,6 +1427,127 @@ operations:
             assert!(!text.contains(&token), "{text}");
             assert!(text.contains("[REDACTED_SECRET"), "{text}");
         }
+    }
+
+    #[test]
+    fn credential_named_topics_are_refused_on_both_sides_and_counted() {
+        // Built at runtime: no key-shaped literal in this file.
+        let api_code = ["api", "_", "key", "_", "codea"].concat();
+        let api_decl = ["api", "_", "key", "_", "DECLB"].concat();
+        let o = ObservedSet {
+            channels: vec![
+                chan(
+                    &api_code,
+                    None,
+                    vec![site(true, "src/a.ts:1", ObsPayload::Untyped)],
+                    vec![],
+                ),
+                chan(
+                    "password-reset-jobs",
+                    None,
+                    vec![site(true, "src/b.ts:1", ObsPayload::Untyped)],
+                    vec![],
+                ),
+            ],
+            ..ObservedSet::default()
+        };
+        let yaml = format!(
+            "asyncapi: 3.0.0\nchannels:\n  a:\n    address: '{api_decl}'\n  b:\n    address: token-refresh-jobs\n"
+        );
+        let r = diff(&o, &declared(&yaml));
+        let text = format_diff(
+            &r,
+            &DiffView {
+                limit: 25,
+                offset: 0,
+                scope: None,
+                coverage: None,
+                roots: 1,
+                skipped_files: vec![],
+            },
+        );
+        for leaked in [&api_code, &api_decl, &api_decl.to_lowercase()] {
+            assert!(!text.contains(leaked.as_str()), "{leaked} in {text}");
+        }
+        // Ordinary names that merely hold a credential word stay readable.
+        assert!(
+            text.contains("- `password-reset-jobs` [broker unknown] in code at"),
+            "{text}"
+        );
+        assert!(
+            text.contains("- `token-refresh-jobs` [broker unknown] declared at"),
+            "{text}"
+        );
+        // One declared and one observed row are refused and counted.
+        assert!(
+            text.contains("- 2 row(s) name a topic the name gate refuses"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_topic_gate_refuses_credentials_and_keeps_ordinary_names() {
+        let tok = ["token", "-", "zq", "7731"].concat();
+        let api = ["api", "_", "key", "_", "x"].concat();
+        for refused in [
+            tok.as_str(),
+            api.as_str(),
+            "${process.env.api_key_x}",
+            "tok_a1b2c3",
+        ] {
+            assert_eq!(shown_topic(refused), REDACTED, "{refused}");
+        }
+        for kept in [
+            "orders.created",
+            "password-reset-jobs",
+            "token-refresh-jobs",
+            "secretary-jobs",
+            "orders.shard00123",
+            "${ledger.parking.topic}",
+        ] {
+            assert_eq!(shown_topic(kept), kept, "{kept}");
+        }
+    }
+
+    #[test]
+    fn an_out_of_scope_declared_document_is_never_named() {
+        let inside = match parse_declared(
+            "repoA/asyncapi.yaml",
+            "asyncapi: 3.0.0\nchannels:\n  a:\n    address: a.topic\n",
+        ) {
+            DeclaredParse::Doc(d) => d,
+            _ => return,
+        };
+        let outside = match parse_declared(
+            "repoB/asyncapi.yaml",
+            "asyncapi: 3.0.0\nchannels:\n  b:\n    description: dynamic\n",
+        ) {
+            DeclaredParse::Doc(d) => d,
+            _ => return,
+        };
+        let r = diff(&ObservedSet::default(), &[(inside, true), (outside, false)]);
+        let text = format_diff(
+            &r,
+            &DiffView {
+                limit: 25,
+                offset: 0,
+                scope: Some("repoA"),
+                coverage: None,
+                roots: 2,
+                skipped_files: vec![],
+            },
+        );
+        assert!(
+            text.contains("| `repoA/asyncapi.yaml` | 3.0.0 | 1 | 0 |"),
+            "{text}"
+        );
+        assert!(!text.contains("repoB"), "{text}");
+        assert!(
+            text.contains("*1 declared document(s) (1 channel(s)) against 0 observed channel(s)"),
+            "{text}"
+        );
+        // Its incompleteness still counts, without its name.
+        assert!(text.contains("- Declared side incomplete: a declared document outside the scope: 1 channel(s) have no static address."), "{text}");
     }
 
     #[test]
