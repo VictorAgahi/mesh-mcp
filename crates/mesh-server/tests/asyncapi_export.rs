@@ -1062,6 +1062,14 @@ async fn the_scope_is_applied_before_the_declared_document_cap() {
         "{page}"
     );
     assert!(!page.contains("`zz/asyncapi.yaml` (past"), "{page}");
+    // The cut file is out of scope: named by no path.
+    assert!(!page.contains("a19/asyncapi.yaml"), "{page}");
+    assert!(
+        page.contains(
+            "a declared document outside the scope (past the 20 declared documents read per call)"
+        ),
+        "{page}"
+    );
 }
 
 #[tokio::test]
