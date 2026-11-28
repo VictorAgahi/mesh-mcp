@@ -354,6 +354,7 @@ impl<'a, 'g> Builder<'a, 'g> {
     ///   joins it by name only (heuristic, dashed), even when one broker uses the name;
     /// - an event whose name is a placeholder or a wildcard is not a statically resolved topic
     ///   (heuristic).
+    ///
     /// A site known to be on several of the events is on each of them.
     fn join_conf(&self, site: &ContractNode, evs: &[usize]) -> EdgeConfidence {
         let unknown_meets_known =
