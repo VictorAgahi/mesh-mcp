@@ -1325,3 +1325,25 @@ async fn a_placeholder_default_is_drawn_dashed_and_a_credential_default_is_not_p
         "{drawn}"
     );
 }
+
+#[tokio::test]
+async fn a_wildcard_event_is_not_a_statically_resolved_topic_so_its_arrows_are_dashed() {
+    let state = state_for("examples/eda/multi-broker");
+    let text = call(
+        &state,
+        json!({ "event": "nats:events.*", "direction": "downstream" }),
+    )
+    .await;
+    assert_mermaid_sane(&text);
+    // The NATS reader of `events.*` names its broker (exact on its own), but the subject is a
+    // pattern: the arrow is a guess.
+    assert!(
+        has_line(&text, r#"n0(["nats:events.*"]):::mm_centre"#),
+        "{text}"
+    );
+    assert!(has_line(&text, "n0 -.-> n1"), "{text}");
+    assert!(
+        text.contains("| n1 | consumer | `consume listenEvents` | `src/nats.ts:13` |"),
+        "{text}"
+    );
+}
