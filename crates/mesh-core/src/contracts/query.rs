@@ -1145,6 +1145,8 @@ impl ContractGraph {
                 scope: Self::scope_of(node, owners),
                 confidence,
                 via,
+                broker: None,
+                channel_named: false,
             });
         }
 
@@ -1199,6 +1201,7 @@ impl ContractGraph {
         }
         async_owners.sort_unstable();
         async_owners.dedup();
+        let site_masks = self.site_masks();
         for (nodes, role) in [
             (&flow.upstream_producers, ImpactRole::Producer),
             (&flow.topics, ImpactRole::Topic),
@@ -1222,12 +1225,23 @@ impl ContractGraph {
                 let via = (role == ImpactRole::Producer)
                     .then(|| self.enclosing_declaration(node))
                     .flatten();
+                let broker = self.row_broker(
+                    node,
+                    match role {
+                        ImpactRole::Producer => Some(true),
+                        ImpactRole::Consumer => Some(false),
+                        _ => None,
+                    },
+                    &site_masks,
+                );
                 rows.push(ImpactRow {
                     node,
                     role,
                     scope: Self::scope_of(node, &async_owners),
                     confidence: self.async_match_confidence(node, &target_lc),
                     via,
+                    broker,
+                    channel_named: broker.is_some() && self.named_after_channel(node),
                 });
             }
         }
