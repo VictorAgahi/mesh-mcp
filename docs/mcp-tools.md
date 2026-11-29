@@ -547,6 +547,20 @@ carries the broker its site is known to talk to: the same qualifier as a topic r
 after its channel (`kafka:orders`), a suffix for a function or class (`startFulfilment (rabbitmq)`); a site whose broker is not
 statically known, or that is known on several brokers, keeps its bare name.
 
+#### Wildcards
+A concrete subject is also heard by the consumers of every wildcard subscription that covers it
+(NATS `kitchen.*` / `kitchen.>`, MQTT `kitchen/+` / `kitchen/#`; the same token rules as the
+producer links of the graph): `analyze_impact target=kitchen.accepted` lists the `kitchen.*`
+subscriber as a consumer row whose `Via` cell reads `wildcard kitchen.*`, confidence `heuristic`
+(a link by pattern), and the **No consumer resolved** note does not fire for it. A wildcard target
+(`kitchen.*`) is the mirror: the producers of the concrete subjects it covers are listed, `Via`
+naming the subject. Not linked: a Kafka or queue consumer (those brokers have no subject
+wildcards), and a site of a broker known to differ from the other side's (a NATS subscription does
+not hear a Kafka producer); a site whose broker is not known links. A wildcard target lists at
+most 256 concrete producers (`MAX_WILDCARD_PRODUCERS`); the header says **Wildcard producers cut**
+when more matched. `trace_flow` on a concrete subject starts from those subscribers too; its first
+step still names the subject asked for, not the pattern (the row of `analyze_impact` names it).
+
 #### Depth
 Since 9.0, each hop past the first comes from the chain engine that `trace_flow` renders
 (`crates/mesh-core/src/contracts/flow.rs`): from each consumer reached on the previous hop, the
@@ -1063,7 +1077,12 @@ reaches; the topic published continues the chain at its consumers, one **event l
 `direction: reverse` runs the same walk backwards: from a publish, through its callers, to the entry
 sites that reach it, then to the producers of the topics those entries consume.
 
-Each step is one numbered line with a `path:line`:
+Each step is one numbered line with a `path:line`. In a workspace with several roots (services) the
+location is preceded by the root label, the one the `analyze_impact` Root column shows
+(``consume `order.created` at `services/paiement main.ts:261` ``), so four `main.ts` are told
+apart; with one root the plain `path:line` is printed. The notes (**Chain ends**, **Fan-out limit**)
+carry the label too. The steps:
+
 - `consume` / `produce`: the site, with the topic, and on the first step the callable enclosing it.
 - `call` (forward): the callee declaration line, then the call site in the caller (`at path:line`),
   the resolution rule (`this`, `injected_field`, `imported_function`, `same_module`) and the

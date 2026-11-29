@@ -786,6 +786,18 @@ impl MarkdownFormatter {
                 "*Past the first hop, the walk follows producers declared in the same file as a consumer (a handler that re-emits): those rows are `heuristic`.*\n",
             );
         }
+        let by_pattern = matrix.rows.iter().filter(|r| r.via_key.is_some()).count();
+        if by_pattern > 0 {
+            header.push_str(&format!(
+                "*{by_pattern} row(s) are linked by a wildcard (`Via` names it): a subscription such as `kitchen.*` hears the concrete subject, a wildcard target is fed by the concrete subjects it covers. Matched by pattern, so `heuristic`; a Kafka or queue consumer and a site of another known broker are not linked.*\n"
+            ));
+        }
+        if matrix.wildcard_cut {
+            header.push_str(&format!(
+                "**Wildcard producers cut**: more than {} concrete producers match this pattern; the rest are not listed. Query a concrete subject to see its producers.\n",
+                mesh_core::MAX_WILDCARD_PRODUCERS
+            ));
+        }
         let indexed = |other_missing: bool, other: &str| -> String {
             if matrix.event_only_in_tests {
                 "the event is indexed only in test files (`include_tests: true` lists them)"
@@ -871,10 +883,11 @@ impl MarkdownFormatter {
             .skip(offset)
             .take(limit.max(1))
         {
-            let via = row
-                .via
-                .map(|v| Self::code_cell(&v.name))
-                .unwrap_or_else(|| "—".to_string());
+            let via = match (&row.via_key, row.via) {
+                (Some(k), _) => Self::code_cell(&format!("wildcard {k}")),
+                (None, Some(v)) => Self::code_cell(&v.name),
+                (None, None) => "—".to_string(),
+            };
             let line = format!(
                 "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
                 idx + 1,
@@ -1592,6 +1605,7 @@ mod tests {
             chain_end: Vec::new(),
             event_only_in_tests: false,
             hidden_rows: 0,
+            wildcard_cut: false,
             rows: nodes
                 .iter()
                 .map(|n| mesh_core::ImpactRow {
@@ -1606,6 +1620,7 @@ mod tests {
                     via: None,
                     broker: None,
                     channel_named: false,
+                    via_key: None,
                 })
                 .collect(),
         }
@@ -1924,6 +1939,8 @@ mod tests {
             unexpanded: Vec::new(),
             chain_end: Vec::new(),
             call_linked_producers: Vec::new(),
+            via_keys: Default::default(),
+            wildcard_cut: false,
             files_scanned: 1248,
         };
         let out = MarkdownFormatter::format_impact_flow(&empty_flow);

@@ -701,6 +701,138 @@ mod tests {
         assert_eq!(heard, vec![nats_pub]);
     }
 
+    /// 9.0 T19: `(name, role, via_key, confidence)` of the producer and consumer rows of `target`.
+    fn wildcard_rows(
+        g: &ContractGraph,
+        target: &str,
+    ) -> Vec<(String, &'static str, Option<String>, EdgeConfidence)> {
+        g.impact_matrix(target, 1)
+            .rows
+            .iter()
+            .filter(|r| matches!(r.role.label(), "producer" | "consumer"))
+            .map(|r| {
+                (
+                    r.node.name.to_string(),
+                    r.role.label(),
+                    r.via_key.as_ref().map(ToString::to_string),
+                    r.confidence,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_concrete_subject_lists_the_consumers_of_the_wildcard_that_covers_it() {
+        let mut g = ContractGraph::new();
+        let prod = site(&mut g, "prod", "a/prod.ts");
+        let wild = site(&mut g, "wild", "b/wild.ts");
+        let deep = site(&mut g, "deep", "b/deep.ts");
+        let other = site(&mut g, "other", "b/other.ts");
+        let direct = site(&mut g, "direct", "b/direct.ts");
+        let mqtt = site(&mut g, "mqtt", "b/mqtt.ts");
+        let template = g.get_node(wild).cloned().expect("node");
+        let kafka = g.add_node(ContractNode {
+            id: 0,
+            name: CompactStr::new("kafka"),
+            kind: NodeKind::KafkaTopic,
+            ..template
+        });
+        g.add_producer_on(prod, "kitchen.accepted", Some(Broker::Nats));
+        g.add_consumer_on(wild, "kitchen.*", Some(Broker::Nats));
+        g.add_consumer(direct, "kitchen.accepted");
+        // Decoys: more tokens than the pattern, another prefix, another broker, a Kafka consumer.
+        g.add_consumer_on(deep, "kitchen.accepted.*", Some(Broker::Nats));
+        g.add_consumer_on(other, "orders.*", Some(Broker::Nats));
+        g.add_consumer_on(mqtt, "kitchen.*", Some(Broker::Mqtt));
+        g.add_consumer(kafka, "kitchen.*");
+        g.reconcile_edges();
+        let rows = wildcard_rows(&g, "kitchen.accepted");
+        let consumers: Vec<_> = rows.iter().filter(|r| r.1 == "consumer").collect();
+        assert_eq!(consumers.len(), 2, "{rows:?}");
+        assert!(
+            consumers.iter().any(|r| r.0 == "wild"
+                && r.2.as_deref() == Some("kitchen.*")
+                && r.3 == EdgeConfidence::Heuristic),
+            "{rows:?}"
+        );
+        assert!(
+            consumers.iter().any(|r| r.0 == "direct" && r.2.is_none()),
+            "{rows:?}"
+        );
+        let m = g.impact_matrix("kitchen.accepted", 1);
+        assert!(!m.no_consumer_resolved);
+    }
+
+    #[test]
+    fn a_wildcard_consumer_alone_clears_the_no_consumer_note() {
+        let mut g = ContractGraph::new();
+        let prod = site(&mut g, "prod", "a/prod.ts");
+        let wild = site(&mut g, "wild", "b/wild.ts");
+        g.add_producer(prod, "kitchen.accepted");
+        g.add_consumer(wild, "kitchen.*");
+        g.reconcile_edges();
+        assert!(!g.impact_matrix("kitchen.accepted", 1).no_consumer_resolved);
+        let mut lonely = ContractGraph::new();
+        let prod = site(&mut lonely, "prod", "a/prod.ts");
+        let wild = site(&mut lonely, "wild", "b/wild.ts");
+        lonely.add_producer(prod, "kitchen.accepted");
+        lonely.add_consumer(wild, "orders.*");
+        lonely.reconcile_edges();
+        assert!(
+            lonely
+                .impact_matrix("kitchen.accepted", 1)
+                .no_consumer_resolved
+        );
+    }
+
+    #[test]
+    fn a_wildcard_target_lists_the_producers_of_the_subjects_it_covers() {
+        let mut g = ContractGraph::new();
+        let a = site(&mut g, "a", "a/a.ts");
+        let b = site(&mut g, "b", "a/b.ts");
+        let deep = site(&mut g, "deep", "a/deep.ts");
+        let mqtt = site(&mut g, "mqtt", "a/mqtt.ts");
+        let wild = site(&mut g, "wild", "b/wild.ts");
+        g.add_producer_on(a, "kitchen.accepted", Some(Broker::Nats));
+        g.add_producer_on(b, "kitchen.refused", Some(Broker::Nats));
+        g.add_producer_on(deep, "kitchen.a.b", Some(Broker::Nats));
+        g.add_producer_on(mqtt, "kitchen.mqtt", Some(Broker::Mqtt));
+        g.add_consumer_on(wild, "kitchen.*", Some(Broker::Nats));
+        g.reconcile_edges();
+        let rows = wildcard_rows(&g, "kitchen.*");
+        let mut producers: Vec<(&str, Option<&str>)> = rows
+            .iter()
+            .filter(|r| r.1 == "producer")
+            .map(|r| (r.0.as_str(), r.2.as_deref()))
+            .collect();
+        producers.sort();
+        assert_eq!(
+            producers,
+            vec![
+                ("a", Some("kitchen.accepted")),
+                ("b", Some("kitchen.refused"))
+            ],
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn the_wildcard_target_producer_list_is_capped_and_says_so() {
+        let mut g = ContractGraph::new();
+        let sub = site(&mut g, "sub", "b/sub.ts");
+        g.add_consumer(sub, "orders.*");
+        for i in 0..(MAX_WILDCARD_PRODUCERS + 5) {
+            let p = site(&mut g, "p", &format!("a/p{i}.ts"));
+            g.add_producer(p, &format!("orders.n{i:04}"));
+        }
+        g.reconcile_edges();
+        let m = g.impact_matrix("orders.*", 1);
+        assert!(m.wildcard_cut);
+        let by_pattern = m.rows.iter().filter(|r| r.via_key.is_some()).count();
+        assert_eq!(by_pattern, MAX_WILDCARD_PRODUCERS);
+        assert!(!g.impact_matrix("orders.n0001", 1).wildcard_cut);
+    }
+
     #[test]
     fn the_wildcard_producer_cap_is_unchanged_by_brokers() {
         let mut g = ContractGraph::new();

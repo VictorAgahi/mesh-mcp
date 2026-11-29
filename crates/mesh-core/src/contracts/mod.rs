@@ -354,6 +354,14 @@ pub struct ImpactFlow<'g> {
     /// Ids (sorted) of the `downstream_producers` reached through a resolved call
     /// path (`Calls` edges); the others are linked by the same-file fallback.
     pub call_linked_producers: Vec<NodeId>,
+    /// Sites linked to the target by a wildcard (9.0 T19), each with the key it matched through:
+    /// for a concrete target, the consumers of the wildcard subscription that covers it
+    /// (`kitchen.accepted` heard through `kitchen.*`); for a wildcard target, the producers of the
+    /// concrete subjects it covers. Always `heuristic` (a link by pattern).
+    pub via_keys: BTreeMap<NodeId, CompactStr>,
+    /// A wildcard target matched more concrete producers than [`MAX_WILDCARD_PRODUCERS`]: the rest
+    /// are not listed.
+    pub wildcard_cut: bool,
     /// Number of source files in the index searched during this flow trace.
     pub files_scanned: usize,
 }
@@ -433,6 +441,9 @@ pub struct ImpactRow<'g> {
     /// `kafka:orders`; a function or class (`startBilling`) is written `startBilling (kafka)`,
     /// which no reader takes for a channel name.
     pub channel_named: bool,
+    /// The wildcard the row is linked through (9.0 T19): the subscription that covers a concrete
+    /// target, or the concrete subject a wildcard target covers. `None` for a direct match.
+    pub via_key: Option<CompactStr>,
 }
 
 /// Impact matrix of a change to a gRPC method/service or an async event
@@ -469,6 +480,8 @@ pub struct ImpactMatrix<'g> {
     pub event_only_in_tests: bool,
     /// Rows left out because `hide` judged their node a test file.
     pub hidden_rows: usize,
+    /// See [`ImpactFlow::wildcard_cut`].
+    pub wildcard_cut: bool,
 }
 
 /// In-memory graph of polyglot architecture contracts and dependencies.

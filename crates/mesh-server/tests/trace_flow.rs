@@ -489,3 +489,45 @@ async fn trace_flow_single_root_keeps_the_plain_location() {
     let text = call(&state, "trace_flow", json!({ "target": "in.topic" })).await;
     assert!(text.contains("consume `in.topic` at `main.ts:1`"), "{text}");
 }
+
+/// `analyze_impact` on a concrete subject lists the consumer of the wildcard that covers it, marked
+/// `wildcard kitchen.*` and `heuristic` (9.0 T19 D1); the "No consumer" note does not fire, and a
+/// subscription that does not cover the subject stays out.
+#[tokio::test]
+async fn analyze_impact_lists_the_wildcard_consumer_of_a_concrete_subject() {
+    let (_dir, state) = rooted_workspace(&[
+        ("kitchen", &[("main.ts", "publish('kitchen.accepted', 1);\n")]),
+        (
+            "dispatch",
+            &[(
+                "main.ts",
+                "subscribe('q', ['kitchen.*'], onKitchen);\nsubscribe('q', ['orders.*'], onOrders);\n",
+            )],
+        ),
+    ]);
+    let text = call(
+        &state,
+        "analyze_impact",
+        json!({ "target": "kitchen.accepted" }),
+    )
+    .await;
+    let row = text
+        .lines()
+        .find(|l| l.contains("| consumer |"))
+        .unwrap_or_else(|| panic!("a consumer row\n{text}"));
+    assert!(row.contains("| `dispatch` |"), "{row}");
+    assert!(row.contains("`main.ts:1`"), "{row}");
+    assert!(row.contains("| heuristic |"), "{row}");
+    assert!(row.contains("`wildcard kitchen.*`"), "{row}");
+    assert!(!text.contains("No consumer statically resolved"), "{text}");
+    assert!(text.contains("row(s) are linked by a wildcard"), "{text}");
+    assert!(!text.contains("orders.*"), "{text}");
+    // The same subscription is an entry of trace_flow on the subject.
+    let trace = call(
+        &state,
+        "trace_flow",
+        json!({ "target": "kitchen.accepted" }),
+    )
+    .await;
+    assert!(trace.contains("at `dispatch main.ts:1`"), "{trace}");
+}

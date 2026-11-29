@@ -684,6 +684,10 @@ impl ContractGraph {
         }
         let mut flow = self.impact_for(target, norm.clone(), None);
         let channel = self.impact_for(target, bare.to_string(), Some(broker));
+        for (id, key) in channel.via_keys {
+            flow.via_keys.entry(id).or_insert(key);
+        }
+        flow.wildcard_cut |= channel.wildcard_cut;
         for (mine, theirs) in [
             (&mut flow.upstream_producers, channel.upstream_producers),
             (&mut flow.topics, channel.topics),
@@ -827,6 +831,17 @@ impl ContractGraph {
             }
         }
 
+        let (via_keys, wildcard_cut) = if exact {
+            self.add_wildcard_matches(
+                &norm_target,
+                broker_filter,
+                &mut upstream_producers,
+                &mut downstream_consumers,
+            )
+        } else {
+            (BTreeMap::new(), false)
+        };
+
         ImpactFlow {
             target: CompactStr::new(target),
             key: CompactStr::new(&norm_target),
@@ -838,8 +853,113 @@ impl ContractGraph {
             unexpanded: Vec::new(),
             chain_end: Vec::new(),
             call_linked_producers: Vec::new(),
+            via_keys,
+            wildcard_cut,
             files_scanned: self.file_to_nodes.len(),
         }
+    }
+
+    /// The wildcard side of a subject (9.0 T19). A concrete `norm_target` (`kitchen.accepted`) is
+    /// also heard by the consumers of every wildcard subscription that covers it (`kitchen.*`); a
+    /// wildcard target (`kitchen.*`) is also fed by the producers of every concrete subject it
+    /// covers. Sites are added to `producers` / `consumers` and each is recorded in the returned map
+    /// with the key it matched through (a link by pattern, never `exact`). Left out: a site of a
+    /// broker known to differ from the other side's (a NATS subscription does not hear a Kafka
+    /// producer), a Kafka / queue consumer (those brokers have no subject wildcards, as in
+    /// `topic_unit_edges`) and any site past [`MAX_WILDCARD_PRODUCERS`] (the flag says it was hit).
+    fn add_wildcard_matches<'g>(
+        &'g self,
+        norm_target: &str,
+        broker_filter: Option<Broker>,
+        producers: &mut Vec<&'g ContractNode>,
+        consumers: &mut Vec<&'g ContractNode>,
+    ) -> (BTreeMap<NodeId, CompactStr>, bool) {
+        let mut via: BTreeMap<NodeId, CompactStr> = BTreeMap::new();
+        let mut cut = false;
+        let masks = |is_producer: bool, key: &str| -> Vec<u32> {
+            let map = if is_producer {
+                &self.topic_producers
+            } else {
+                &self.topic_consumers
+            };
+            map.get(key)
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+                .iter()
+                .map(|id| self.site_mask(is_producer, key, *id))
+                .collect()
+        };
+        // Two sites may meet unless both are on a known broker and no broker is common to them.
+        let compat = |a: u32, b: u32| a == 0 || b == 0 || a & b != 0;
+        if !is_subject_pattern(norm_target) {
+            let producer_masks = masks(true, norm_target);
+            let mut patterns: Vec<&CompactStr> = self
+                .topic_consumers
+                .keys()
+                .filter(|k| is_subject_pattern(k) && subject_matches(k, norm_target))
+                .collect();
+            patterns.sort();
+            for pattern in patterns {
+                for id in &self.topic_consumers[pattern] {
+                    let Some(node) = self.nodes.get(id) else {
+                        continue;
+                    };
+                    if matches!(node.kind, NodeKind::KafkaTopic | NodeKind::Queue)
+                        || broker_filter
+                            .is_some_and(|b| self.site_excluded_from(false, pattern, *id, b))
+                    {
+                        continue;
+                    }
+                    let cm = self.site_mask(false, pattern, *id);
+                    if !producer_masks.is_empty()
+                        && !producer_masks.iter().any(|pm| compat(*pm, cm))
+                    {
+                        continue;
+                    }
+                    if !consumers.iter().any(|n| n.id == node.id) {
+                        consumers.push(node);
+                        via.insert(node.id, pattern.clone());
+                    }
+                }
+            }
+        } else {
+            let consumer_masks = masks(false, norm_target);
+            let mut subjects: Vec<&CompactStr> = self
+                .topic_producers
+                .keys()
+                .filter(|k| !is_subject_pattern(k) && subject_matches(norm_target, k))
+                .collect();
+            subjects.sort();
+            let mut added = 0usize;
+            'subjects: for subject in subjects {
+                for id in &self.topic_producers[subject] {
+                    let Some(node) = self.nodes.get(id) else {
+                        continue;
+                    };
+                    if broker_filter.is_some_and(|b| self.site_excluded_from(true, subject, *id, b))
+                    {
+                        continue;
+                    }
+                    let pm = self.site_mask(true, subject, *id);
+                    if !consumer_masks.is_empty()
+                        && !consumer_masks.iter().any(|cm| compat(pm, *cm))
+                    {
+                        continue;
+                    }
+                    if producers.iter().any(|n| n.id == node.id) {
+                        continue;
+                    }
+                    if added >= MAX_WILDCARD_PRODUCERS {
+                        cut = true;
+                        break 'subjects;
+                    }
+                    added += 1;
+                    producers.push(node);
+                    via.insert(node.id, subject.clone());
+                }
+            }
+        }
+        (via, cut)
     }
 
     /// Same causal blast-radius report as [`Self::analyze_impact`], extended with
@@ -1147,6 +1267,7 @@ impl ContractGraph {
                 via,
                 broker: None,
                 channel_named: false,
+                via_key: None,
             });
         }
 
@@ -1234,14 +1355,21 @@ impl ContractGraph {
                     },
                     &site_masks,
                 );
+                let via_key = flow.via_keys.get(&node.id).cloned();
+                let mut confidence = self.async_match_confidence(node, &target_lc);
+                if via_key.is_some() {
+                    // Linked by pattern, not by registration on the target.
+                    confidence = Self::weakest(confidence, EdgeConfidence::Heuristic);
+                }
                 rows.push(ImpactRow {
                     node,
                     role,
                     scope: Self::scope_of(node, &async_owners),
-                    confidence: self.async_match_confidence(node, &target_lc),
+                    confidence,
                     via,
                     broker,
                     channel_named: broker.is_some() && self.named_after_channel(node),
+                    via_key,
                 });
             }
         }
@@ -1306,6 +1434,7 @@ impl ContractGraph {
                 .collect(),
             event_only_in_tests,
             hidden_rows,
+            wildcard_cut: flow.wildcard_cut,
         }
     }
 
