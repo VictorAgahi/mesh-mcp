@@ -531,3 +531,125 @@ async fn analyze_impact_lists_the_wildcard_consumer_of_a_concrete_subject() {
     .await;
     assert!(trace.contains("at `dispatch main.ts:1`"), "{trace}");
 }
+
+/// The legacy same-file rule links a consume site to every publish of its file. A handler that
+/// switches on the message type has no call path to any of them: the guesses are ONE block per consume
+/// site, each publish under its own hop id, nothing dropped (9.0 T19 D3).
+const SWITCH_HANDLER: &str = "subscribe('q', ['in.topic', 'x.three'], onEvent);
+function onEvent(e) {
+  switch (e.type) {
+    case 'a': publish('x.one', e); break;
+    case 'b': publish('x.two', e); break;
+    case 'c': publish('x.three', e); break;
+  }
+}
+";
+
+/// A consumer inside the callable that publishes: a resolved call path, so a hop of its own.
+const CALL_PATH: &str = "function setup() {
+  subscribe('q', ['x.two'], h);
+  publish('z.out', 1);
+  publish('z.two', 2);
+}
+";
+
+#[tokio::test]
+async fn same_file_guesses_are_one_block_per_consume_site() {
+    let (_dir, state) = rooted_workspace(&[
+        ("hub", &[("main.ts", SWITCH_HANDLER)]),
+        ("tail", &[("main.ts", CALL_PATH)]),
+    ]);
+    let text = call(&state, "trace_flow", json!({ "target": "in.topic" })).await;
+    assert!(
+        text.contains(
+            "### Hop 1-3 (level 1, heuristic; chain heuristic) - same file, no call path"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("consume `in.topic` at `hub main.ts:1` [heuristic], then in this file it MAY publish (same-file guess, no call path): 3 publish site(s)"),
+        "{text}"
+    );
+    // Every publish keeps its hop id, its line and what follows it.
+    assert!(
+        text.contains(
+            "- 1 produce `x.one` at `main.ts:4`: no consumer statically resolved (chain end)"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("- 2 produce `x.two` at `main.ts:5`: continues in hop 2.1"),
+        "{text}"
+    );
+    assert!(
+        text.contains("- 3 produce `x.three` at `main.ts:6`: continues in hop 3.1-3.3"),
+        "{text}"
+    );
+    // The second level is a group too; its topics were all expanded before.
+    assert!(text.contains("### Hop 3.1-3.3 (level 2"), "{text}");
+    assert!(
+        text.contains("- 3.1 produce `x.one` at `main.ts:4`: already traced\n"),
+        "{text}"
+    );
+    // The members are not printed a second time as hops of their own.
+    assert!(!text.contains("### Hop 1 ("), "{text}");
+    assert!(!text.contains("### Hop 2 ("), "{text}");
+    // A hop with a real call path keeps the plain format and its own number.
+    assert!(
+        text.contains("### Hop 2.1 (level 2, heuristic; chain heuristic)\n1. consume `x.two` at `tail main.ts:2`"),
+        "{text}"
+    );
+    assert!(
+        text.contains("2. produce `z.out` at `tail main.ts:3`"),
+        "{text}"
+    );
+    // Two hops of the same consume site, both with a call path: two hops, not a group.
+    assert!(
+        text.contains("### Hop 2.2 (level 2, heuristic; chain heuristic)\n1. consume `x.two` at `tail main.ts:2`"),
+        "{text}"
+    );
+    assert!(
+        text.contains("2. produce `z.two` at `tail main.ts:4`"),
+        "{text}"
+    );
+    assert!(text.contains("continues in hop 2.1, 2.2"), "{text}");
+    assert!(text.contains("Hops: 8;"), "{text}");
+    // A page that starts inside the group still shows the group.
+    let mid = call(
+        &state,
+        "trace_flow",
+        json!({ "target": "in.topic", "offset": 1 }),
+    )
+    .await;
+    assert!(mid.contains("### Hop 1-3 "), "{mid}");
+}
+
+#[tokio::test]
+async fn the_group_says_what_fan_out_cut() {
+    let (_dir, state) = rooted_workspace(&[("hub", &[("main.ts", SWITCH_HANDLER)])]);
+    let text = call(
+        &state,
+        "trace_flow",
+        json!({ "target": "in.topic", "fan_out": 2 }),
+    )
+    .await;
+    assert!(
+        text.contains("2 publish site(s), +1 more not followed (fan_out 2)"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn reverse_same_file_guesses_are_one_block_too() {
+    let (_dir, state) = rooted_workspace(&[("hub", &[("main.ts", SWITCH_HANDLER)])]);
+    let text = call(
+        &state,
+        "trace_flow",
+        json!({ "target": "x.one", "direction": "reverse" }),
+    )
+    .await;
+    assert!(
+        text.contains("then in this file it MAY be reached from (same-file guess, no call path): 2 consumer site(s)"),
+        "{text}"
+    );
+}

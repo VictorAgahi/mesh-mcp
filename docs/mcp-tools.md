@@ -1105,6 +1105,22 @@ producers declared in the entry's own file, marked `same file, no call path (leg
 heuristic)`; a walk cut by `call_depth` does not fall back and says **Call depth limit reached**
 (a bound, not a chain end).
 
+That fallback links a consume site to EVERY publish of its file, so a handler that switches on the
+message type (`subscribe('q', ['order.created'], onEvent)` and a `switch` in `onEvent`) used to read
+as one hop per publish (40 hops, 14 KB for one event of a real project). Since 9.0 T19 the guesses of
+one consume site are ONE block: `### Hop 1.1.1-1.1.9 (...) - same file, no call path`, the consume
+step once (`consume X at services/commandes main.ts:732 [heuristic], then in this file it MAY publish
+(same-file guess, no call path): 9 publish site(s)`), then one line per publish with its own hop id,
+its `path:line` and what follows it (`continues in hop 1.1.1.1-1.1.1.4`, `no consumer statically
+resolved (chain end)`, `already traced`; a run of three or more consecutive ids is written `a-b`).
+Nothing is dropped: the hops keep their ids and counts (`Hops: N` counts hops, not blocks), the topics
+keep their own expansion (once per answer), and a `fan_out` cut on that consume site is said on the
+block (`+K more not followed (fan_out F)`). A group needs two or more same-file hops; a hop with a
+resolved call path keeps the numbered-step format, and so does a single same-file hop. A page that
+starts inside a group (`offset` of a hop that is not the first) prints the whole group, and a page
+never ends inside one. In reverse the block lists the consumers of the publish's file (`MAY be
+reached from`).
+
 Bounds, each a parameter with a cap (values above the cap are clamped, and the header shows the
 values used; a negative or non-integer value is refused with a message naming the argument):
 `event_depth` (default 3, 1 to 5), `call_depth` per hop (default 6, 1 to 12), `fan_out` (default
