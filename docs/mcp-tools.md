@@ -702,7 +702,7 @@ per-kind counts are part of the Mermaid text only: `format: "json"` and `"html"`
 per-group documents and do NOT include them. Mermaid, JSON and HTML all render
 this same view; JSON/HTML stay parseable documents (no prose appended). Names longer than 120
 bytes are shortened when drawn (never offered as zoom targets). For the complete graph,
-use the CLI: `mesh-mcp graph --format html -o graph.html`.
+use the CLI (see "The `graph` command" below): `mesh-mcp graph --format json -o graph.json`.
 
 **Negative Constraints**: Do NOT use for a targeted question about one symbol or dependency (use
 `find_dependents` / `analyze_grpc`). Do NOT raise `max_services` to see everything; zoom with
@@ -1447,3 +1447,40 @@ Only protocol faults remain JSON-RPC errors:
 A message without an `id` member is a JSON-RPC notification and never receives a reply, not even
 an error (an explicit `"id": null` is still a request). When a tool's output exceeds the 48 KB cap
 it is cut on a line boundary and any open code fence is closed before the truncation note.
+
+## The `graph` command (service map and chains)
+
+`mesh-mcp graph` is the CLI view of the whole workspace; it is not an MCP tool and `visualize_mesh`
+keeps its own formats (including the event view). Since 9.0 (T18) the default output is a map of
+services and the `trace_flow` chains, not a dump of every class and import.
+
+| `--format` | Output |
+|---|---|
+| `html` (default) | One self-contained page: the service map, the channel list and, for the selected channel, its chain hop by hop. No network, no CDN. |
+| `mermaid` | The service map as a `flowchart LR`. |
+| `mermaid-full` | The former dump of every node, repository and package (large: about 43,000 lines on a 13,000-node workspace). |
+| `json` | Every node and edge, unchanged. |
+| `fingerprint` | Content hash of the index, unchanged. |
+
+The map has one node per service (the workspace root when there are several roots, the package
+otherwise, the grouping `visualize_mesh` uses) and one edge per pair of services joined by an event
+channel, labelled `broker:name` (`3 channels` when several merge). A solid edge is exact; a dashed
+edge is heuristic: the broker is not statically known (a NestJS `@EventPattern`, a declarative
+pattern) or a site is linked by a decorator or pattern match. Imports, calls and declarations are
+never drawn. A channel whose producer and consumer are in the same service, a channel with no
+producer or no consumer, and a channel named by a placeholder or wildcard are listed, never drawn
+as an edge, and say so.
+
+Selecting a channel in the list shows the same chain as `trace_flow` (forward, default bounds: it
+runs the same engine, `ContractGraph::trace_flow`): numbered steps per hop, the broker-qualified
+channel each hop publishes, `followed by hop 1.2`, and every bound stated (call depth, fan-out,
+event depth, hop limit, "no consumer statically resolved", the same-file heuristic). Selecting a
+service or an edge filters the list; the chain highlights the services and edges it crosses.
+Chains are computed for the channels with both a producer and a consumer; a consumed channel with
+no producer has no chain in the page (a notice counts them, run `trace_flow` on one).
+
+Bounds, all counted in a notice on the page: 60 services, 240 channels, 120 chains, 30 hops per
+chain, 12 steps per hop. Names go through the same secret gates as the tools (`shown_topic`,
+`shown_name`), test files are left out and counted, and the output is deterministic (two runs give
+the same bytes). Not in the page: HTTP and gRPC edges, and chains started from a route, a handler
+or a schedule (use `trace_flow` for those).

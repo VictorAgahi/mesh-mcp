@@ -1,5 +1,5 @@
 use crate::indexer::WorkspaceIndexer;
-use mesh_parsers::GraphRenderer;
+use mesh_parsers::{FlowGraph, GraphRenderer};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -33,9 +33,14 @@ impl GraphCommand {
         let workspace_name = &config.workspace.name;
         let repo_names = WorkspaceIndexer::repo_names(&allowed_roots);
         let rendered = match format.to_lowercase().as_str() {
-            "mermaid" => GraphRenderer::to_mermaid(&graph, workspace_name, &repo_names),
+            // The service map and the chains (9.0 T18); `mermaid-full` is the old dump of every
+            // node, for a small workspace or a debugging session.
+            "mermaid" => {
+                FlowGraph::build(&graph, workspace_name, &repo_names, &allowed_roots).to_mermaid()
+            }
+            "mermaid-full" => GraphRenderer::to_mermaid(&graph, workspace_name, &repo_names),
             "json" => GraphRenderer::to_json(&graph, workspace_name, &repo_names),
-            _ => GraphRenderer::to_html(&graph, workspace_name, &repo_names),
+            _ => FlowGraph::build(&graph, workspace_name, &repo_names, &allowed_roots).to_html(),
         };
 
         let final_path = if let Some(out) = output_path {

@@ -4,6 +4,7 @@ pub mod anomalies;
 pub mod asyncapi;
 pub mod config_ref;
 pub mod decapitate;
+pub mod flow_graph;
 pub mod flow_view;
 pub mod graph;
 pub mod guard;
@@ -18,6 +19,7 @@ pub use asyncapi::{
     DiffView, ExportView, ObservedSet,
 };
 pub use decapitate::{AstDecapitator, DecapitatedSource, LanguageKind};
+pub use flow_graph::FlowGraph;
 pub use flow_view::{
     mermaid_escape, render_flow_view, FlowViewInput, MAX_LIMIT as MAX_FLOW_VIEW_NODES,
 };

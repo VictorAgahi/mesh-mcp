@@ -1287,7 +1287,7 @@ fn html_escape(s: &str) -> String {
 /// containing `</script>` (or `<!--`) must not end the element early. `<`, `>`
 /// and `&` only ever occur inside JSON strings, where `\u003c`-style escapes
 /// are equivalent, so the payload still parses to the same value.
-fn script_safe_json(json: String) -> String {
+pub(crate) fn script_safe_json(json: String) -> String {
     if !json.contains(['<', '>', '&', '\u{2028}', '\u{2029}']) {
         return json;
     }
