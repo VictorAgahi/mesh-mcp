@@ -223,25 +223,6 @@ fn the_matrix_has_one_cell_per_pair_with_totals() {
 }
 
 #[test]
-fn a_self_cycle_is_not_worded_as_the_hop_cap() {
-    let (_dir, state) = workspace();
-    let fg = build(&state);
-    let ch = &fg.channels[label_of(&fg, "kafka:loop.back")];
-    let chain = &fg.chains[ch.chain.expect("chain")];
-    let outs: Vec<&str> = chain
-        .hops
-        .iter()
-        .flat_map(|h| h.next.iter().map(|n| n.out))
-        .collect();
-    assert!(!outs.contains(&"hop_limit"), "{outs:?}");
-    assert!(chain.notes.iter().all(|n| !n.contains("stopped at")));
-    assert!(
-        outs.iter().any(|o| *o == "stopped" || *o == "again"),
-        "{outs:?}"
-    );
-}
-
-#[test]
 fn a_chain_follows_the_publish_to_the_next_service() {
     let (_dir, state) = workspace();
     let fg = build(&state);
@@ -417,25 +398,36 @@ fn a_topic_with_unicode_or_spaces_is_shown_but_secret_shaped_names_are_not() {
 
 #[test]
 fn over_the_service_cap_the_classes_are_decided_before_the_cut() {
-    // 62 services: svc000..svc030 publish t0..t30, svc031..svc061 consume them. The cap (60)
-    // drops the last two consumers; their channels stay linked, never "producer only".
-    let roots: Vec<String> = (0..62).map(|i| format!("svc{i:03}")).collect();
+    // 64 services: svc000..svc030 publish t0..t30, svc031..svc061 consume them, svc062 is a
+    // second producer of t0, svc063 a second consumer of t1. The cap (60, ties by name) drops
+    // svc060..svc063: t29 and t30 lose their only consumer, t0 a producer, t1 a consumer. They
+    // stay "linked" (decided before the cut), never "producer only".
+    let roots: Vec<String> = (0..64).map(|i| format!("svc{i:03}")).collect();
     let refs: Vec<&str> = roots.iter().map(String::as_str).collect();
-    let mut files: Vec<(&str, String)> = Vec::new();
-    let paths: Vec<String> = (0..62).map(|i| format!("svc{i:03}/src/x.ts")).collect();
-    for (i, p) in paths.iter().enumerate() {
-        let body = if i < 31 {
-            kafka_file(&format!(
-                "  await producer.send({{ topic: 't{i}', messages: [] }});\n"
-            ))
-        } else {
-            kafka_file(&format!(
-                "  await consumer.subscribe({{ topic: 't{}' }});\n",
-                i - 31
-            ))
-        };
-        files.push((p.as_str(), body));
-    }
+    let paths: Vec<String> = (0..64).map(|i| format!("svc{i:03}/src/x.ts")).collect();
+    let send = |t: usize| {
+        kafka_file(&format!(
+            "  await producer.send({{ topic: 't{t}', messages: [] }});\n"
+        ))
+    };
+    let recv = |t: usize| {
+        kafka_file(&format!(
+            "  await consumer.subscribe({{ topic: 't{t}' }});\n"
+        ))
+    };
+    let files: Vec<(&str, String)> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let body = match i {
+                0..=30 => send(i),
+                31..=61 => recv(i - 31),
+                62 => send(0),
+                _ => recv(1),
+            };
+            (p.as_str(), body)
+        })
+        .collect();
     let (_dir, state) = workspace_of(&refs, &files);
     let fg = build(&state);
     assert_eq!(fg.services.len(), 60);
@@ -452,15 +444,42 @@ fn over_the_service_cap_the_classes_are_decided_before_the_cut() {
     assert_eq!(fg.edges.len(), 29);
     assert!(
         fg.notices.contains(
-            &"2 more service(s) with event channels are not drawn (cap 60): 0 channel(s) that only they touch are not listed; the other channels keep only their drawn side".to_string()
+            &"4 more service(s) with event channels are not drawn (cap 60): 0 channel(s) that only they touch are not listed; the other channels keep only their drawn side".to_string()
         ),
         "{:?}",
         fg.notices
     );
     assert!(
         fg.notices
-            .contains(&"2 edge(s) to or from the services over the cap are not drawn".to_string()),
+            .contains(&"4 edge(s) to or from the services over the cap are not drawn".to_string()),
         "{:?}",
         fg.notices
     );
+}
+
+#[test]
+fn a_topic_the_engine_does_not_expand_is_not_worded_as_the_hop_cap() {
+    // onRing consumes ring.in and ring.out and publishes ring.out: the publish leads back to
+    // the entry already traced. The engine reports it with its hop-limit outcome although no
+    // cap was hit; the page words it "stopped".
+    let (_dir, state) = workspace_of(
+        &["a", "b"],
+        &[
+            (
+                "a/src/a.ts",
+                kafka_file("  await producer.send({ topic: 'ring.in', messages: [] });\n"),
+            ),
+            (
+                "b/src/b.ts",
+                kafka_file("  await consumer.subscribe({ topic: 'ring.in' });\n  await consumer.subscribe({ topic: 'ring.out' });\n  await producer.send({ topic: 'ring.out', messages: [] });\n"),
+            ),
+        ],
+    );
+    let fg = build(&state);
+    let ch = &fg.channels[label_of(&fg, "kafka:ring.in")];
+    let chain = &fg.chains[ch.chain.expect("chain")];
+    let next = &chain.hops[0].next[0];
+    assert_eq!(next.topic, "kafka:ring.out");
+    assert_eq!(next.out, "stopped");
+    assert!(chain.notes.is_empty(), "{:?}", chain.notes);
 }
