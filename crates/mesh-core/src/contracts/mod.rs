@@ -11,6 +11,7 @@ mod anomalies;
 mod asyncapi;
 mod broker;
 mod calls;
+mod channels;
 mod delta;
 mod event_diff;
 mod flow;
@@ -34,6 +35,7 @@ pub use calls::{
     TypeFact, TypeFactKind, CALLABLE_ID_BASE, MAX_DERIVED_CALL_SITES, MAX_STRUCTURAL_IMPLS,
     MAX_STRUCTURAL_PAIRS, MAX_TYPE_HOPS,
 };
+pub use channels::{Channel, ChannelSite};
 pub use delta::ReconcileMode;
 pub use event_diff::{EventChannel, EventHop, EventHops, EventSite, HopEnd};
 pub use flow::{
