@@ -20,38 +20,23 @@ fn write(dir: &Path, rel: &str, body: &str) {
     std::fs::write(p, body).unwrap();
 }
 
-fn workspace() -> (tempfile::TempDir, Arc<AppState>) {
+const HEURISTIC_PATTERN: &str = "\n[[engines.contracts.patterns]]\nname = \"legacy-listen\"\nkind = \"topic_consumer\"\nconfidence = \"heuristic\"\nfile_pattern = \"legacy.ts\"\nregex = \"listen\\\\('([^']+)'\\\\)\"\ntarget_group = 1\n";
+
+/// A temporary workspace: one root per directory of `roots`, with `files` written under it.
+fn workspace_of(roots: &[&str], files: &[(&str, String)]) -> (tempfile::TempDir, Arc<AppState>) {
     let dir = tempfile::tempdir().unwrap();
+    let list: Vec<String> = roots.iter().map(|r| format!("{r:?}")).collect();
     write(
         dir.path(),
         "mesh-mcp.toml",
-        "[workspace]\nname = \"shop\"\nversion = \"1\"\nroots = [\"svc-orders\", \"svc-billing\", \"svc-mail\"]\n\n[engines.contracts]\nenabled = true\n\n[[engines.contracts.patterns]]\nname = \"legacy-listen\"\nkind = \"topic_consumer\"\nconfidence = \"heuristic\"\nfile_pattern = \"legacy.ts\"\nregex = \"listen\\\\('([^']+)'\\\\)\"\ntarget_group = 1\n",
+        &format!(
+            "[workspace]\nname = \"shop\"\nversion = \"1\"\nroots = [{}]\n\n[engines.contracts]\nenabled = true\n{HEURISTIC_PATTERN}",
+            list.join(", ")
+        ),
     );
-    write(
-        dir.path(),
-        "svc-orders/src/orders.ts",
-        &format!("{KAFKA}export async function place(): Promise<void> {{\n  await producer.send({{ topic: 'orders.created', messages: [] }});\n  await producer.send({{ topic: 'audit.trail', messages: [] }});\n  await producer.send({{ topic: 'legacy.ping', messages: [] }});\n  await producer.send({{ topic: 'local.tick', messages: [] }});\n}}\nexport async function onTick(): Promise<void> {{\n  await consumer.subscribe({{ topic: 'local.tick' }});\n}}\n"),
-    );
-    write(
-        dir.path(),
-        "svc-billing/src/billing.ts",
-        &format!("{KAFKA}export async function onOrder(): Promise<void> {{\n  await consumer.subscribe({{ topic: 'orders.created' }});\n  await issue();\n}}\nexport async function issue(): Promise<void> {{\n  await producer.send({{ topic: 'invoices.issued', messages: [] }});\n}}\nexport async function onRefund(): Promise<void> {{\n  await consumer.subscribe({{ topic: 'refunds.requested' }});\n}}\n"),
-    );
-    write(
-        dir.path(),
-        "svc-mail/src/mail.ts",
-        &format!("{KAFKA}export async function onInvoice(): Promise<void> {{\n  await consumer.subscribe({{ topic: 'invoices.issued' }});\n}}\n"),
-    );
-    write(
-        dir.path(),
-        "svc-orders/src/orders.spec.ts",
-        &format!("{KAFKA}export async function inTest(): Promise<void> {{\n  await producer.send({{ topic: 'only.in.tests', messages: [] }});\n}}\n"),
-    );
-    write(
-        dir.path(),
-        "svc-mail/src/legacy.ts",
-        "listen('legacy.ping');\n",
-    );
+    for (rel, body) in files {
+        write(dir.path(), rel, body);
+    }
     let root = dunce::canonicalize(dir.path()).unwrap();
     let config = Config::load_from_file(&root.join("mesh-mcp.toml")).unwrap();
     let roots = expand_roots(
@@ -69,6 +54,40 @@ fn workspace() -> (tempfile::TempDir, Arc<AppState>) {
     (dir, state)
 }
 
+fn workspace() -> (tempfile::TempDir, Arc<AppState>) {
+    workspace_of(
+        &["svc-orders", "svc-billing", "svc-mail", "svc-audit"],
+        &[
+            (
+                "svc-orders/src/orders.ts",
+                format!("{KAFKA}export async function place(): Promise<void> {{\n  await producer.send({{ topic: 'orders.created', messages: [] }});\n  await producer.send({{ topic: 'audit.trail', messages: [] }});\n  await producer.send({{ topic: 'legacy.ping', messages: [] }});\n  await producer.send({{ topic: 'ship', messages: [] }});\n  await producer.send({{ topic: 'local.tick', messages: [] }});\n}}\nexport async function onTick(): Promise<void> {{\n  await consumer.subscribe({{ topic: 'local.tick' }});\n}}\nexport async function onLoop(): Promise<void> {{\n  await consumer.subscribe({{ topic: 'loop.back' }});\n  await producer.send({{ topic: 'loop.back', messages: [] }});\n}}\n"),
+            ),
+            (
+                "svc-billing/src/billing.ts",
+                format!("{KAFKA}export async function onOrder(): Promise<void> {{\n  await consumer.subscribe({{ topic: 'orders.created' }});\n  await issue();\n}}\nexport async function issue(): Promise<void> {{\n  await producer.send({{ topic: 'invoices.issued', messages: [] }});\n}}\nexport async function onRefund(): Promise<void> {{\n  await consumer.subscribe({{ topic: 'refunds.requested' }});\n}}\n"),
+            ),
+            (
+                "svc-mail/src/mail.ts",
+                format!("{KAFKA}export async function onInvoice(): Promise<void> {{\n  await consumer.subscribe({{ topic: 'invoices.issued' }});\n}}\n"),
+            ),
+            // The audit service consumes `ship` through the Kafka client (exact); the mail service
+            // through a declarative heuristic pattern: the same channel, two pairs.
+            (
+                "svc-audit/src/audit.ts",
+                format!("{KAFKA}export async function onShip(): Promise<void> {{\n  await consumer.subscribe({{ topic: 'ship' }});\n}}\n"),
+            ),
+            (
+                "svc-mail/src/legacy.ts",
+                "listen('legacy.ping');\nlisten('ship');\n".to_string(),
+            ),
+            (
+                "svc-orders/src/orders.spec.ts",
+                format!("{KAFKA}export async function inTest(): Promise<void> {{\n  await producer.send({{ topic: 'only.in.tests', messages: [] }});\n}}\n"),
+            ),
+        ],
+    )
+}
+
 fn build(state: &Arc<AppState>) -> FlowGraph {
     let snap = state.snapshot();
     let names = WorkspaceIndexer::repo_names(&state.allowed_roots);
@@ -82,51 +101,79 @@ fn label_of(fg: &FlowGraph, name: &str) -> usize {
         .unwrap_or_else(|| panic!("no channel {name}: {:?}", fg.channels))
 }
 
-#[test]
-fn one_node_per_service_and_one_edge_per_channel_between_two() {
-    let (_dir, state) = workspace();
-    let fg = build(&state);
-    let names: Vec<&str> = fg.services.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["svc-billing", "svc-mail", "svc-orders"]);
-    assert_eq!(fg.grouping, "root");
-    let edges: Vec<(&str, &str, Vec<&str>, bool)> = fg
-        .edges
+/// `(from, to, channel labels, dashed)` of every edge, by name.
+fn edge_rows(fg: &FlowGraph) -> Vec<(String, String, Vec<String>, bool)> {
+    fg.edges
         .iter()
         .map(|e| {
             (
-                fg.services[e.from].name.as_str(),
-                fg.services[e.to].name.as_str(),
+                fg.services[e.from].name.clone(),
+                fg.services[e.to].name.clone(),
                 e.channels
                     .iter()
-                    .map(|c| fg.channels[*c].label.as_str())
+                    .map(|c| fg.channels[*c].label.clone())
                     .collect(),
                 e.dashed,
             )
         })
-        .collect();
+        .collect()
+}
+
+fn row(from: &str, to: &str, chans: &[&str], dashed: bool) -> (String, String, Vec<String>, bool) {
+    (
+        from.to_string(),
+        to.to_string(),
+        chans.iter().map(|c| c.to_string()).collect(),
+        dashed,
+    )
+}
+
+#[test]
+fn one_node_per_service_and_one_edge_per_pair_of_services() {
+    let (_dir, state) = workspace();
+    let fg = build(&state);
+    let names: Vec<&str> = fg.services.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
-        edges,
+        names,
+        ["svc-audit", "svc-billing", "svc-mail", "svc-orders"]
+    );
+    assert_eq!(fg.grouping, "root");
+    assert_eq!(
+        edge_rows(&fg),
         [
-            (
-                "svc-billing",
-                "svc-mail",
-                vec!["kafka:invoices.issued"],
-                false
-            ),
-            (
+            row("svc-billing", "svc-mail", &["kafka:invoices.issued"], false),
+            row("svc-orders", "svc-audit", &["kafka:ship"], false),
+            row(
                 "svc-orders",
                 "svc-billing",
-                vec!["kafka:orders.created"],
+                &["kafka:orders.created"],
                 false
             ),
-            // A declarative heuristic pattern names no broker: the channel is heuristic, so is its edge.
-            ("svc-orders", "svc-mail", vec!["kafka:legacy.ping"], true),
+            row(
+                "svc-orders",
+                "svc-mail",
+                &["kafka:legacy.ping", "kafka:ship"],
+                true
+            ),
         ]
     );
 }
 
 #[test]
-fn one_sided_channels_are_listed_with_their_class_and_never_drawn() {
+fn an_edge_is_styled_by_the_confidence_of_its_own_pair() {
+    // `ship` is one channel: its consumer in svc-audit uses the Kafka client (exact), the one
+    // in svc-mail a heuristic pattern. Only the mail pair is dashed.
+    let (_dir, state) = workspace();
+    let fg = build(&state);
+    let rows = edge_rows(&fg);
+    assert!(rows.contains(&row("svc-orders", "svc-audit", &["kafka:ship"], false)));
+    assert!(rows
+        .iter()
+        .any(|r| r.1 == "svc-mail" && r.0 == "svc-orders" && r.3));
+}
+
+#[test]
+fn one_sided_and_internal_channels_are_listed_with_their_class_and_never_drawn() {
     let (_dir, state) = workspace();
     let fg = build(&state);
     let classes = |label: &str| fg.channels[label_of(&fg, label)].class;
@@ -134,11 +181,7 @@ fn one_sided_channels_are_listed_with_their_class_and_never_drawn() {
     assert_eq!(classes("kafka:audit.trail"), "producer_only");
     assert_eq!(classes("kafka:refunds.requested"), "consumer_only");
     assert_eq!(classes("kafka:local.tick"), "internal");
-    assert_eq!(
-        fg.edges.len(),
-        3,
-        "a one-sided or internal channel is not an edge"
-    );
+    assert_eq!(fg.edges.len(), 4);
     // A consumed channel with no producer has no chain, and the page says so.
     assert!(fg.channels[label_of(&fg, "kafka:refunds.requested")]
         .chain
@@ -149,6 +192,52 @@ fn one_sided_channels_are_listed_with_their_class_and_never_drawn() {
             .any(|n| n.starts_with("1 channel(s) are consumed but no producer")),
         "{:?}",
         fg.notices
+    );
+}
+
+#[test]
+fn the_matrix_has_one_cell_per_pair_with_totals() {
+    let (_dir, state) = workspace();
+    let fg = build(&state);
+    // Services: audit 0, billing 1, mail 2, orders 3.
+    let cells: Vec<(usize, usize, usize, bool)> = fg
+        .edges
+        .iter()
+        .chain(&fg.internal)
+        .map(|e| (e.from, e.to, e.channels.len(), e.dashed))
+        .collect();
+    assert_eq!(
+        cells,
+        [
+            (1, 2, 1, false),
+            (3, 0, 1, false),
+            (3, 1, 1, false),
+            (3, 2, 2, true),
+            (3, 3, 2, false),
+        ]
+    );
+    assert_eq!(fg.internal[0].from, fg.internal[0].to);
+    // Distinct channels published onto / consumed from a service of the matrix.
+    assert_eq!(fg.row_totals, [0, 1, 0, 5]);
+    assert_eq!(fg.col_totals, [1, 1, 3, 2]);
+}
+
+#[test]
+fn a_self_cycle_is_not_worded_as_the_hop_cap() {
+    let (_dir, state) = workspace();
+    let fg = build(&state);
+    let ch = &fg.channels[label_of(&fg, "kafka:loop.back")];
+    let chain = &fg.chains[ch.chain.expect("chain")];
+    let outs: Vec<&str> = chain
+        .hops
+        .iter()
+        .flat_map(|h| h.next.iter().map(|n| n.out))
+        .collect();
+    assert!(!outs.contains(&"hop_limit"), "{outs:?}");
+    assert!(chain.notes.iter().all(|n| !n.contains("stopped at")));
+    assert!(
+        outs.iter().any(|o| *o == "stopped" || *o == "again"),
+        "{outs:?}"
     );
 }
 
@@ -205,21 +294,19 @@ fn the_mermaid_map_draws_services_and_labelled_edges_only() {
     let m = build(&state).to_mermaid();
     let lines: Vec<&str> = m.lines().collect();
     assert_eq!(lines[1], "flowchart LR");
-    assert_eq!(lines[2], "  s0[\"svc-billing\"]");
+    assert_eq!(lines[2], "  s0[\"svc-audit\"]");
+    assert!(lines.contains(&"  s3 -.->|\"2 channels\"| s2"), "{m}");
+    assert!(lines.contains(&"  s3 -->|\"kafka:ship\"| s0"), "{m}");
     assert!(
-        lines.contains(&"  s2 -.->|\"kafka:legacy.ping\"| s1"),
-        "{m}"
-    );
-    assert!(
-        lines.contains(&"  s0 -->|\"kafka:invoices.issued\"| s1"),
-        "{m}"
-    );
-    assert!(
-        lines.contains(&"  s2 -->|\"kafka:orders.created\"| s0"),
+        lines.contains(&"  s1 -->|\"kafka:invoices.issued\"| s2"),
         "{m}"
     );
     assert!(!m.contains("Imports"), "{m}");
     assert!(!m.contains("place"), "no method is drawn: {m}");
+    // Comment lines are plain text: no entity escapes.
+    for l in lines.iter().filter(|l| l.starts_with("%%")) {
+        assert!(!l.contains("#40;") && !l.contains("#41;"), "{l}");
+    }
 }
 
 #[test]
@@ -251,6 +338,128 @@ fn a_site_in_a_test_file_is_left_out_and_counted() {
     assert!(
         fg.notices
             .contains(&"1 test-file site(s) left out".to_string()),
+        "{:?}",
+        fg.notices
+    );
+}
+
+fn kafka_file(body: &str) -> String {
+    format!("{KAFKA}export async function f(): Promise<void> {{\n{body}}}\n")
+}
+
+#[test]
+fn a_service_name_with_spaces_parentheses_or_accents_is_shown_and_stays_distinct() {
+    let (_dir, state) = workspace_of(
+        &["svc a", "svc b", "caf\u{e9}", "pay(v2)"],
+        &[
+            (
+                "svc a/src/a.ts",
+                kafka_file("  await producer.send({ topic: 'x.one', messages: [] });\n"),
+            ),
+            (
+                "svc b/src/b.ts",
+                kafka_file("  await consumer.subscribe({ topic: 'x.one' });\n"),
+            ),
+            (
+                "caf\u{e9}/src/c.ts",
+                kafka_file("  await consumer.subscribe({ topic: 'x.one' });\n  await producer.send({ topic: 'x.two', messages: [] });\n"),
+            ),
+            (
+                "pay(v2)/src/d.ts",
+                kafka_file("  await consumer.subscribe({ topic: 'x.two' });\n"),
+            ),
+        ],
+    );
+    let fg = build(&state);
+    let names: Vec<&str> = fg.services.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["caf\u{e9}", "pay(v2)", "svc a", "svc b"]);
+    assert_eq!(
+        edge_rows(&fg),
+        [
+            row("caf\u{e9}", "pay(v2)", &["kafka:x.two"], false),
+            row("svc a", "caf\u{e9}", &["kafka:x.one"], false),
+            row("svc a", "svc b", &["kafka:x.one"], false),
+        ]
+    );
+    assert!(
+        fg.channels.iter().all(|c| c.class == "linked"),
+        "{:?}",
+        fg.channels
+    );
+}
+
+#[test]
+fn a_topic_with_unicode_or_spaces_is_shown_but_secret_shaped_names_are_not() {
+    // Built at run time: no source line looks like a credential.
+    let api = format!("api_key_{}", "zq7731");
+    let pw = format!("hunter2-{}", "CANARYP");
+    let conn = format!("postgres://{}:{}@h/db", "u", "pw");
+    let (_dir, state) = workspace_of(
+        &["svc-a"],
+        &[(
+            "svc-a/src/a.ts",
+            kafka_file(&format!(
+                "  await producer.send({{ topic: 'commande-\u{e9}t\u{e9}', messages: [] }});\n  await producer.send({{ topic: '{api}', messages: [] }});\n  await producer.send({{ topic: '${{DB_PASSWORD:{pw}}}', messages: [] }});\n  await producer.send({{ topic: '{conn}', messages: [] }});\n"
+            )),
+        )],
+    );
+    let fg = build(&state);
+    let labels: Vec<&str> = fg.channels.iter().map(|c| c.label.as_str()).collect();
+    assert!(
+        labels.contains(&"kafka:commande-\u{e9}t\u{e9}"),
+        "{labels:?}"
+    );
+    let page = format!("{}{}", fg.to_html(), fg.to_mermaid());
+    for canary in [api.as_str(), &pw, &conn, "zq7731", "CANARYP", "u:pw"] {
+        assert!(!page.contains(canary), "{canary} leaked");
+    }
+}
+
+#[test]
+fn over_the_service_cap_the_classes_are_decided_before_the_cut() {
+    // 62 services: svc000..svc030 publish t0..t30, svc031..svc061 consume them. The cap (60)
+    // drops the last two consumers; their channels stay linked, never "producer only".
+    let roots: Vec<String> = (0..62).map(|i| format!("svc{i:03}")).collect();
+    let refs: Vec<&str> = roots.iter().map(String::as_str).collect();
+    let mut files: Vec<(&str, String)> = Vec::new();
+    let paths: Vec<String> = (0..62).map(|i| format!("svc{i:03}/src/x.ts")).collect();
+    for (i, p) in paths.iter().enumerate() {
+        let body = if i < 31 {
+            kafka_file(&format!(
+                "  await producer.send({{ topic: 't{i}', messages: [] }});\n"
+            ))
+        } else {
+            kafka_file(&format!(
+                "  await consumer.subscribe({{ topic: 't{}' }});\n",
+                i - 31
+            ))
+        };
+        files.push((p.as_str(), body));
+    }
+    let (_dir, state) = workspace_of(&refs, &files);
+    let fg = build(&state);
+    assert_eq!(fg.services.len(), 60);
+    assert_eq!(fg.channels.len(), 31);
+    assert!(
+        fg.channels.iter().all(|c| c.class == "linked"),
+        "{:?}",
+        fg.channels
+    );
+    assert!(fg
+        .channels
+        .iter()
+        .all(|c| c.producers.iter().chain(&c.consumers).all(|i| *i < 60)));
+    assert_eq!(fg.edges.len(), 29);
+    assert!(
+        fg.notices.contains(
+            &"2 more service(s) with event channels are not drawn (cap 60): 0 channel(s) that only they touch are not listed; the other channels keep only their drawn side".to_string()
+        ),
+        "{:?}",
+        fg.notices
+    );
+    assert!(
+        fg.notices
+            .contains(&"2 edge(s) to or from the services over the cap are not drawn".to_string()),
         "{:?}",
         fg.notices
     );

@@ -13,7 +13,7 @@
 //! secret gates (`shown_topic`, `shown_name`, `shown_key`) and the HTML data block is escaped so
 //! a name can neither close the script element nor start markup.
 
-use crate::anomalies::{file_line, shown_key, shown_name};
+use crate::anomalies::{file_line, shown_key, shown_name, REDACTED};
 use crate::asyncapi::shown_topic;
 use crate::flow_view::mermaid_escape;
 use mesh_core::{
@@ -73,7 +73,8 @@ pub struct Edge {
     pub to: usize,
     /// Indices into [`FlowGraph::channels`].
     pub channels: Vec<usize>,
-    /// Every channel of the edge is heuristic.
+    /// Every channel of the pair is heuristic for this producer and consumer: the broker is not
+    /// known, or one of their sites is linked by a decorator or pattern match.
     pub dashed: bool,
 }
 
@@ -160,6 +161,13 @@ pub struct FlowGraph {
     pub services: Vec<Service>,
     pub channels: Vec<ChannelRow>,
     pub edges: Vec<Edge>,
+    /// Channels whose producer and consumer sit in the same service: the diagonal of the matrix
+    /// (`from == to`), never drawn as an edge of the map.
+    pub internal: Vec<Edge>,
+    /// Per service: distinct channels it publishes onto (a consumer in a drawn service) and
+    /// distinct channels it consumes from (a producer in a drawn service), for the matrix.
+    pub row_totals: Vec<usize>,
+    pub col_totals: Vec<usize>,
     pub chains: Vec<Chain>,
     /// Services without any event channel, bounded list.
     pub idle: Vec<String>,
@@ -177,6 +185,19 @@ fn clip(s: &str) -> String {
     out
 }
 
+fn weaker(a: EdgeConfidence, b: EdgeConfidence) -> EdgeConfidence {
+    let rank = |c| match c {
+        EdgeConfidence::Exact => 0,
+        EdgeConfidence::Heuristic => 1,
+        EdgeConfidence::Ambiguous => 2,
+    };
+    if rank(a) >= rank(b) {
+        a
+    } else {
+        b
+    }
+}
+
 fn conf_word(c: EdgeConfidence) -> &'static str {
     match c {
         EdgeConfidence::Exact => "exact",
@@ -185,12 +206,83 @@ fn conf_word(c: EdgeConfidence) -> &'static str {
     }
 }
 
+/// Whether `raw` holds a value that must never be printed: a connection string.
+fn is_secret_value(raw: &str) -> bool {
+    raw.contains("://") || raw.trim_start().to_ascii_lowercase().starts_with("bearer")
+}
+
+/// Text safe to print on one line: control characters become spaces.
+fn one_line(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// The name of a service (a root directory, a package) or of the workspace, as the user wrote it:
+/// spaces, parentheses and non-ASCII letters are part of a name, not a sign of a secret, so the
+/// shared topic gate (which refuses them) is not used here. What is kept is a check for a value
+/// that looks like a secret (a connection string, a bearer token, a `${KEY:default}` default, an
+/// opaque token): those print as the redaction marker. The result is plain text; the page and
+/// the Mermaid map escape it when they draw it.
+fn shown_service(raw: &str) -> String {
+    let masked = mesh_core::config_values::mask_placeholder_defaults(raw);
+    if is_secret_value(&masked) {
+        return REDACTED.to_string();
+    }
+    let probe: String = masked
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if shown_key(&probe) == REDACTED {
+        return REDACTED.to_string();
+    }
+    clip(&one_line(&masked))
+}
+
+/// A topic key to print. The shared gate (`shown_topic`) keeps judging credential-shaped names
+/// and values (`api_key_*`, `${DB_PASSWORD:...}`, tokens), but it refuses a space, a parenthesis
+/// or a non-ASCII letter, which a topic name may hold: those characters are put aside before the
+/// gate looks (so the gate still sees the shape of the name) and the real key is printed when
+/// the gate accepts it.
+fn shown_topic_text(key: &str) -> String {
+    if is_secret_value(key) {
+        return REDACTED.to_string();
+    }
+    let probe: String = key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric()
+                || matches!(c, '.' | '_' | '-' | ':' | '/' | '$' | '{' | '}')
+            {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let gated = shown_topic(&probe);
+    if gated == REDACTED {
+        return gated;
+    }
+    // A placeholder keeps the gate's text: its default value is dropped there.
+    if key.contains("${") {
+        return gated;
+    }
+    clip(&one_line(key).replace('`', "'"))
+}
+
 /// A channel label (`kafka:orders`, `orders`) through the topic gate: the broker qualifier is
 /// kept, the key is judged alone.
 fn shown_label(label: &str) -> String {
     match split_qualified_topic_key(label) {
-        Some((b, key)) => clip(&format!("{}:{}", b.slug(), shown_topic(key))),
-        None => clip(&shown_topic(label)),
+        Some((b, key)) => clip(&format!("{}:{}", b.slug(), shown_topic_text(key))),
+        None => shown_topic_text(label),
     }
 }
 
@@ -218,18 +310,19 @@ impl<'a> Grouping<'a> {
         }
     }
 
+    /// The raw name of the service of `n` (the identity of a service; never printed as is).
     fn name_of(&self, n: &ContractNode) -> String {
-        let raw = if self.by_root {
+        if self.by_root {
             self.repo_names
                 .get(n.repo_id as usize)
                 .map(String::as_str)
                 .unwrap_or_else(|| n.package.as_str())
+                .to_string()
         } else if n.package.is_empty() {
-            "shared"
+            "shared".to_string()
         } else {
-            n.package.as_str()
-        };
-        clip(&shown_key(raw))
+            n.package.to_string()
+        }
     }
 }
 
@@ -256,7 +349,11 @@ fn outcome_row(topic: String, o: &FlowOutcome, more: usize, trace: &FlowTrace<'_
         FlowOutcome::NoCounterpart => ("none", 0, Vec::new()),
         FlowOutcome::DepthLimit(k) => ("depth", *k, Vec::new()),
         FlowOutcome::AlreadyTraced => ("again", 0, Vec::new()),
-        FlowOutcome::HopLimit => ("hop_limit", 0, Vec::new()),
+        // The engine reports `HopLimit` for a topic it queued but did not expand; it is the hop
+        // cap only when the trace says it hit it, else (a cycle back to an event already on the
+        // chain) it is worded neutrally.
+        FlowOutcome::HopLimit if trace.capped => ("hop_limit", 0, Vec::new()),
+        FlowOutcome::HopLimit => ("stopped", 0, Vec::new()),
     };
     Next {
         topic,
@@ -308,7 +405,7 @@ impl<'g> Builder<'_, 'g> {
             return shown_label(label);
         }
         match self.graph.hub_label_broker(label) {
-            Some(b) => clip(&format!("{}:{}", b.slug(), shown_topic(label))),
+            Some(b) => clip(&format!("{}:{}", b.slug(), shown_topic_text(label))),
             None => shown_label(label),
         }
     }
@@ -460,7 +557,8 @@ impl FlowGraph {
         let by_root = grouping.by_root;
         let all = graph.event_channels(&hide);
 
-        // Services: every one named by a site of a channel, plus every other service (idle).
+        // Services: every one named by a site of a channel (keyed by raw name), plus the others
+        // (idle). Channel classes are decided on this full set; the cap below only cuts.
         let mut with_channels: BTreeMap<String, (usize, usize)> = BTreeMap::new();
         for ch in &all {
             for p in &ch.producers {
@@ -472,7 +570,7 @@ impl FlowGraph {
         }
         let mut idle_all: BTreeSet<String> = BTreeSet::new();
         if by_root {
-            idle_all.extend(repo_names.iter().map(|r| clip(&shown_key(r))));
+            idle_all.extend(repo_names.iter().cloned());
         } else {
             idle_all.extend(
                 graph
@@ -486,29 +584,41 @@ impl FlowGraph {
         }
         let mut notices: Vec<String> = Vec::new();
 
-        // Busiest services first when over the cap, drawn sorted by name.
-        let mut ranked: Vec<(&String, &(usize, usize))> = with_channels.iter().collect();
-        if ranked.len() > MAX_SERVICES {
-            ranked.sort_by(|a, b| (b.1 .0 + b.1 .1).cmp(&(a.1 .0 + a.1 .1)).then(a.0.cmp(b.0)));
-            let left = ranked.len() - MAX_SERVICES;
-            ranked.truncate(MAX_SERVICES);
-            notices.push(format!(
-                "{left} more service(s) with event channels are not drawn (cap {MAX_SERVICES}); their channels are left out of the edges below"
-            ));
-        }
-        ranked.sort_by(|a, b| a.0.cmp(b.0));
-        let services: Vec<Service> = ranked
+        let full: Vec<(&String, &(usize, usize))> = with_channels.iter().collect();
+        let svc_index: HashMap<String, usize> = full
             .iter()
-            .map(|(name, (p, c))| Service {
-                name: (*name).clone(),
+            .enumerate()
+            .map(|(i, (name, _))| ((*name).clone(), i))
+            .collect();
+        // Busiest services first when over the cap; kept ones stay in name order.
+        let mut kept = vec![true; full.len()];
+        if full.len() > MAX_SERVICES {
+            let mut order: Vec<usize> = (0..full.len()).collect();
+            order.sort_by(|&a, &b| {
+                let load = |i: usize| full[i].1 .0 + full[i].1 .1;
+                load(b).cmp(&load(a)).then(a.cmp(&b))
+            });
+            for &i in &order[MAX_SERVICES..] {
+                kept[i] = false;
+            }
+        }
+        let mut remap: Vec<Option<usize>> = vec![None; full.len()];
+        let mut next_index = 0;
+        for (i, k) in kept.iter().enumerate() {
+            if *k {
+                remap[i] = Some(next_index);
+                next_index += 1;
+            }
+        }
+        let services: Vec<Service> = full
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| kept[*i])
+            .map(|(_, (name, (p, c)))| Service {
+                name: shown_service(name),
                 producers: *p,
                 consumers: *c,
             })
-            .collect();
-        let svc_index: HashMap<String, usize> = services
-            .iter()
-            .enumerate()
-            .map(|(i, s)| (s.name.clone(), i))
             .collect();
         let builder = Builder {
             graph,
@@ -517,24 +627,35 @@ impl FlowGraph {
             svc_index,
         };
 
-        // Channels with their class, linked ones first.
+        // Channels with their class (on the full service set), linked ones first.
         struct Row<'g> {
             ch: &'g Channel<'g>,
+            /// Full service indices.
             producers: Vec<usize>,
             consumers: Vec<usize>,
             class: &'static str,
+            /// Weakest link of the sites of each service, per side.
+            pconf: BTreeMap<usize, EdgeConfidence>,
+            cconf: BTreeMap<usize, EdgeConfidence>,
         }
+        let side = |sites: &[mesh_core::ChannelSite<'_>]| -> BTreeMap<usize, EdgeConfidence> {
+            let mut m: BTreeMap<usize, EdgeConfidence> = BTreeMap::new();
+            for site in sites {
+                if let Some(i) = builder.svc(site.node) {
+                    let e = m.entry(i).or_insert(EdgeConfidence::Exact);
+                    *e = weaker(*e, site.confidence);
+                }
+            }
+            m
+        };
         let mut rows: Vec<Row> = all
             .iter()
             .filter(|c| !(c.producers.is_empty() && c.consumers.is_empty()))
             .map(|ch| {
-                let side = |sites: &[mesh_core::ChannelSite<'_>]| -> Vec<usize> {
-                    let set: BTreeSet<usize> =
-                        sites.iter().filter_map(|s| builder.svc(s.node)).collect();
-                    set.into_iter().collect()
-                };
-                let producers = side(&ch.producers);
-                let consumers = side(&ch.consumers);
+                let pconf = side(&ch.producers);
+                let cconf = side(&ch.consumers);
+                let producers: Vec<usize> = pconf.keys().copied().collect();
+                let consumers: Vec<usize> = cconf.keys().copied().collect();
                 let cross = producers.iter().any(|p| consumers.iter().any(|c| c != p));
                 let class = if is_unresolved_key(ch.key) {
                     "unresolved"
@@ -552,6 +673,8 @@ impl FlowGraph {
                     producers,
                     consumers,
                     class,
+                    pconf,
+                    cconf,
                 }
             })
             .collect();
@@ -560,6 +683,20 @@ impl FlowGraph {
                 .cmp(&class_rank(b.class))
                 .then_with(|| a.ch.label().cmp(b.ch.label()))
         });
+        let dropped_services = full.len() - services.len();
+        if dropped_services > 0 {
+            let before = rows.len();
+            rows.retain(|r| {
+                r.producers
+                    .iter()
+                    .chain(&r.consumers)
+                    .any(|i| remap[*i].is_some())
+            });
+            notices.push(format!(
+                "{dropped_services} more service(s) with event channels are not drawn (cap {MAX_SERVICES}): {} channel(s) that only they touch are not listed; the other channels keep only their drawn side",
+                before - rows.len()
+            ));
+        }
         if rows.len() > MAX_CHANNELS {
             let mut left: BTreeMap<&str, usize> = BTreeMap::new();
             for r in &rows[MAX_CHANNELS..] {
@@ -587,7 +724,12 @@ impl FlowGraph {
             // A chain is a flow between two ends: the channel has a consumer and a producer.
             let wants_chain = matches!(r.class, "linked" | "internal");
             let chain = if wants_chain && chains.len() < MAX_CHAINS {
-                chains.push(builder.chain(i, r.ch, &hide, &label_to_channel));
+                let mut c = builder.chain(i, r.ch, &hide, &label_to_channel);
+                c.services = c.services.iter().filter_map(|s| remap[*s]).collect();
+                for step in c.hops.iter_mut().flat_map(|h| h.steps.iter_mut()) {
+                    step.svc = step.svc.and_then(|s| remap[s]);
+                }
+                chains.push(c);
                 Some(chains.len() - 1)
             } else {
                 chain_cut += usize::from(wants_chain);
@@ -599,8 +741,8 @@ impl FlowGraph {
                 broker: r.ch.broker.map(Broker::slug).unwrap_or("").to_string(),
                 conf: conf_word(r.ch.confidence()),
                 class: r.class,
-                producers: r.producers.clone(),
-                consumers: r.consumers.clone(),
+                producers: r.producers.iter().filter_map(|s| remap[*s]).collect(),
+                consumers: r.consumers.iter().filter_map(|s| remap[*s]).collect(),
                 producer_sites: r.ch.producers.len(),
                 consumer_sites: r.ch.consumers.len(),
                 chain,
@@ -617,26 +759,58 @@ impl FlowGraph {
             ));
         }
 
-        let mut by_pair: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+        // One cell per ordered pair of services, styled by the confidence of that pair: the
+        // channel's broker known (else heuristic) and the weakest link of the producer's and
+        // the consumer's own sites.
+        let mut by_pair: BTreeMap<(usize, usize), Vec<(usize, bool)>> = BTreeMap::new();
         for (i, r) in rows.iter().enumerate() {
             if r.class == "unresolved" {
                 continue;
             }
+            let base = if r.ch.broker.is_some() {
+                EdgeConfidence::Exact
+            } else {
+                EdgeConfidence::Heuristic
+            };
             for p in &r.producers {
-                for c in r.consumers.iter().filter(|c| *c != p) {
-                    by_pair.entry((*p, *c)).or_default().push(i);
+                for c in &r.consumers {
+                    let pair = weaker(base, weaker(r.pconf[p], r.cconf[c]));
+                    by_pair
+                        .entry((*p, *c))
+                        .or_default()
+                        .push((i, pair == EdgeConfidence::Exact));
                 }
             }
         }
-        let edges: Vec<Edge> = by_pair
-            .into_iter()
-            .map(|((from, to), chs)| Edge {
+        let mut edges: Vec<Edge> = Vec::new();
+        let mut internal: Vec<Edge> = Vec::new();
+        let mut edges_cut = 0usize;
+        let mut row_sets: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); services.len()];
+        let mut col_sets: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); services.len()];
+        for ((p, c), entries) in by_pair {
+            let (Some(from), Some(to)) = (remap[p], remap[c]) else {
+                edges_cut += usize::from(p != c);
+                continue;
+            };
+            let cell = Edge {
                 from,
                 to,
-                dashed: chs.iter().all(|i| channels[*i].conf != "exact"),
-                channels: chs,
-            })
-            .collect();
+                dashed: entries.iter().all(|(_, exact)| !exact),
+                channels: entries.iter().map(|(i, _)| *i).collect(),
+            };
+            row_sets[from].extend(cell.channels.iter().copied());
+            col_sets[to].extend(cell.channels.iter().copied());
+            if from == to {
+                internal.push(cell);
+            } else {
+                edges.push(cell);
+            }
+        }
+        if edges_cut > 0 {
+            notices.push(format!(
+                "{edges_cut} edge(s) to or from the services over the cap are not drawn"
+            ));
+        }
         let unresolved = channels.iter().filter(|c| c.class == "unresolved").count();
         if unresolved > 0 {
             notices.push(format!(
@@ -649,13 +823,20 @@ impl FlowGraph {
         }
         let idle_more = idle_all.len().saturating_sub(MAX_IDLE_NAMES);
         FlowGraph {
-            workspace: clip(&shown_key(workspace)),
+            workspace: shown_service(workspace),
             grouping: if by_root { "root" } else { "package" },
             services,
             channels,
             edges,
+            internal,
+            row_totals: row_sets.iter().map(BTreeSet::len).collect(),
+            col_totals: col_sets.iter().map(BTreeSet::len).collect(),
             chains,
-            idle: idle_all.into_iter().take(MAX_IDLE_NAMES).collect(),
+            idle: idle_all
+                .iter()
+                .take(MAX_IDLE_NAMES)
+                .map(|n| shown_service(n))
+                .collect(),
             idle_more,
             notices,
         }
@@ -666,7 +847,7 @@ impl FlowGraph {
         let mut out = String::new();
         out.push_str(&format!(
             "%% MeshMCP service map: {} ({} services, {} edges, grouping by {})\n",
-            mermaid_escape(&self.workspace),
+            one_line(&self.workspace),
             self.services.len(),
             self.edges.len(),
             self.grouping
@@ -689,7 +870,7 @@ impl FlowGraph {
             ));
         }
         for n in &self.notices {
-            out.push_str(&format!("%% {}\n", mermaid_escape(n)));
+            out.push_str(&format!("%% {}\n", one_line(n)));
         }
         if self.idle_more > 0 || !self.idle.is_empty() {
             out.push_str(&format!(
@@ -737,6 +918,9 @@ mod tests {
             }],
             channels: Vec::new(),
             edges: Vec::new(),
+            internal: Vec::new(),
+            row_totals: vec![0],
+            col_totals: vec![0],
             chains: Vec::new(),
             idle: Vec::new(),
             idle_more: 0,
@@ -784,6 +968,28 @@ mod tests {
         );
         assert_eq!(shown_label("kafka:orders.created"), "kafka:orders.created");
         assert_eq!(shown_label("password-reset-jobs"), "password-reset-jobs");
+    }
+
+    #[test]
+    fn a_service_name_is_shown_as_written_unless_it_is_a_secret_value() {
+        assert_eq!(shown_service("svc a"), "svc a");
+        assert_eq!(shown_service("pay(v2)"), "pay(v2)");
+        assert_eq!(shown_service("caf\u{e9}"), "caf\u{e9}");
+        // A credential WORD in a directory name is a name (the topic gate would refuse it).
+        assert_eq!(shown_service("token-service"), "token-service");
+        let conn = format!("postgres://{}:{}@h/db", "u", "pw");
+        assert_eq!(shown_service(&conn), REDACTED);
+        assert_eq!(shown_service("a\nb"), "a b");
+    }
+
+    #[test]
+    fn a_topic_keeps_spaces_and_accents_but_not_credential_shapes() {
+        assert_eq!(
+            shown_topic_text("commande \u{e9}t\u{e9} (v2)"),
+            "commande \u{e9}t\u{e9} (v2)"
+        );
+        assert_eq!(shown_topic_text(&format!("api_key_{}", "zq7731")), REDACTED);
+        assert_eq!(shown_topic_text("a`b"), "a'b");
     }
 
     #[test]

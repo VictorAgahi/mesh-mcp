@@ -11,25 +11,33 @@
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 header,main{padding:12px 16px}
-h1{font-size:18px;margin:0 0 2px}
+h1{font-size:18px;margin:0 0 2px;word-break:break-word}
 .sub{color:var(--mute);font-size:13px}
 .notice{background:var(--warn-bg);color:var(--warn);border-radius:6px;padding:6px 10px;margin:6px 0;font-size:13px}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px;margin-bottom:12px}
-#map{overflow:auto;max-height:62vh}
-svg text{font:12px system-ui,sans-serif;fill:var(--ink)}
-.node rect{fill:var(--node);stroke:var(--accent);stroke-width:1.2;rx:6}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+.bar .grow{flex:1}
+#mapbox{height:420px;overflow:hidden;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+#mapbox svg{display:block;width:100%;height:100%;cursor:grab;user-select:none}
+#mapbox svg.drag{cursor:grabbing}
+#matrix{overflow:auto;max-height:62vh}
+svg text{font:13px system-ui,sans-serif;fill:var(--ink)}
+.node rect{fill:var(--node);stroke:var(--accent);stroke-width:1.2;rx:7}
 .node{cursor:pointer}
+.node:focus{outline:none}
+.node:focus rect{stroke:var(--hi);stroke-width:2.4}
 .node .sm{fill:var(--mute);font-size:11px}
-.edge path{fill:none;stroke:var(--accent);stroke-width:1.5}
-.edge.dashed path{stroke-dasharray:6 4}
-.edge{cursor:pointer}
-.edge text{paint-order:stroke;stroke:var(--panel);stroke-width:4px;font-size:11px}
-.dim{opacity:.18}
+.edge .vis{fill:none;stroke:var(--accent);stroke-linecap:round}
+.edge.dashed .vis{stroke-dasharray:7 5}
+.edge .hit{fill:none;stroke:transparent;stroke-width:14;cursor:pointer;pointer-events:stroke}
+.edge .lbl{display:none;paint-order:stroke;stroke:var(--panel);stroke-width:5px;font-size:12px;pointer-events:none}
+.edge:hover .lbl,.edge.sel .lbl{display:block}
+.edge:hover .vis{stroke:var(--hi)}
+.dim{opacity:.14}
 .on rect{stroke:var(--hi);stroke-width:2.4}
-.edge.on path{stroke:var(--hi);stroke-width:2.6}
+.edge.on .vis,.edge.sel .vis{stroke:var(--hi)}
 .cols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:12px}
 @media (max-width:900px){.cols{grid-template-columns:minmax(0,1fr)}}
-.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
 input[type=search]{flex:1;min-width:140px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
 #list{max-height:56vh;overflow:auto}
 .ch{padding:5px 6px;border-bottom:1px solid var(--line);cursor:pointer;word-break:break-word}
@@ -44,7 +52,19 @@ li{margin:1px 0;word-break:break-word}
 .at{color:var(--mute);font-size:12px}
 .out{color:var(--ok);font-size:13px}
 .out.cut{color:var(--warn)}
-button{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:3px 9px;cursor:pointer}
+button{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:3px 10px;cursor:pointer;font:inherit}
+button[aria-pressed="true"]{background:var(--node);border-color:var(--accent);font-weight:600}
+table.mx{border-collapse:separate;border-spacing:3px;font-size:13px}
+table.mx th{font-weight:500;color:var(--ink);padding:2px 4px;text-align:left;white-space:nowrap}
+table.mx th.col{writing-mode:vertical-rl;transform:rotate(180deg);text-align:right;vertical-align:bottom;max-height:150px;overflow:hidden;text-overflow:ellipsis}
+table.mx th.row{max-width:170px;overflow:hidden;text-overflow:ellipsis}
+table.mx td{min-width:44px;height:38px;font-size:14px;text-align:center;border:1px solid var(--line);border-radius:4px;cursor:pointer;color:var(--ink)}
+table.mx td.empty{border-color:transparent;cursor:default}
+table.mx td.heur{border:2px dashed var(--warn)}
+table.mx td.diag{font-style:italic}
+table.mx td.sel,table.mx td.on{outline:2px solid var(--hi)}
+table.mx td.tot,table.mx th.tot{color:var(--mute);border-color:transparent;cursor:default}
+table.mx tr.dim td,table.mx td.dim{opacity:.3}
 </style>
 </head>
 <body>
@@ -54,7 +74,16 @@ button{background:var(--panel);color:var(--ink);border:1px solid var(--line);bor
 <div id="notices"></div>
 </header>
 <main>
-<div class="panel"><div id="map"></div><div class="sub" id="idle"></div></div>
+<div class="panel">
+<div class="bar">
+<span role="group" aria-label="View"><button id="vg" type="button" aria-pressed="true">Graph</button> <button id="vm" type="button" aria-pressed="false">Matrix</button></span>
+<span class="sub grow" id="legend"></span>
+<span id="zoombar"><button id="zin" type="button" aria-label="Zoom in">+</button> <button id="zout" type="button" aria-label="Zoom out">-</button> <button id="zreset" type="button">Reset</button></span>
+</div>
+<div id="mapbox"></div>
+<div id="matrix" hidden></div>
+<div class="sub" id="idle"></div>
+</div>
 <div class="cols">
 <div class="panel">
 <div class="bar"><input type="search" id="q" placeholder="Filter channels" aria-label="Filter channels"><label><input type="checkbox" id="heur" checked> heuristic</label><button id="clear" type="button">Clear selection</button></div>
@@ -86,10 +115,18 @@ function s(tag, attrs, parent, text) {
 const clip = (t, n) => (t.length > n ? t.slice(0, n - 3) + "..." : t);
 const plural = (n, w) => n + " " + w + (n === 1 ? "" : "s");
 
-// ---- layered layout (longest path layering, barycenter ordering) ----
-function layout(n, pairs) {
+// Every ordered pair of services joined by channels: the drawn edges, then the diagonal (a
+// channel that stays inside one service, matrix only).
+const E = D.edges.concat(D.internal);
+const chains = D.chains;
+
+// ---- layered layout: longest-path layers, dummy nodes for long edges, barycenter order ----
+const W = 168, NODE_H = 48, GX = 150, GY = 36, PAD = 30;
+
+function layout() {
+  const n = D.services.length;
   const out = Array.from({ length: n }, () => []);
-  for (const [a, b] of pairs) out[a].push(b);
+  D.edges.forEach((e, i) => out[e.from].push([e.to, i]));
   const state = new Array(n).fill(0);
   const back = new Set();
   for (let r = 0; r < n; r++) {
@@ -100,19 +137,15 @@ function layout(n, pairs) {
       const top = st[st.length - 1];
       const v = top[0];
       if (top[1] < out[v].length) {
-        const w = out[v][top[1]++];
+        const [w, ei] = out[v][top[1]++];
         if (state[w] === 0) { state[w] = 1; st.push([w, 0]); }
-        else if (state[w] === 1) back.add(v + "," + w);
+        else if (state[w] === 1) back.add(ei);
       } else { state[v] = 2; st.pop(); }
     }
   }
   const dagOut = Array.from({ length: n }, () => []);
-  const dagIn = Array.from({ length: n }, () => []);
   const indeg = new Array(n).fill(0);
-  for (const [a, b] of pairs) {
-    if (back.has(a + "," + b)) continue;
-    dagOut[a].push(b); dagIn[b].push(a); indeg[b]++;
-  }
+  D.edges.forEach((e, i) => { if (!back.has(i)) { dagOut[e.from].push(e.to); indeg[e.to]++; } });
   const layer = new Array(n).fill(0);
   const queue = [];
   for (let i = 0; i < n; i++) if (!indeg[i]) queue.push(i);
@@ -123,81 +156,212 @@ function layout(n, pairs) {
       if (--indeg[w] === 0) queue.push(w);
     }
   }
-  const depth = Math.max(0, ...layer) + 1;
+  // Extended graph: real nodes 0..n-1, then one dummy per crossed layer of a long edge.
+  const nodes = layer.map((l) => ({ layer: l, dummy: false }));
+  const chain = [];
+  D.edges.forEach((e, i) => {
+    let lo = back.has(i) ? e.to : e.from, hi = back.has(i) ? e.from : e.to;
+    if (layer[lo] > layer[hi]) [lo, hi] = [hi, lo];
+    const c = [lo];
+    for (let l = layer[lo] + 1; l < layer[hi]; l++) { nodes.push({ layer: l, dummy: true }); c.push(nodes.length - 1); }
+    c.push(hi);
+    chain.push(c);
+  });
+  const up = nodes.map(() => []), down = nodes.map(() => []);
+  chain.forEach((c) => { for (let k = 0; k + 1 < c.length; k++) { down[c[k]].push(c[k + 1]); up[c[k + 1]].push(c[k]); } });
+  const depth = Math.max(0, ...nodes.map((x) => x.layer)) + 1;
   const cols = Array.from({ length: depth }, () => []);
-  for (let i = 0; i < n; i++) cols[layer[i]].push(i);
-  const pos = new Array(n).fill(0);
+  nodes.forEach((x, i) => cols[x.layer].push(i));
+  const pos = new Array(nodes.length).fill(0);
   const place = () => cols.forEach((c) => c.forEach((v, i) => (pos[v] = i)));
   place();
   const bary = (v, nb) => (nb.length ? nb.reduce((t, w) => t + pos[w], 0) / nb.length : pos[v]);
-  for (let pass = 0; pass < 4; pass++) {
-    const down = pass % 2 === 0;
-    const seq = down ? cols.slice(1) : cols.slice(0, -1).reverse();
+  for (let pass = 0; pass < 8; pass++) {
+    const downward = pass % 2 === 0;
+    const seq = downward ? cols.slice(1) : cols.slice(0, -1).reverse();
     for (const c of seq) {
-      const key = new Map(c.map((v) => [v, bary(v, down ? dagIn[v] : dagOut[v])]));
-      c.sort((a, b) => key.get(a) - key.get(b) || a - b);
+      const key = new Map(c.map((v) => [v, bary(v, downward ? up[v] : down[v])]));
+      c.sort((a, b) => key.get(a) - key.get(b) || pos[a] - pos[b]);
       place();
     }
   }
-  return { cols, layer, pos };
+  // Heights: a node with many ports grows so the ports do not touch.
+  const right = new Array(n).fill(0), left = new Array(n).fill(0);
+  chain.forEach((c) => { right[c[0]]++; left[c[c.length - 1]]++; });
+  const innerOf = (i) => (i < n ? D.internal.filter((c) => c.from === i).length : 0);
+  const height = nodes.map((x, i) => (x.dummy ? 12 : Math.max(innerOf(i) ? NODE_H + 16 : NODE_H, 12 * (Math.max(left[i], right[i]) + 1))));
+  const colH = cols.map((c) => c.reduce((t, v) => t + height[v], 0) + Math.max(0, c.length - 1) * GY);
+  const maxH = Math.max(NODE_H, ...colH);
+  const X = (l) => PAD + l * (W + GX);
+  const top = new Array(nodes.length).fill(0);
+  cols.forEach((c, l) => {
+    let y = PAD + (maxH - colH[l]) / 2;
+    for (const v of c) { top[v] = y; y += height[v] + GY; }
+  });
+  const cy = (v) => top[v] + height[v] / 2;
+  // Ports: edges leaving a node on the right, entering on the left, ordered by the height of
+  // the neighbour so they do not cross at the node.
+  const port = chain.map(() => [0, 0]);
+  const sides = new Map();
+  chain.forEach((c, i) => {
+    const a = c[0], b = c[c.length - 1];
+    (sides.get(a + "R") || sides.set(a + "R", []).get(a + "R")).push([cy(c[1]), i, 0]);
+    (sides.get(b + "L") || sides.set(b + "L", []).get(b + "L")).push([cy(c[c.length - 2]), i, 1]);
+  });
+  sides.forEach((list, key) => {
+    const v = parseInt(key, 10);
+    list.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+    list.forEach((it, k) => { port[it[1]][it[2]] = top[v] + (height[v] * (k + 1)) / (list.length + 1); });
+  });
+  const paths = chain.map((c, i) => {
+    const pts = [[X(nodes[c[0]].layer) + W, port[i][0]]];
+    for (let k = 1; k + 1 < c.length; k++) pts.push([X(nodes[c[k]].layer) + W / 2, cy(c[k])]);
+    pts.push([X(nodes[c[c.length - 1]].layer), port[i][1]]);
+    return pts;
+  });
+  return {
+    n, back, paths, nodes, top, height, X,
+    width: 2 * PAD + depth * W + (depth - 1) * GX,
+    height_: maxH + 2 * PAD,
+  };
 }
 
 // ---- state ----
-const sel = { svc: null, edge: null, chan: null };
-const chains = D.chains;
-const nodeEls = [];
-const edgeEls = [];
+// svc / edge filter the list; chan shows a chain; mode is graph or matrix.
+const sel = { svc: null, edge: null, chan: null, mode: "graph" };
+let nodeEls = [], edgeEls = [], cellEls = [];
+let view = null, full = null, svg = null, dragged = false;
 
 function drawMap() {
-  const W = 214, H = 46, GX = 170, GY = 30, PAD = 24;
-  const pairs = D.edges.map((e) => [e.from, e.to]);
-  const lay = layout(D.services.length, pairs);
-  const colH = lay.cols.map((c) => c.length * (H + GY) - GY);
-  const maxH = Math.max(H, ...colH);
-  const width = lay.cols.length * (W + GX) - GX + 2 * PAD;
-  const height = maxH + 2 * PAD + 70;
-  const svg = s("svg", { width, height, viewBox: "0 0 " + width + " " + height, role: "img", "aria-label": "Service map" }, $("map"));
+  const box = $("mapbox");
+  box.textContent = "";
+  nodeEls = []; edgeEls = [];
+  if (!D.services.length) { h("div", "sub", "No event channel was found: nothing to draw.", box); return; }
+  const L = layout();
+  full = { x: 0, y: 0, w: L.width, h: L.height_ };
+  view = Object.assign({}, full);
+  svg = s("svg", { viewBox: [view.x, view.y, view.w, view.h].join(" "), preserveAspectRatio: "xMidYMid meet", role: "img", "aria-label": "Service map" }, box);
   const defs = s("defs", {}, svg);
-  const mk = s("marker", { id: "arr", viewBox: "0 0 10 10", refX: "9", refY: "5", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse" }, defs);
+  const mk = s("marker", { id: "arr", viewBox: "0 0 10 10", refX: "9", refY: "5", markerUnits: "userSpaceOnUse", markerWidth: "11", markerHeight: "11", orient: "auto-start-reverse" }, defs);
   s("path", { d: "M0,0 L10,5 L0,10 z", fill: "context-stroke" }, mk);
-  const xy = (v) => {
-    const top = PAD + 50 + (maxH - colH[lay.layer[v]]) / 2;
-    return [PAD + lay.layer[v] * (W + GX), top + lay.pos[v] * (H + GY)];
-  };
+  const bg = s("rect", { x: -5000, y: -5000, width: 20000, height: 20000, fill: "transparent" }, svg);
   const gE = s("g", {}, svg);
   D.edges.forEach((e, i) => {
-    const [x1, y1] = xy(e.from), [x2, y2] = xy(e.to);
-    const a = [x1 + W, y1 + H / 2], b = [x2, y2 + H / 2];
-    let d, mid;
-    if (x2 > x1) {
-      const k = Math.max(40, (b[0] - a[0]) / 2);
-      d = "M" + a + " C" + [a[0] + k, a[1]] + " " + [b[0] - k, b[1]] + " " + b;
-      mid = [(a[0] + 3 * (a[0] + k) + 3 * (b[0] - k) + b[0]) / 8, (a[1] + 3 * a[1] + 3 * b[1] + b[1]) / 8];
-    } else {
-      const up = Math.min(y1, y2) - 34;
-      d = "M" + a + " C" + [a[0] + 70, up] + " " + [b[0] - 70, up] + " " + b;
-      mid = [(a[0] + 3 * (a[0] + 70) + 3 * (b[0] - 70) + b[0]) / 8, (a[1] + 6 * up + b[1]) / 8];
+    const pts = L.paths[i];
+    let d = "M" + pts[0][0] + "," + pts[0][1];
+    for (let k = 0; k + 1 < pts.length; k++) {
+      const dx = (pts[k + 1][0] - pts[k][0]) / 2;
+      d += " C" + (pts[k][0] + dx) + "," + pts[k][1] + " " + (pts[k + 1][0] - dx) + "," + pts[k + 1][1] + " " + pts[k + 1][0] + "," + pts[k + 1][1];
     }
     const g = s("g", { class: "edge" + (e.dashed ? " dashed" : "") }, gE);
-    s("path", { d, "marker-end": "url(#arr)" }, g);
+    const sw = (1 + Math.min(2.2, Math.log2(e.channels.length) * 0.55)).toFixed(2);
+    const reversed = L.back.has(i);
+    const vis = s("path", { d, class: "vis", style: "stroke-width:" + sw + "px" }, g);
+    vis.setAttribute(reversed ? "marker-start" : "marker-end", "url(#arr)");
+    s("path", { d, class: "hit" }, g);
+    const m = pts.length === 2 ? [(pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2] : pts[Math.floor(pts.length / 2)];
     const lbl = e.channels.length === 1 ? D.channels[e.channels[0]].label : plural(e.channels.length, "channel");
-    s("text", { x: mid[0], y: mid[1] - 3, "text-anchor": "middle" }, g, clip(lbl, 30));
+    s("text", { class: "lbl", x: m[0], y: m[1] - 6, "text-anchor": "middle" }, g, clip(lbl, 34));
     s("title", {}, g, D.services[e.from].name + " -> " + D.services[e.to].name + ": " + e.channels.map((c) => D.channels[c].label).join(", "));
-    g.addEventListener("click", () => select({ edge: i }));
-    edgeEls.push(g);
+    g.addEventListener("click", () => select(sel.edge === i && sel.chan === null ? {} : { edge: i }));
+    edgeEls[i] = g;
   });
   D.services.forEach((sv, i) => {
-    const [x, y] = xy(i);
-    const g = s("g", { class: "node" }, svg);
-    s("rect", { x, y, width: W, height: H }, g);
-    s("text", { x: x + 8, y: y + 19 }, g, clip(sv.name, 26));
-    const inner = D.channels.filter((c) => c.class === "internal" && c.producers.includes(i)).length;
-    s("text", { x: x + 8, y: y + 36, class: "sm" }, g, "publishes " + sv.producers + ", consumes " + sv.consumers + (inner ? ", " + inner + " internal" : ""));
+    const x = L.X(L.nodes[i].layer), y = L.top[i], hh = L.height[i];
+    const g = s("g", { class: "node", tabindex: "0", role: "button" }, svg);
+    s("rect", { x, y, width: W, height: hh }, g);
+    const inner = D.internal.filter((c) => c.from === i).length;
+    const shift = inner ? 8 : 0;
+    s("text", { x: x + 9, y: y + hh / 2 - 3 - shift }, g, clip(sv.name, 22));
+    s("text", { x: x + 9, y: y + hh / 2 + 14 - shift, class: "sm" }, g, "publishes " + sv.producers + ", consumes " + sv.consumers);
+    if (inner) s("text", { x: x + 9, y: y + hh / 2 + 28 - shift, class: "sm" }, g, plural(inner, "channel") + " inside this service");
     s("title", {}, g, sv.name);
-    g.addEventListener("click", () => select({ svc: i }));
-    nodeEls.push(g);
+    const pick = () => select(sel.svc === i && sel.chan === null ? {} : { svc: i });
+    g.addEventListener("click", pick);
+    g.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(); } });
+    nodeEls[i] = g;
   });
-  if (!D.services.length) h("div", "sub", "No event channel was found: nothing to draw.", $("map"));
+  // Background click clears; a drag is a pan, never a click; wheel zooms around the pointer.
+  svg.addEventListener("click", (ev) => {
+    if (dragged) { dragged = false; ev.stopPropagation(); return; }
+    if (ev.target === bg) select({});
+  }, true);
+  svg.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    const p = toSvg(ev.clientX, ev.clientY);
+    zoom(ev.deltaY < 0 ? 1 / 1.18 : 1.18, p[0], p[1]);
+  }, { passive: false });
+  svg.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    const start = { x: ev.clientX, y: ev.clientY, vx: view.x, vy: view.y };
+    const scale = svg.getScreenCTM().a;
+    const move = (m) => {
+      const dx = m.clientX - start.x, dy = m.clientY - start.y;
+      if (!dragged && Math.hypot(dx, dy) > 4) { dragged = true; svg.classList.add("drag"); }
+      if (dragged) { view.x = start.vx - dx / scale; view.y = start.vy - dy / scale; applyView(); }
+    };
+    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); svg.classList.remove("drag"); setTimeout(() => { dragged = false; }, 0); };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  });
+}
+// The box follows the aspect of the drawing (a wide map on a narrow screen needs little height).
+function fitBox() {
+  if (!full) return;
+  const box = $("mapbox");
+  if (box.hidden) return;
+  box.style.height = Math.round(Math.min(620, Math.max(220, (box.clientWidth * full.h) / full.w + 12))) + "px";
+}
+function toSvg(cx, cy) {
+  const m = svg.getScreenCTM().inverse();
+  return [m.a * cx + m.c * cy + m.e, m.b * cx + m.d * cy + m.f];
+}
+function applyView() { if (svg) svg.setAttribute("viewBox", [view.x, view.y, view.w, view.h].join(" ")); }
+function zoom(f, cx, cy) {
+  if (!view) return;
+  const w = Math.min(full.w * 1.5, Math.max(full.w / 12, view.w * f));
+  const k = w / view.w;
+  view.x = cx - (cx - view.x) * k; view.y = cy - (cy - view.y) * k; view.w = w; view.h *= k;
+  applyView();
+}
+function zoomCentre(f) { if (view) zoom(f, view.x + view.w / 2, view.y + view.h / 2); }
+
+// ---- matrix: producers (rows) x consumers (columns) ----
+function drawMatrix() {
+  const box = $("matrix");
+  box.textContent = "";
+  cellEls = [];
+  if (!D.services.length) { h("div", "sub", "No event channel was found: nothing to show.", box); return; }
+  const at = new Map();
+  E.forEach((c, i) => at.set(c.from + "," + c.to, i));
+  const t = h("table", "mx", null, box);
+  t.setAttribute("aria-label", "Producers (rows) by consumers (columns): number of channels");
+  const head = h("tr", "", null, h("thead", "", null, t));
+  h("th", "", "", head);
+  D.services.forEach((sv, c) => { const th = h("th", "col", clip(sv.name, 26), head); th.title = "consumer: " + sv.name; });
+  h("th", "tot", "published", head);
+  const body = h("tbody", "", null, t);
+  D.services.forEach((rv, r) => {
+    const tr = h("tr", "", null, body);
+    const th = h("th", "row", clip(rv.name, 24), tr);
+    th.title = "producer: " + rv.name;
+    D.services.forEach((cv, c) => {
+      const i = at.get(r + "," + c);
+      if (i === undefined) { h("td", "empty", "", tr); return; }
+      const cell = E[i];
+      const n = cell.channels.length;
+      const td = h("td", (cell.dashed ? "heur" : "") + (r === c ? " diag" : ""), String(n), tr);
+      td.style.background = "color-mix(in srgb, var(--accent) " + Math.round(14 + Math.min(1, Math.log2(n + 1) / 4) * 56) + "%, var(--panel))";
+      td.title = rv.name + " -> " + cv.name + ": " + plural(n, "channel") + (cell.dashed ? " (heuristic)" : "") + (r === c ? " (inside one service)" : "");
+      td.addEventListener("click", () => select(sel.edge === i && sel.chan === null ? {} : { edge: i }));
+      cellEls[i] = td;
+    });
+    h("td", "tot", String(D.row_totals[r]), tr).title = "distinct channels published";
+  });
+  const foot = h("tr", "", null, h("tfoot", "", null, t));
+  h("th", "tot", "consumed", foot);
+  D.services.forEach((sv, c) => h("td", "tot", String(D.col_totals[c]), foot).title = "distinct channels consumed");
+  h("td", "tot", "", foot);
 }
 
 function visibleChannels() {
@@ -205,7 +369,7 @@ function visibleChannels() {
   const heur = $("heur").checked;
   let allowed = null;
   if (sel.svc !== null) allowed = (c) => c.producers.includes(sel.svc) || c.consumers.includes(sel.svc);
-  if (sel.edge !== null) { const set = new Set(D.edges[sel.edge].channels); allowed = (c, i) => set.has(i); }
+  if (sel.edge !== null) { const set = new Set(E[sel.edge].channels); allowed = (c, i) => set.has(i); }
   return D.channels.map((c, i) => [c, i]).filter(([c, i]) =>
     (heur || c.conf === "exact") && (!q || c.label.toLowerCase().includes(q)) && (!allowed || allowed(c, i)));
 }
@@ -234,7 +398,7 @@ function drawChain() {
   if (sel.chan === null) { h("div", "sub", "Select a channel to see its chain.", box); return; }
   const c = D.channels[sel.chan];
   h("h3", "", c.label, box).style.margin = "0 0 4px";
-  h("div", "sub", "Published by " + (c.producers.map((p) => D.services[p].name).join(", ") || "no statically resolved producer") + "; consumed by " + (c.consumers.map((p) => D.services[p].name).join(", ") || "no statically resolved consumer") + ".", box);
+  h("div", "sub", "Published by " + (c.producers.map((p) => D.services[p].name).join(", ") || "no statically resolved producer in a drawn service") + "; consumed by " + (c.consumers.map((p) => D.services[p].name).join(", ") || "no statically resolved consumer in a drawn service") + ".", box);
   if (c.chain === null) {
     const why = c.class === "unresolved" ? "its name is a placeholder or a wildcard: it is not statically resolved, so no chain is followed"
       : c.consumers.length === 0 ? "no consumer is statically resolved (not proof that none exists: the consumer may sit in an unindexed root or use a runtime-built name)"
@@ -253,7 +417,7 @@ function drawChain() {
   if (!ch.hops.length) h("div", "notice", "No hop: no consumer of this channel is statically resolved.", box);
   ch.hops.forEach((hp) => {
     const d = h("div", "hop", null, box);
-    d.style.marginLeft = (hp.level - 1) * 14 + "px";
+    d.style.marginLeft = Math.min(hp.level - 1, 6) * 14 + "px";
     h("h4", "", "Hop " + hp.id + " (level " + hp.level + ", " + (hp.chain_conf || "exact") + (hp.fallback ? ", same-file rule: no call path resolved" : "") + ")", d);
     const ol = h("ol", "", null, d);
     hp.steps.forEach((st) => {
@@ -272,6 +436,7 @@ function drawChain() {
         depth: ["publishes " + n.topic + ": event depth reached, " + plural(n.n || 0, "consumer") + " not expanded", true],
         again: ["publishes " + n.topic + ": already traced above (cycle or join)", false],
         hop_limit: ["publishes " + n.topic + ": hop limit reached, consumers not expanded", true],
+        stopped: ["publishes " + n.topic + ": not expanded further", true],
       }[n.out];
       h("div", "out" + (o[1] ? " cut" : ""), o[0], d);
     });
@@ -282,6 +447,8 @@ function drawChain() {
   if (ch.hops_more) h("div", "notice", ch.hops_more + " more hop(s) are not shown (cap " + ch.hops.length + "): run trace_flow on this channel for the full chain.", box);
 }
 
+// Highlight what the selection reaches, in both views: a chain's path, a service and its
+// neighbours, one edge or matrix cell.
 function paint() {
   let svcs = null, edges = null;
   if (sel.chan !== null) {
@@ -289,20 +456,29 @@ function paint() {
     const ch = c.chain !== null ? chains[c.chain] : null;
     svcs = new Set(ch ? ch.services : c.producers.concat(c.consumers));
     const chs = new Set(ch ? ch.channels : [sel.chan]);
-    edges = new Set(D.edges.map((e, i) => (e.channels.some((x) => chs.has(x)) ? i : -1)).filter((i) => i >= 0));
+    edges = new Set(E.map((e, i) => (e.channels.some((x) => chs.has(x)) ? i : -1)).filter((i) => i >= 0));
   } else if (sel.edge !== null) {
     edges = new Set([sel.edge]);
-    svcs = new Set([D.edges[sel.edge].from, D.edges[sel.edge].to]);
+    svcs = new Set([E[sel.edge].from, E[sel.edge].to]);
   } else if (sel.svc !== null) {
     svcs = new Set([sel.svc]);
-    edges = new Set(D.edges.map((e, i) => (e.from === sel.svc || e.to === sel.svc ? i : -1)).filter((i) => i >= 0));
-    D.edges.forEach((e, i) => { if (edges.has(i)) { svcs.add(e.from); svcs.add(e.to); } });
+    edges = new Set(E.map((e, i) => (e.from === sel.svc || e.to === sel.svc ? i : -1)).filter((i) => i >= 0));
+    edges.forEach((i) => { svcs.add(E[i].from); svcs.add(E[i].to); });
   }
   nodeEls.forEach((g, i) => { g.classList.toggle("dim", svcs !== null && !svcs.has(i)); g.classList.toggle("on", svcs !== null && svcs.has(i)); });
-  edgeEls.forEach((g, i) => { g.classList.toggle("dim", edges !== null && !edges.has(i)); g.classList.toggle("on", edges !== null && edges.has(i)); });
+  edgeEls.forEach((g, i) => {
+    g.classList.toggle("dim", edges !== null && !edges.has(i));
+    g.classList.toggle("on", edges !== null && edges.has(i));
+    g.classList.toggle("sel", sel.edge === i);
+  });
+  cellEls.forEach((td, i) => {
+    td.classList.toggle("dim", edges !== null && !edges.has(i));
+    td.classList.toggle("on", edges !== null && edges.has(i));
+    td.classList.toggle("sel", sel.edge === i);
+  });
 }
 
-// A service or an edge filters the list; a channel (clicked in the list) shows its chain.
+// A service, an edge or a cell filters the list; a channel (clicked in the list) shows its chain.
 function select(next) {
   if (next.chan === undefined) {
     sel.svc = next.svc !== undefined ? next.svc : null;
@@ -312,16 +488,33 @@ function select(next) {
   drawList(); drawChain(); paint();
 }
 
+function setMode(mode) {
+  sel.mode = mode;
+  const g = mode === "graph";
+  $("mapbox").hidden = !g; $("matrix").hidden = g; $("zoombar").hidden = !g;
+  fitBox();
+  $("vg").setAttribute("aria-pressed", String(g)); $("vm").setAttribute("aria-pressed", String(!g));
+  $("legend").textContent = g
+    ? "Solid edge: exact; dashed: heuristic. Thickness: number of channels. Click a service to focus it, hover or click an edge for its channels. Wheel zooms, drag pans."
+    : "Rows publish, columns consume. The number is the channels of the pair; a dashed border means every channel of the pair is heuristic. Click a cell for its channels.";
+}
+
 function init() {
   $("title").textContent = "MeshMCP flow graph: " + D.workspace;
   const linked = D.channels.filter((c) => c.class === "linked").length;
-  $("sub").textContent = plural(D.services.length, "service") + " with event channels (grouped by " + D.grouping + "), " + plural(D.channels.length, "channel") + " listed, " + linked + " linking two services, " + plural(D.chains.length, "chain") + ". Solid edge: exact channel; dashed: heuristic (broker or link not certain).";
+  $("sub").textContent = plural(D.services.length, "service") + " with event channels (grouped by " + D.grouping + "), " + plural(D.channels.length, "channel") + " listed, " + linked + " linking two services, " + plural(D.chains.length, "chain") + ".";
   D.notices.forEach((n) => h("div", "notice", n, $("notices")));
   if (D.idle.length) $("idle").textContent = plural(D.idle.length + D.idle_more, "service") + " without any event channel: " + D.idle.join(", ") + (D.idle_more ? ", +" + D.idle_more + " more" : "") + ".";
-  drawMap(); drawList(); drawChain();
+  drawMap(); drawMatrix(); drawList(); drawChain(); setMode("graph"); fitBox();
+  window.addEventListener("resize", fitBox);
   $("q").addEventListener("input", drawList);
   $("heur").addEventListener("change", drawList);
   $("clear").addEventListener("click", () => { $("q").value = ""; select({}); });
+  $("vg").addEventListener("click", () => setMode("graph"));
+  $("vm").addEventListener("click", () => setMode("matrix"));
+  $("zin").addEventListener("click", () => zoomCentre(1 / 1.3));
+  $("zout").addEventListener("click", () => zoomCentre(1.3));
+  $("zreset").addEventListener("click", () => { if (view) { Object.assign(view, full); applyView(); } });
 }
 init();
 </script>
