@@ -890,7 +890,10 @@ impl MarkdownFormatter {
             .take(limit.max(1))
         {
             let via = match (&row.via_key, row.via) {
-                (Some(k), _) => Self::code_cell(&format!("wildcard {k}")),
+                (Some(k), _) => Self::code_cell(&format!(
+                    "wildcard {}",
+                    crate::flow_graph::shown_topic_text(k)
+                )),
                 (None, Some(v)) => Self::code_cell(&v.name),
                 (None, None) => "—".to_string(),
             };
@@ -982,10 +985,20 @@ impl MarkdownFormatter {
             trace.bounds.call_depth,
             trace.bounds.fan_out,
         ));
+        let groups = Self::flow_groups(trace);
+        let has_groups = !groups.members.is_empty();
         if forward {
-            out.push_str("*A hop runs from an entry site (consumer, route, handler) through the resolved calls to a publish. A `call` line gives the callee declaration, then the call site. Hop 1.2 continues hop 1 through a topic it publishes. Confidence per step: exact / heuristic / ambiguous; a hop is as strong as its weakest step, a chain as its weakest hop. Hops that are only a same-file guess (no call path) are printed as one `Hop a-b` block per consume site: every publish in that file with what follows it, each under its own hop id (`already traced`: the topic was expanded earlier in this answer, a cycle or a join).*\n");
+            out.push_str("*A hop runs from an entry site (consumer, route, handler) through the resolved calls to a publish. A `call` line gives the callee declaration, then the call site. Hop 1.2 continues hop 1 through a topic it publishes. Confidence per step: exact / heuristic / ambiguous; a hop is as strong as its weakest step, a chain as its weakest hop.");
+            if has_groups {
+                out.push_str(" Hops that are only a same-file guess (no call path) are printed as one `Hop a-b` block per consume site: every publish in that file with what follows it, each under its own hop id (`already traced`: the topic was expanded earlier in this answer, a cycle or a join).");
+            }
+            out.push_str("*\n");
         } else {
-            out.push_str("*A hop runs from a publish back through its callers to the entry site (consumer, route, handler) that reaches it. A `called by` line gives the caller declaration, then the call site. Hop 1.2 continues hop 1 through a topic its consumer listens to, back to that topic's producers. Confidence per step: exact / heuristic / ambiguous; a chain is as strong as its weakest hop. Hops that are only a same-file guess (no call path) are printed as one `Hop a-b` block per publish: every consumer in that file, each under its own hop id.*\n");
+            out.push_str("*A hop runs from a publish back through its callers to the entry site (consumer, route, handler) that reaches it. A `called by` line gives the caller declaration, then the call site. Hop 1.2 continues hop 1 through a topic its consumer listens to, back to that topic's producers. Confidence per step: exact / heuristic / ambiguous; a chain is as strong as its weakest hop.");
+            if has_groups {
+                out.push_str(" Hops that are only a same-file guess (no call path) are printed as one `Hop a-b` block per publish: every consumer in that file, each under its own hop id.");
+            }
+            out.push_str("*\n");
         }
         if trace.entries.is_empty() {
             out.push_str(&format!(
@@ -1013,15 +1026,25 @@ impl MarkdownFormatter {
             .saturating_sub(out.len() + 128 + FOOTER_UPPER_BOUND);
         let mut body = String::new();
         let mut end = offset;
-        let groups = Self::flow_groups(trace);
+        // Groups printed on this page, and the hops of this range whose group was printed on an
+        // earlier page (a group's members are separated by their children, so a page can start
+        // between two of them).
+        let mut printed: Vec<usize> = Vec::new();
+        let mut elsewhere: Vec<(usize, usize)> = Vec::new();
         for (i, hop) in trace.hops.iter().enumerate().skip(offset) {
             let block = match groups.of_hop[i] {
                 // A grouped hop is printed with its group: at the first member, or at the page
                 // start when a page begins inside the group.
                 Some(g) if groups.members[g][0] == i || i == offset => {
+                    printed.push(g);
                     Self::flow_group(trace, &groups.members[g], roots)
                 }
-                Some(_) => String::new(),
+                Some(g) => {
+                    if !printed.contains(&g) {
+                        elsewhere.push((g, i));
+                    }
+                    String::new()
+                }
                 None => Self::flow_hop(trace, hop, roots),
             };
             // Never break before a member already printed with its group: no page ends inside one.
@@ -1037,6 +1060,9 @@ impl MarkdownFormatter {
                 offset + 1
             ));
         }
+        if let Some(note) = Self::flow_elsewhere_note(trace, &groups, &elsewhere, end) {
+            out.push_str(&note);
+        }
         out.push_str(&body);
         if end < total {
             out.push_str(&format!(
@@ -1044,6 +1070,51 @@ impl MarkdownFormatter {
             ));
         }
         out
+    }
+
+    /// Which hops of a page are not printed on it because their same-file block sits on an earlier
+    /// page: their ids, the block and the `offset` that prints it. `elsewhere` holds
+    /// `(group, hop index)` pairs of the page, `end` is the page's end (hops past it are not listed).
+    fn flow_elsewhere_note(
+        trace: &FlowTrace,
+        groups: &FlowGroups,
+        elsewhere: &[(usize, usize)],
+        end: usize,
+    ) -> Option<String> {
+        const MAX_BLOCKS: usize = 8;
+        let mut blocks: Vec<usize> = elsewhere.iter().map(|(g, _)| *g).collect();
+        blocks.dedup();
+        blocks.sort_unstable();
+        blocks.dedup();
+        if blocks.is_empty() {
+            return None;
+        }
+        let mut parts: Vec<String> = Vec::new();
+        for &g in blocks.iter().take(MAX_BLOCKS) {
+            let ids: Vec<&str> = elsewhere
+                .iter()
+                .filter(|(eg, i)| *eg == g && *i < end)
+                .filter_map(|(_, i)| trace.hops.get(*i).map(|h| h.id.as_str()))
+                .collect();
+            let (Some(&first), Some(&last)) = (groups.members[g].first(), groups.members[g].last())
+            else {
+                continue;
+            };
+            let name = |i: usize| trace.hops.get(i).map_or("?", |h| h.id.as_str());
+            parts.push(format!(
+                "{} in the block `Hop {}-{}` (`offset: {first}`)",
+                Self::compact_ids(&ids),
+                name(first),
+                name(last)
+            ));
+        }
+        if blocks.len() > MAX_BLOCKS {
+            parts.push(format!("+{} more block(s)", blocks.len() - MAX_BLOCKS));
+        }
+        Some(format!(
+            "*Hops of this range that belong to a same-file block printed on an earlier page, not repeated here: {}.*\n",
+            parts.join("; ")
+        ))
     }
 
     /// `` `name` `` with backticks neutralised and a bounded length.
@@ -1165,7 +1236,21 @@ impl MarkdownFormatter {
                         }
                     }
                     FlowOutcome::NoCounterpart => {
-                        format!("no {counterpart} statically resolved (chain end)")
+                        // A concrete subject next to a wildcard of the same hop that covers it and has
+                        // consumers: the wildcard's own outcome says what follows.
+                        let covering = hop.next.iter().find(|o| {
+                            !matches!(o.outcome, FlowOutcome::NoCounterpart)
+                                && mesh_core::is_subject_pattern(&o.topic)
+                                && !mesh_core::is_subject_pattern(&nx.topic)
+                                && mesh_core::subject_matches(&o.topic, &nx.topic)
+                        });
+                        match covering {
+                            Some(w) => format!(
+                                "no direct {counterpart} (covered by {})",
+                                Self::flow_name(&w.topic)
+                            ),
+                            None => format!("no {counterpart} statically resolved (chain end)"),
+                        }
                     }
                     FlowOutcome::DepthLimit(n) => {
                         format!(

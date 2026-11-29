@@ -598,9 +598,45 @@ impl ContractGraph {
         names.sort_unstable();
         names.dedup();
         if names.is_empty() {
-            given.clone()
+            self.wildcard_entry_label(site, direction, given)
         } else {
             CompactStr::new(names.join(", "))
+        }
+    }
+
+    /// The label of an entry site that is on `given` only through a wildcard (9.0 T19): a
+    /// subscription `kitchen.*` reached from `kitchen.accepted` reads `kitchen.* (covers
+    /// kitchen.accepted)`, a producer of `kitchen.accepted` reached from `kitchen.*` reads
+    /// `kitchen.accepted (covered by kitchen.*)`; any other site keeps `given`.
+    fn wildcard_entry_label(
+        &self,
+        site: NodeId,
+        direction: FlowDirection,
+        given: &CompactStr,
+    ) -> CompactStr {
+        let (map, concrete_target) = match direction {
+            FlowDirection::Forward => (&self.topic_consumers, !is_subject_pattern(given)),
+            FlowDirection::Reverse => (&self.topic_producers, is_subject_pattern(given)),
+        };
+        let on = |key: &str| map.get(key).is_some_and(|ids| ids.contains(&site));
+        if !concrete_target || on(given) {
+            return given.clone();
+        }
+        let mut keys: Vec<&CompactStr> = map
+            .keys()
+            .filter(|k| on(k))
+            .filter(|k| match direction {
+                FlowDirection::Forward => is_subject_pattern(k) && subject_matches(k, given),
+                FlowDirection::Reverse => !is_subject_pattern(k) && subject_matches(given, k),
+            })
+            .collect();
+        keys.sort();
+        match (keys.first(), direction) {
+            (Some(k), FlowDirection::Forward) => CompactStr::new(format!("{k} (covers {given})")),
+            (Some(k), FlowDirection::Reverse) => {
+                CompactStr::new(format!("{k} (covered by {given})"))
+            }
+            _ => given.clone(),
         }
     }
 
@@ -1197,13 +1233,16 @@ impl ContractGraph {
             } else {
                 self.site_callables(p.node).first().copied()
             };
-            let start = self.site_step(
-                kind,
-                p.node,
-                topic,
-                within,
-                self.topic_confidence(p.node.id),
-            );
+            // An entry reached through a wildcard (its label says so) is a link by pattern.
+            let mut start_confidence = self.topic_confidence(p.node.id);
+            if p.level == 1
+                && topic
+                    .as_deref()
+                    .is_some_and(|t| t.contains(" (covers ") || t.contains(" (covered by "))
+            {
+                start_confidence = weakest(start_confidence, EdgeConfidence::Heuristic);
+            }
+            let start = self.site_step(kind, p.node, topic, within, start_confidence);
             let (segs, cut) = match direction {
                 FlowDirection::Forward => self.forward_segments(
                     idx,

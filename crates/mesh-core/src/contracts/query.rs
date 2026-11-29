@@ -1,6 +1,14 @@
 use super::resolve::contains_ignore_ascii_case;
 use super::*;
 
+/// Whether a wildcard subject names something besides its wildcards (`payments.*` does, `*` and
+/// `>` do not): a pattern of wildcards alone covers every subject and so proves nothing about one.
+fn has_literal_token(key: &str) -> bool {
+    let (sep, one, rest) = subject_dialect(key);
+    key.split(sep)
+        .any(|t| !t.is_empty() && t != one && t != rest)
+}
+
 impl ContractGraph {
     /// O(1) in-memory reverse dependency resolution. `target` may be either a
     /// literal import-path/package identifier (as it appears in another
@@ -831,16 +839,15 @@ impl ContractGraph {
             }
         }
 
-        let (via_keys, wildcard_cut) = if exact {
-            self.add_wildcard_matches(
-                &norm_target,
-                broker_filter,
-                &mut upstream_producers,
-                &mut downstream_consumers,
-            )
-        } else {
-            (BTreeMap::new(), false)
-        };
+        // Independent of `exact`: a subject nobody registers itself (`payments.refunded` with only a
+        // `payments.*` subscription) is still heard by that subscription.
+        let (via_keys, wildcard_cut) = self.add_wildcard_matches(
+            &norm_target,
+            exact,
+            broker_filter,
+            &mut upstream_producers,
+            &mut downstream_consumers,
+        );
 
         ImpactFlow {
             target: CompactStr::new(target),
@@ -865,11 +872,15 @@ impl ContractGraph {
     /// covers. Sites are added to `producers` / `consumers` and each is recorded in the returned map
     /// with the key it matched through (a link by pattern, never `exact`). Left out: a site of a
     /// broker known to differ from the other side's (a NATS subscription does not hear a Kafka
-    /// producer), a Kafka / queue consumer (those brokers have no subject wildcards, as in
-    /// `topic_unit_edges`) and any site past [`MAX_WILDCARD_PRODUCERS`] (the flag says it was hit).
+    /// producer), a site whose brokers all read a pattern as a literal name (Kafka, SQS, Kinesis,
+    /// Pulsar, ...: only NATS, MQTT and RabbitMQ take wildcards; a Kafka / queue node kind is left
+    /// out too, as in `topic_unit_edges`) and any site past [`MAX_WILDCARD_PRODUCERS`] (the flag
+    /// says it was hit). A target no site registers (`exact` false) is read as a subject only when
+    /// the pattern has a literal token, so `*` or `>` alone does not answer every query.
     fn add_wildcard_matches<'g>(
         &'g self,
         norm_target: &str,
+        exact: bool,
         broker_filter: Option<Broker>,
         producers: &mut Vec<&'g ContractNode>,
         consumers: &mut Vec<&'g ContractNode>,
@@ -897,6 +908,7 @@ impl ContractGraph {
                 .topic_consumers
                 .keys()
                 .filter(|k| is_subject_pattern(k) && subject_matches(k, norm_target))
+                .filter(|k| exact || has_literal_token(k))
                 .collect();
             patterns.sort();
             for pattern in patterns {
@@ -904,13 +916,14 @@ impl ContractGraph {
                     let Some(node) = self.nodes.get(id) else {
                         continue;
                     };
+                    let cm = self.site_mask(false, pattern, *id);
                     if matches!(node.kind, NodeKind::KafkaTopic | NodeKind::Queue)
+                        || !Broker::mask_takes_wildcards(cm)
                         || broker_filter
                             .is_some_and(|b| self.site_excluded_from(false, pattern, *id, b))
                     {
                         continue;
                     }
-                    let cm = self.site_mask(false, pattern, *id);
                     if !producer_masks.is_empty()
                         && !producer_masks.iter().any(|pm| compat(*pm, cm))
                     {
@@ -928,6 +941,7 @@ impl ContractGraph {
                 .topic_producers
                 .keys()
                 .filter(|k| !is_subject_pattern(k) && subject_matches(norm_target, k))
+                .filter(|_| exact || has_literal_token(norm_target))
                 .collect();
             subjects.sort();
             let mut added = 0usize;
@@ -941,6 +955,9 @@ impl ContractGraph {
                         continue;
                     }
                     let pm = self.site_mask(true, subject, *id);
+                    if !Broker::mask_takes_wildcards(pm) {
+                        continue;
+                    }
                     if !consumer_masks.is_empty()
                         && !consumer_masks.iter().any(|cm| compat(pm, *cm))
                     {

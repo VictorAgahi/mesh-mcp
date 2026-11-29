@@ -554,12 +554,21 @@ producer links of the graph): `analyze_impact target=kitchen.accepted` lists the
 subscriber as a consumer row whose `Via` cell reads `wildcard kitchen.*`, confidence `heuristic`
 (a link by pattern), and the **No consumer resolved** note does not fire for it. A wildcard target
 (`kitchen.*`) is the mirror: the producers of the concrete subjects it covers are listed, `Via`
-naming the subject. Not linked: a Kafka or queue consumer (those brokers have no subject
-wildcards), and a site of a broker known to differ from the other side's (a NATS subscription does
-not hear a Kafka producer); a site whose broker is not known links. A wildcard target lists at
-most 256 concrete producers (`MAX_WILDCARD_PRODUCERS`); the header says **Wildcard producers cut**
-when more matched. `trace_flow` on a concrete subject starts from those subscribers too; its first
-step still names the subject asked for, not the pattern (the row of `analyze_impact` names it).
+naming the subject. The link does not need a site registered on the target: a subject nobody
+publishes (`payments.refunded`) is still heard by a `payments.*` subscription, and `kitchen.*` /
+`kitchen.>` list the producers of the concrete subjects they cover even when no site is registered
+under the pattern itself (a pattern of wildcards alone, `*` or `>`, is read as a subject only when
+a site registers the target). Only NATS, MQTT and RabbitMQ subscriptions take wildcards: a site
+whose brokers are all others (Kafka, SQS, SNS, Kinesis, Pulsar, ...) reads `kitchen.*` as a literal
+name and is never linked, whatever its node kind; a site of a broker known to differ from the other
+side's (a NATS subscription and a Kafka producer) is not linked either; a site whose broker is not
+known links, `heuristic`. A wildcard target lists at most 256 concrete producers
+(`MAX_WILDCARD_PRODUCERS`); the header says **Wildcard producers cut** when more matched. The `Via`
+key goes through the same topic gate as every printed topic (a credential-shaped key prints as the
+redaction marker). `trace_flow` on a concrete subject starts from those subscribers too: the entry
+step names the pattern it really is (``consume `kitchen.* (covers kitchen.accepted)` ``) at
+`heuristic`, and inside a hop a concrete topic next to the wildcard of the same hop that covers it
+says ``no direct consumer (covered by `kitchen.*`)`` instead of a chain end.
 
 #### Depth
 Since 9.0, each hop past the first comes from the chain engine that `trace_flow` renders
@@ -1118,7 +1127,10 @@ keep their own expansion (once per answer), and a `fan_out` cut on that consume 
 block (`+K more not followed (fan_out F)`). A group needs two or more same-file hops; a hop with a
 resolved call path keeps the numbered-step format, and so does a single same-file hop. A page that
 starts inside a group (`offset` of a hop that is not the first) prints the whole group, and a page
-never ends inside one. In reverse the block lists the consumers of the publish's file (`MAY be
+never ends inside one. A group's members are separated by the hops that continue them, so a page can
+also start after the block that holds some of its hops: the page then says which of its hops are
+printed in the block of an earlier page and the `offset` that prints it, so the full sequence of
+pages loses nothing. The legend of the blocks is printed only in an answer that has one. In reverse the block lists the consumers of the publish's file (`MAY be
 reached from`).
 
 Bounds, each a parameter with a cap (values above the cap are clamped, and the header shows the
