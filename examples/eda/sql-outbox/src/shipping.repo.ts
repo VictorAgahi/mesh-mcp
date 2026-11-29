@@ -32,4 +32,19 @@ export class ShippingRepo {
     log.info("Notify admins");
     log.info("Listen 3000");
   }
+
+  async claim(orderId: string): Promise<void> {
+    await this.pool.query(
+      `WITH claimed AS (
+         UPDATE orders SET state = 'claimed' WHERE id = $1::uuid
+       )
+       INSERT INTO outbox (source, routing_key, payload)
+       VALUES ('shipping', 'order.claimed', $2::jsonb)`,
+      [orderId, '{}'],
+    );
+  }
+
+  note(): string {
+    return "with a data-modifying CTE, then INSERT INTO outbox (topic, payload) VALUES ('cte.prose', 1)";
+  }
 }

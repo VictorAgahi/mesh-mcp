@@ -312,8 +312,11 @@ over the string literals of TypeScript / JavaScript, Go, Java and Python files. 
   therefore shows as unresolved, not as a producer. An unquoted channel is folded to lower case, as
   Postgres does; a quoted one is kept.
 - Comments are skipped, and a host-language string literal is read as SQL only when it BEGINS with
-  `INSERT`, `NOTIFY`, `LISTEN`, `SELECT`, `PERFORM` or `BEGIN`: prose that mentions `INSERT INTO
-  outbox` is not a producer. In such a literal `NOTIFY` and `LISTEN` must be written in upper case
+  `INSERT`, `NOTIFY`, `LISTEN`, `SELECT`, `PERFORM`, `BEGIN` or the head of a CTE (`WITH [RECURSIVE]
+  name [(cols)] AS`), so `WITH upd AS (UPDATE t ...) INSERT INTO outbox (...) VALUES ('k', ...)` is
+  read (the CTE's own `UPDATE` / `DELETE` is not an event; the `INSERT INTO outbox` after the body is
+  the producer): prose that mentions `INSERT INTO outbox`, including text that merely starts with
+  "with", is not a producer. In such a literal `NOTIFY` and `LISTEN` must be written in upper case
   and the channel must start with a letter or `_` (`log.info("Notify admins")` and
   `log.info("Listen 3000")` are log lines); a lower-case `listen orders` in code is therefore not
   read, while `INSERT` and `pg_notify` stay case-insensitive. A `"NOTIFY stock"` string that is only

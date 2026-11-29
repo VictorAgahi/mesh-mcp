@@ -11,6 +11,8 @@
 # "Listen 3000" (prose, not statements) and documentation text in a dollar-quoted COMMENT ON string.
 # 004_long_comment.sql has a 70-line `-- (` banner and a comment line of 1,029 bytes before its NOTIFY: a
 # lexer reads it (a tree-sitter style line-length or nesting guard would drop the whole file).
+# shipping.repo.ts claim(): a data-modifying CTE (WITH .. AS (UPDATE ..) INSERT INTO outbox ..) is a producer
+# on its VALUES line; its UPDATE is not an event, and the prose that starts with "with" is a negative.
 corpus: sql-outbox
 root: examples/eda/sql-outbox
 config: mesh-mcp.toml
@@ -29,6 +31,7 @@ producers:
   - {id: p10, topic: multi.first, file: db/migrations/003_adversarial.sql, line: 3, language: sql, tags: [sql]}
   - {id: p11, topic: multi.third, file: db/migrations/003_adversarial.sql, line: 3, language: sql, tags: [sql]}
   - {id: p12, topic: after_long_comment, file: db/migrations/004_long_comment.sql, line: 73, language: sql, tags: [sql]}
+  - {id: p13, topic: order.claimed, file: src/shipping.repo.ts, line: 42, language: ts, tags: [sql]}
 
 consumers:
   - {id: c1, topic: invoice_ready, file: db/migrations/002_channels.sql, line: 5, language: sql, tags: [sql]}
@@ -74,3 +77,4 @@ negatives:
   - {kind: consumer, file: src/shipping.repo.ts, line: 33, note: "log line Listen 3000: prose, not a LISTEN statement"}
   - {kind: producer, file: db/migrations/003_adversarial.sql, line: 6, note: "pg_notify on a variable channel: not statically resolved"}
   - {kind: producer, file: db/migrations/003_adversarial.sql, line: 9, note: "NOTIFY inside a dollar-quoted COMMENT ON string, not a statement"}
+  - {kind: producer, file: src/shipping.repo.ts, line: 48, note: "prose string that starts with the word with and mentions INSERT INTO outbox: not a CTE statement"}
