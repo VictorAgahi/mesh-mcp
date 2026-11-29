@@ -1051,7 +1051,7 @@ impl MarkdownFormatter {
             }
         );
         for (i, step) in hop.steps.iter().enumerate() {
-            let at = format!("`{}`", Self::location(step.node, roots));
+            let at = format!("`{}`", Self::rooted_location(step.node, roots));
             let topic = step
                 .topic
                 .as_deref()
@@ -1104,7 +1104,7 @@ impl MarkdownFormatter {
                             format!(
                                 ", in {} (`{}`)",
                                 Self::flow_name(&c.name),
-                                Self::location(c, roots)
+                                Self::rooted_location(c, roots)
                             )
                         })
                         .unwrap_or_default();
@@ -1223,8 +1223,9 @@ impl MarkdownFormatter {
             .collect();
         let label = |s: &FlowSite| -> String {
             format!(
-                "{} (`{}`)",
+                "{} (`{}{}`)",
                 Self::flow_name(&s.name),
+                Self::root_prefix(s.repo_id, roots),
                 Self::flow_place(&s.file, s.line, s.repo_id, roots)
             )
         };
@@ -1408,7 +1409,7 @@ impl MarkdownFormatter {
                         Self::NOTE_NAME_CHARS
                     ),
                     Self::clamp_chars(
-                        &Self::location(n, roots).replace(['`', '\n', '\r'], "'"),
+                        &Self::rooted_location(n, roots).replace(['`', '\n', '\r'], "'"),
                         Self::NOTE_LOC_CHARS
                     )
                 )
@@ -1452,6 +1453,28 @@ impl MarkdownFormatter {
                 }
             })
             .collect()
+    }
+
+    /// The root label of `repo` followed by a space when the workspace has several roots (so a
+    /// `main.ts:261` that four services share names its service), else empty. The label is the one
+    /// the `analyze_impact` Root column shows.
+    fn root_prefix(repo: RepoId, roots: &[PathBuf]) -> String {
+        if roots.len() < 2 {
+            return String::new();
+        }
+        Self::root_labels(roots)
+            .get(repo as usize)
+            .map(|l| format!("{} ", l.replace(['`', '\n', '\r'], "'")))
+            .unwrap_or_default()
+    }
+
+    /// [`Self::location`] preceded by the root label ([`Self::root_prefix`]).
+    fn rooted_location(node: &ContractNode, roots: &[PathBuf]) -> String {
+        format!(
+            "{}{}",
+            Self::root_prefix(node.repo_id, roots),
+            Self::location(node, roots)
+        )
     }
 
     /// `path:line`, the path relative to the node's root when it has one.

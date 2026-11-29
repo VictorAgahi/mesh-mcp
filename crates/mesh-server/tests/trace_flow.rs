@@ -69,7 +69,7 @@ fn trace_sites(text: &str) -> BTreeSet<(String, String)> {
         .lines()
         .filter(|l| l.starts_with("**Depth limit reached**"))
         .flat_map(|l| l.split("(`").skip(1).filter_map(|x| x.split('`').next()))
-        .map(|loc| ("consumer".to_string(), loc.to_string()))
+        .filter_map(|loc| Some(("consumer".to_string(), loc.rsplit(' ').next()?.to_string())))
         .collect();
     out.extend(text.lines().filter_map(|l| {
         let (_, rest) = l.split_once(". ")?;
@@ -81,7 +81,8 @@ fn trace_sites(text: &str) -> BTreeSet<(String, String)> {
             return None;
         };
         let at = rest.split(" at `").nth(1)?.split('`').next()?;
-        Some((role.to_string(), at.to_string()))
+        // A multi-root answer prefixes the root label (`svc/a main.ts:3`): the matrix has a Root column.
+        Some((role.to_string(), at.rsplit(' ').next()?.to_string()))
     }));
     out
 }
@@ -400,4 +401,91 @@ async fn bounds_have_maxima_are_clamped_and_fail_cleanly() {
         );
         assert!(!text.contains("u8") && !text.contains("u32"), "{text}");
     }
+}
+
+// ---- 9.0 T19: services named in every step, same-file guesses collapsed ----
+
+/// One root per `(root, files)`; the config declares a `publish` producer call and a
+/// `subscribe('queue', ['key', ...], handler)` consumer pattern, the shape of a project that talks to
+/// its broker through its own wrapper.
+fn rooted_workspace(roots: &[(&str, &[(&str, &str)])]) -> (tempfile::TempDir, Arc<AppState>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let names: Vec<String> = roots.iter().map(|(r, _)| format!("\"{r}\"")).collect();
+    let mut config = format!(
+        "[workspace]\nname = \"t\"\nversion = \"1.0.0\"\nroots = [{}]\n\n[engines.contracts]\nenabled = true\n",
+        names.join(", ")
+    );
+    config.push_str(
+        "\n[[engines.contracts.producer_calls]]\nname = \"bus-publish\"\ncallee = \"publish\"\n",
+    );
+    for (n, position) in ["", "(?:'[^']+',\\s*){1}", "(?:'[^']+',\\s*){2}"]
+        .iter()
+        .enumerate()
+    {
+        config.push_str(&format!(
+            "\n[[engines.contracts.patterns]]\nname = \"sub-{n}\"\nkind = \"topic_consumer\"\nfile_pattern = \"*.ts\"\nregex = '''subscribe\\(\\s*'[^']+',\\s*\\[\\s*{position}'([^']+)\\''''\ntarget_group = 1\n"
+        ));
+    }
+    std::fs::write(dir.path().join("mesh-mcp.toml"), config).expect("config");
+    for (root, files) in roots {
+        std::fs::create_dir_all(dir.path().join(root)).expect("root");
+        for (name, body) in *files {
+            std::fs::write(dir.path().join(root).join(name), body).expect("file");
+        }
+    }
+    let root = dunce::canonicalize(dir.path()).expect("canonicalize");
+    let state = state_for_abs(&root.to_string_lossy());
+    (dir, state)
+}
+
+/// Two services whose `main.ts` both appear in one chain: every step names its service (9.0 T19 D2).
+#[tokio::test]
+async fn trace_flow_names_the_service_of_every_step() {
+    let (_dir, state) = rooted_workspace(&[
+        (
+            "paiement",
+            &[(
+                "main.ts",
+                "subscribe('q', ['in.topic'], onIn);\nfunction onIn() {\n  publish('mid.topic', 1);\n}\n",
+            )],
+        ),
+        (
+            "commandes",
+            &[(
+                "main.ts",
+                "subscribe('q', ['mid.topic'], onMid);\nfunction onMid() {\n  publish('out.topic', 1);\n}\n",
+            )],
+        ),
+    ]);
+    let text = call(&state, "trace_flow", json!({ "target": "in.topic" })).await;
+    assert!(
+        text.contains("consume `in.topic` at `paiement main.ts:1`"),
+        "{text}"
+    );
+    assert!(
+        text.contains("produce `mid.topic` at `paiement main.ts:3`"),
+        "{text}"
+    );
+    assert!(
+        text.contains("consume `mid.topic` at `commandes main.ts:1`"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("at `main.ts:"),
+        "a step without its service:\n{text}"
+    );
+}
+
+/// One root: nothing to disambiguate, the step format is unchanged.
+#[tokio::test]
+async fn trace_flow_single_root_keeps_the_plain_location() {
+    let (_dir, state) = rooted_workspace(&[(
+        "svc",
+        &[(
+            "main.ts",
+            "subscribe('q', ['in.topic'], onIn);\nfunction onIn() {\n  publish('mid.topic', 1);\n}\n",
+        )],
+    )]);
+    let text = call(&state, "trace_flow", json!({ "target": "in.topic" })).await;
+    assert!(text.contains("consume `in.topic` at `main.ts:1`"), "{text}");
 }
