@@ -208,7 +208,10 @@ impl ContractGraph {
         keys.iter().any(|key| {
             [&self.topic_producers, &self.topic_consumers]
                 .into_iter()
-                .any(|m| m.get(key.as_str()).is_some_and(|ids| ids.contains(&node.id)))
+                .any(|m| {
+                    m.get(key.as_str())
+                        .is_some_and(|ids| ids.contains(&node.id))
+                })
         })
     }
 

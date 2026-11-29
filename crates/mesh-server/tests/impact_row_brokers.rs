@@ -107,7 +107,11 @@ async fn one_name_on_six_brokers_gives_one_qualified_row_per_site() {
         ("producer", "src/sns.ts:6", "sns:orders"),
         ("producer", "src/nats.ts:5", "nats:orders"),
         ("producer", "src/redis.ts:6", "redis:orders"),
-        ("producer", "ledger/publisher.go:5", "NewOrderWriter (kafka)"),
+        (
+            "producer",
+            "ledger/publisher.go:5",
+            "NewOrderWriter (kafka)",
+        ),
         ("consumer", "src/sqs.ts:5", "pollOrders (sqs)"),
         ("consumer", "src/rabbit.ts:8", "startFulfilment (rabbitmq)"),
         ("consumer", "src/kafka.ts:12", "startBilling (kafka)"),
