@@ -378,7 +378,7 @@ impl McpTool for SmartSearchTool {
                 SearchScope::Scoped(scope) => FilesystemCrawler::crawl_scope(
                     scope,
                     &state.config.workspace.exclude_patterns,
-                    Some(8),
+                    Some(state.config.workspace.crawl_depth()),
                 ),
                 SearchScope::Global => Self::crawl_all_roots(state),
             };
@@ -555,7 +555,7 @@ impl SmartSearchTool {
             let mut part = FilesystemCrawler::crawl_scope(
                 &scope,
                 &state.config.workspace.exclude_patterns,
-                Some(8),
+                Some(state.config.workspace.crawl_depth()),
             );
             part.sort();
             files.extend(part.into_iter().filter(|p| seen.insert(p.clone())));

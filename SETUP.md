@@ -189,6 +189,22 @@ directory but leaves `build.rs` and `build_tools/` alone.
 > indexed is gitignored before re-writing the pattern. There is currently no config flag to
 > disable this behavior.
 
+### Crawl depth
+
+Every crawl (the index scan, the file watcher, `mesh-mcp doctor`) reads at most `crawl_max_depth`
+directory levels below a root. Default 24, valid range 1 to 64; any other value is a config error
+that names the key. Until this key existed the limit was a fixed 10, and a file deeper than that
+(a Java or Kotlin `src/main/java/com/org/app/...` tree gets there easily) was skipped silently:
+`doctor` still said "0 not indexed". It is now 24 by default, and when a directory sits at the limit
+and holds something, `doctor` warns with the count and the first five, for example "Crawl depth
+limit (24) reached under 1 director(ies), files below were not read, e.g. a/b/c; raise
+[workspace] crawl_max_depth". Changing the key rebuilds the index.
+
+```toml
+[workspace]
+crawl_max_depth = 32
+```
+
 ### Running in containers
 
 If the agent sees the workspace under a different path than the server (a Docker bind mount, a
@@ -661,6 +677,7 @@ Every key below changes behaviour.
 | Section / key | Status |
 | :--- | :--- |
 | `[workspace]` `name`, `version`, `workspace_root`, `roots`, `exclude_patterns` | **wired** |
+| `[workspace]` `crawl_max_depth` | **wired** — directory levels every crawl reads below a root (default 24, range 1 to 64, was a fixed 10 before); a change rebuilds the index; `doctor` warns when directories sit at the limit |
 | `[workspace]` `http_prefix` | **wired** — global HTTP route prefix (`"/api/v1"`) shown on routes and accepted optionally when matching |
 | `[workspace.http_prefixes]` | **wired** — per-root override of `http_prefix`, keyed by root directory name, path relative to the workspace root, or a glob on either (7.1.9) |
 | `[workspace.mount_aliases]` | **wired** — translates container bind-mount paths (e.g. `/workspace`) to local host roots |
@@ -722,7 +739,9 @@ lists rejected files with the reason, and `smart_search` / `find_dependents` nam
 source files inside the scope of a query. If it's a generated file (a build-emitted OpenAPI spec,
 a compiled proto stub), also check whether it's gitignored — the crawler always respects
 `.gitignore`, with no config flag to disable it, so a file that never gets committed never gets
-scanned either.
+scanned either. A file buried more than `crawl_max_depth` levels below a root (default 24) is not
+read either: `doctor` then prints "Crawl depth limit (N) reached under X director(ies)" with the
+first paths ([Crawl depth](#crawl-depth)).
 
 **`doctor` warns a `proto_dirs`/`spec_files`/`docs.paths` pattern "matched 0 files"**
 Either the pattern is wrong, or the target file is gitignored (see above) — `doctor` can't tell

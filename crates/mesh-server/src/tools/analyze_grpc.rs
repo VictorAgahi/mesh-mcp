@@ -320,7 +320,7 @@ fn crawl_proto_files(state: &AppState) -> Vec<PathBuf> {
             mesh_core::FilesystemCrawler::crawl_scope(
                 &scope,
                 &state.config.workspace.exclude_patterns,
-                None,
+                Some(state.config.workspace.crawl_depth()),
             )
             .into_iter()
             .filter(|f| f.to_str().is_some_and(is_proto_path)),
