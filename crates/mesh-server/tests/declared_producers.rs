@@ -164,9 +164,12 @@ async fn a_credential_placeholder_default_reaches_neither_the_cache_nor_a_tool_a
     all.push_str(&call(&state, "event_anomalies", json!({})).await);
     let all = all.to_ascii_lowercase();
     assert!(!all.contains(&weak), "tool output: {all}");
-    // The plain default still works, and the refused sites are counted, not silent.
+    // A plain default is stripped (T23, `strip`): the site is the unresolved `${TOPIC_Y}`, never
+    // `orders`; the refused sites are counted, not silent.
     let orders = call(&state, "analyze_impact", json!({ "target": "orders" })).await;
-    assert!(orders.contains("src/cases.ts:9"), "{orders}");
+    assert!(orders.contains("(0 matches)"), "{orders}");
+    let unresolved = call(&state, "analyze_impact", json!({ "target": "TOPIC_Y" })).await;
+    assert!(unresolved.contains("src/cases.ts:9"), "{unresolved}");
     assert!(all.contains(UNREAD), "{all}");
     drop(cache);
     let on_disk = tree_text(tmp_cache.path());
