@@ -202,6 +202,22 @@ takes its topic from a runtime registry) can be declared as regular expressions 
 `[[engines.contracts.patterns]]`; edges from such a pattern are `heuristic` unless the pattern
 sets `confidence = "exact"`. See [SETUP.md](SETUP.md#custom-contract-patterns).
 
+### Will it read the events of your stack? Measured support
+
+The table above lists what the extractors recognise. How much of a real project they actually find was measured on 16 public
+event-driven repositories (pinned commits, a cold regex scan checked by hand as the reference): **out of the box, on the 9.0.0
+candidate (2026-11-30), mesh-mcp reports 22 of 704 production producer/consumer sites (3.1 %); 8.0.1 reported 5**. The corpus was
+chosen to be hard (frameworks, in-house buses), so an average project should do better, but that is not measured yet.
+
+- Per stack, with the measured figure and a status (Supported / Partial / Minimal / Not read): [docs/eda-support-matrix.md](docs/eda-support-matrix.md),
+  regenerated from the benchmark, never edited by hand.
+- What is missing and why, one row per limit with an example file and line: [docs/eda-known-limits.md](docs/eda-known-limits.md).
+- A stack that is not read can often be covered with `[[engines.contracts.patterns]]` (measured on one repository: 0 of 50 sites without a
+  recipe, 34 of 50 with ours). Recipes are in `scripts/bench/eda/recipes/`.
+- A site never means "nobody else publishes this topic": names built at runtime stay "not statically resolved".
+
+Mesh-mcp does not yet tell you at install time which of these applies to your project; that report is planned.
+
 ---
 
 ## Measured results
@@ -280,8 +296,9 @@ developer workstation, two runs outside the repository. The budgets were set at 
   search results and pages are capped, but whether an agent ends up using fewer tokens on real
   tasks is what the pilot's A/B protocol in [docs/pilot-scorecard.md](docs/pilot-scorecard.md)
   will measure. That grid is empty until the pilot has run.
-- Accuracy of event (Kafka) and HTTP route extraction, and of `analyze_impact` beyond one hop,
-  against ground truth.
+- Accuracy of HTTP route extraction, and of `analyze_impact` beyond one hop, against ground truth.
+  (Event extraction is measured on 16 public repositories: see "Will it read the events of your
+  stack?" above.)
 - Behaviour on large real repositories (the scale corpora are synthetic), and a long-lived
   `meshd` over weeks. The full list is in `docs/quality.md`, "What's NOT measured yet".
 
