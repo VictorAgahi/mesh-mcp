@@ -1329,7 +1329,10 @@ async fn a_placeholder_default_is_drawn_dashed_and_a_credential_default_is_not_p
     let drawn = call(&state2, json!({ "event": canary })).await;
     assert!(drawn.contains("(0 matches)"), "{drawn}");
     let key = call(&state2, json!({ "event": "${K}" })).await;
-    assert!(key.contains("${K}") && !key.contains("(0 matches)"), "{key}");
+    assert!(
+        key.contains("${K}") && !key.contains("(0 matches)"),
+        "{key}"
+    );
 }
 
 #[tokio::test]
