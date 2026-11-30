@@ -59,6 +59,9 @@ enum Fam {
     RedisContainer,
     Nats,
     PubSub,
+    /// Spring Kafka / `kafka-clients` producers: read by [`kafka_sends`] for the Java extractor,
+    /// never by [`scan`].
+    Kafka,
 }
 
 impl Fam {
@@ -84,6 +87,11 @@ impl Fam {
             }
             "Connection" | "Dispatcher" | "JetStream" => Fam::Nats,
             "PubSubTemplate" | "PubSubOperations" | "PubSubPublisherTemplate" => Fam::PubSub,
+            "KafkaTemplate"
+            | "KafkaOperations"
+            | "ReactiveKafkaProducerTemplate"
+            | "KafkaProducer"
+            | "Producer" => Fam::Kafka,
             _ => return None,
         })
     }
@@ -97,6 +105,7 @@ impl Fam {
             Fam::RedisTemplate | Fam::RedisContainer => Broker::Redis,
             Fam::Nats => Broker::Nats,
             Fam::PubSub => Broker::PubSub,
+            Fam::Kafka => Broker::Kafka,
         }
     }
 }
@@ -111,6 +120,8 @@ enum Lib {
     Redis,
     Nats,
     PubSub,
+    /// Not in [`Lib::ALL`]: the Kafka producers are read by [`kafka_sends`] only.
+    Kafka,
 }
 
 impl Lib {
@@ -146,6 +157,7 @@ impl Lib {
                 "org.springframework.cloud.gcp.pubsub",
                 "com.google.cloud.pubsub",
             ],
+            Lib::Kafka => &["org.springframework.kafka", "org.apache.kafka"],
         }
     }
 
@@ -169,6 +181,7 @@ impl Fam {
             Fam::RedisTemplate | Fam::RedisContainer => Lib::Redis,
             Fam::Nats => Lib::Nats,
             Fam::PubSub => Lib::PubSub,
+            Fam::Kafka => Lib::Kafka,
         }
     }
 }
@@ -233,7 +246,7 @@ impl Imports {
     }
 }
 
-fn text<'s>(node: Node, source: &'s [u8]) -> &'s str {
+pub(super) fn text<'s>(node: Node, source: &'s [u8]) -> &'s str {
     node.utf8_text(source).unwrap_or("")
 }
 
@@ -242,7 +255,7 @@ fn lines(node: Node) -> (usize, usize) {
 }
 
 /// The simple class name a type node stands for (`a.b.C<T>` reads as `C`). Iterative.
-fn simple_type(node: Node, source: &[u8]) -> Option<String> {
+pub(super) fn simple_type(node: Node, source: &[u8]) -> Option<String> {
     let mut node = node;
     loop {
         match node.kind() {
@@ -311,6 +324,26 @@ struct Ctx<'a> {
 }
 
 impl<'a> Ctx<'a> {
+    fn new(root: Node, content: &'a str) -> Ctx<'a> {
+        let source = content.as_bytes();
+        Ctx {
+            source,
+            imports: Imports::of(root, source),
+            consts: HashMap::new(),
+            classes: HashSet::new(),
+            placeholders: if content.contains("@Value(") {
+                JavaExtractor::value_placeholder_fields(content)
+            } else {
+                HashMap::new()
+            },
+            locals: HashMap::new(),
+            blocks: HashMap::new(),
+            members: HashMap::new(),
+            declared: 0,
+            capped: false,
+        }
+    }
+
     fn declare_const(&mut self, name: &str, value: String) {
         match self.consts.get(name) {
             Some(Entry::Value(prev)) if *prev == value => {}
@@ -902,6 +935,75 @@ enum Site {
     },
 }
 
+/// The `(start, end)` byte range of every `x.send(...)` call of the file whose receiver is a
+/// Kafka producer, for the Java extractor to read the topic of (9.0 T21).
+///
+/// The receiver is resolved by TYPE: a field (also `this.x`), parameter or local whose declared
+/// type is `KafkaTemplate`, `KafkaOperations`, `ReactiveKafkaProducerTemplate`, `KafkaProducer`
+/// or kafka-clients' `Producer`, under any name, nearest declaration first (a parameter or local
+/// of another type hides the field). A receiver declared with any other type is never a producer,
+/// whatever it is called. Only a receiver the file does not declare (inherited from a superclass)
+/// or declares without an explicit type (`var x = factory.make()`, a lambda parameter) falls back
+/// to the old rule: its name contains "kafka". Comments and strings are not in the tree.
+pub(crate) fn kafka_sends(tree: &Tree, content: &str) -> HashSet<(usize, usize)> {
+    let mut out = HashSet::new();
+    if !content.contains(".send(") {
+        return out;
+    }
+    let root = tree.root_node();
+    let mut ctx = Ctx::new(root, content);
+    declare(root, &mut ctx);
+    let source = ctx.source;
+    walk(root, |node| {
+        if node.kind() == "method_invocation"
+            && node
+                .child_by_field_name("name")
+                .is_some_and(|n| text(n, source) == "send")
+            && is_kafka_receiver(node, &mut ctx)
+        {
+            out.insert((node.start_byte(), node.end_byte()));
+        }
+        true
+    });
+    out
+}
+
+fn is_kafka_receiver(call: Node, ctx: &mut Ctx) -> bool {
+    let source = ctx.source;
+    let Some(object) = call.child_by_field_name("object") else {
+        return false;
+    };
+    let (decl, name) = match object.kind() {
+        "identifier" => {
+            let name = text(object, source);
+            (ctx.lookup(call, name, false), name)
+        }
+        "field_access" => {
+            let Some(field) = object.child_by_field_name("field") else {
+                return false;
+            };
+            let name = text(field, source);
+            let on_this = object
+                .child_by_field_name("object")
+                .is_some_and(|t| t.kind() == "this");
+            (
+                on_this.then(|| ctx.lookup(call, name, true)).flatten(),
+                name,
+            )
+        }
+        _ => return false,
+    };
+    match decl {
+        Some(Decl {
+            fam: Some(Fam::Kafka),
+            ..
+        }) => true,
+        // Declared with some other type: not a producer, whatever its name says.
+        Some(Decl { ty: Some(_), .. }) => false,
+        _ => name.to_ascii_lowercase().contains("kafka"),
+    }
+}
+
 /// The broker facts of a Java file, read off its tree.
 #[derive(Default)]
 pub(crate) struct Scan {
@@ -940,24 +1042,8 @@ pub(crate) fn scan(tree: &Tree, content: &str) -> Scan {
     {
         return Scan::default();
     }
-    let source = content.as_bytes();
     let root = tree.root_node();
-    let mut ctx = Ctx {
-        source,
-        imports: Imports::of(root, source),
-        consts: HashMap::new(),
-        classes: HashSet::new(),
-        placeholders: if content.contains("@Value(") {
-            JavaExtractor::value_placeholder_fields(content)
-        } else {
-            HashMap::new()
-        },
-        locals: HashMap::new(),
-        blocks: HashMap::new(),
-        members: HashMap::new(),
-        declared: 0,
-        capped: false,
-    };
+    let mut ctx = Ctx::new(root, content);
     declare(root, &mut ctx);
 
     let mut found: Vec<Site> = Vec::new();

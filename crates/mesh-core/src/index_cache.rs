@@ -150,7 +150,11 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// sites whose bus the file does not show stay without a broker, `FileIndex::cs_brokers_capped`.
 /// v29: SQL data-modifying CTE (9.0 T19, after T8d's 28): a host literal that begins with a CTE
 /// head (`WITH name AS (..) INSERT INTO outbox ..`) is scanned for its outbox insert.
-const SCHEMA_VERSION: u8 = 29;
+/// v30: Java Kafka producers by receiver type (9.0 T21, after T19's 29): a `send` on a variable
+/// typed `KafkaTemplate` / `KafkaOperations` / `KafkaProducer` is a producer under any name, a
+/// `kafka`-named variable of another type is not, `new ProducerRecord<>("t", ..)` and a send in a
+/// constructor are read, a commented-out call is not.
+const SCHEMA_VERSION: u8 = 30;
 
 /// How long a cache statement waits for another connection's lock (other processes of the
 /// same workspace share the database) before failing with `SQLITE_BUSY`.

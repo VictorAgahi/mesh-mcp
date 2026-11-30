@@ -119,12 +119,30 @@ a convention, and a convention the table lacks is invisible.
 | Declarations | classes, interfaces, methods |
 | Imports | `import` statements, for `find_dependents` |
 | gRPC | `*ImplBase` servers, `@GrpcService`, `newBlockingStub` / `newStub` / `newFutureStub` clients |
-| Events | `@KafkaListener` (consumers), `KafkaTemplate` (producers); a topic written `"${a.b}"` / `"${a.b:default}"`, or a field or parameter injected with `@Value("${a.b}")` and passed to `send`, is resolved against `application*.yml` / `.properties` and the other configuration files of section 3.6 |
+| Events | `@KafkaListener` (consumers), `send` on a Kafka producer (below); a topic written `"${a.b}"` / `"${a.b:default}"`, or a field or parameter injected with `@Value("${a.b}")` and passed to `send`, is resolved against `application*.yml` / `.properties` and the other configuration files of section 3.6 |
 | Other brokers | RabbitMQ, JMS, SQS / SNS, Redis, NATS and Google Pub/Sub, each under its own broker key: [3.7](#37-jvm-brokers-in-java) |
 | In-process events | `@EventListener`, `@TransactionalEventListener`, `ApplicationListener<E>`, `publishEvent(new E(...))`, `@Scheduled`: [3.5](#35-in-process-buses-and-schedules) |
 | HTTP | Spring MVC mappings, JAX-RS annotations |
 
-**You will not get:** Spring Cloud Stream, Kafka Streams, ActiveMQ / Artemis native clients, Kinesis,
+Kafka producers are found by the TYPE of the receiver, not its name (9.0 T21). A call `x.send(...)` is
+a producer when `x` is a field (also `this.x`), parameter or local variable whose nearest declaration in the file
+has the type `KafkaTemplate`, `KafkaOperations`, `ReactiveKafkaProducerTemplate`, `KafkaProducer` or kafka-clients'
+`Producer`, with or without generics, imported from `org.springframework.kafka` / `org.apache.kafka` or written fully
+qualified, whatever the variable is called (`private KafkaTemplate<Long, Order> template;`, a Lombok or `@Autowired` /
+`@Resource` member, a constructor or method parameter, `var p = new KafkaProducer<>(..)`). A parameter or local of
+another type hides a field of that name. A variable declared with any other type is never a producer, even if it is
+named `kafkaTemplate` (a `RabbitTemplate` is read as RabbitMQ, 3.7). Only a receiver the file does not declare
+(inherited from a superclass) or declares without an explicit type (`var x = factory.make()`, a lambda parameter) falls
+back to the earlier rule: its name contains "kafka". The topic is the first argument: a string literal,
+`new ProducerRecord<>("t", ..)` with a literal first argument, or an `@Value("${a.b}")` field or parameter; a variable,
+constant, concatenation or method result stays unresolved. One producer per method (the first topic found), and a
+`send` in a constructor belongs to its class. Comments and strings are not call sites. A placeholder default that is
+not a plain name is dropped like any other (section 3.6); a plain default stays the weak fallback of the key.
+Limits: a receiver whose type comes from another file (an inherited field, a getter result, a wrapper class such as
+`KafkaMessageSender`) is not typed; a `ProducerRecord` built in a local variable is not followed; kafka-clients'
+`Producer` needs a real import (the name is too common to trust without one).
+
+**You will not get:** Spring Cloud Stream (including `StreamBridge`), Kafka Streams (`stream(..)` / `to(..)`), ActiveMQ / Artemis native clients, Kinesis,
 EventBridge, Pulsar or Service Bus; Feign / RestTemplate / WebClient links to routes; WebFlux
 functional routes; a Kafka topic given as a constant or enum (the other brokers of 3.7 do read a
 constant of the same file).
