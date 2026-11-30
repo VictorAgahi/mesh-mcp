@@ -43,12 +43,21 @@ PATTERNS = patterns_java.PATTERNS + patterns_csgo.PATTERNS + patterns_tspy.PATTE
 
 def is_test(rel):
     parts = [p.lower() for p in rel.split("/")]
-    if any(p in TEST_DIRS for p in parts[:-1]):
+    # A package folder named like a test dir (Kotlin kafka/e2e/) under src/main is production code.
+    if "src/main" not in rel and any(p in TEST_DIRS for p in parts[:-1]):
         return True
     n = parts[-1]
     stem = n.split(".")[0]
     return (".test." in n or ".spec." in n or stem.endswith(("test", "tests", "_test", "it", "spec"))
             and stem != "it") or stem.startswith("test_")
+
+
+VENDORED = re.compile(r"(\.min\.js$|/(angular|jquery|bootstrap|lodash|moment)[\w.\-]*\.js$)", re.I)
+
+
+def is_vendored(rel):
+    """Minified or well-known vendored JS libraries: not project code, never a source of event sites."""
+    return bool(VENDORED.search("/" + rel))
 
 
 def walk(root):
@@ -104,7 +113,7 @@ def scan_repo(root):
         rel = os.path.relpath(path, root).replace(os.sep, "/")
         ext = os.path.splitext(path)[1].lower()
         lang = EXT_LANG.get(ext)
-        if lang is None:
+        if lang is None or is_vendored(rel):
             continue
         depth = rel.count("/") + 1  # directories below the root + the file itself
         langs[lang] = langs.get(lang, 0) + 1
@@ -139,7 +148,7 @@ def main():
     corpus = json.load(open(a.corpus))
     os.makedirs(a.out, exist_ok=True)
     for entry in corpus["repos"]:
-        if a.names and entry["name"] not in a.names:
+        if a.names and entry["name"] not in a.names and entry.get("alias") not in a.names:
             continue
         root = os.path.join(a.root, entry["name"])
         if not os.path.isdir(root):
