@@ -15,8 +15,14 @@ Building, testing and extending MeshMCP. New to the project or to Rust? Read the
   (`dtolnay/rust-toolchain@stable`) and does not run a job on 1.90 itself.
 - **C compiler** (`clang` or `gcc`, MSVC on Windows): the tree-sitter grammars are C code
   compiled by their build scripts.
-- **Platforms exercised by CI**: `ubuntu-latest`, `macos-latest`, `windows-latest` (test suite);
-  `ubuntu-latest` and `macos-latest` (determinism gate, release smoke test, pilot installer test).
+- **Platforms exercised by CI**: pull requests run on `ubuntu-latest` only (test suite with
+  cargo-nextest, determinism gate, release smoke test, pilot installer test, golden corpus).
+  `.github/workflows/platforms.yml` runs `macos-latest` and `windows-latest` (test suite) and the
+  macOS determinism and release smoke checks every Monday and on demand; it never blocks a merge.
+  Platform-only code (`cfg(target_os)` QoS and `nice`, Windows path handling) is therefore not
+  built per pull request: say so in the PR when you touch it. Pull requests that only change
+  `docs/**`, `*.md`, `changelog.d/**`, `scripts/bench/eda/**`, `scripts/dev/**` or
+  `.claude/skills/**` skip the Rust jobs; a new push cancels the run still going for the same ref.
 
 ---
 
@@ -56,7 +62,7 @@ git config core.hooksPath .githooks
 Other gates in CI:
 
 - `scripts/determinism.sh`: one index fingerprint across sequential and concurrent runs of each
-  example workspace (`ubuntu-latest`, `macos-latest`).
+  example workspace (`ubuntu-latest` per pull request; macOS weekly in `platforms.yml`).
 - `.github/workflows/golden.yml`: gRPC edge precision/recall on the pinned golden corpus, must
   stay at 1.0/1.0.
 - `scripts/test_install_pilot.sh`: the pilot installer run twice under an isolated `HOME` must

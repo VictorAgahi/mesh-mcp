@@ -255,7 +255,7 @@ edges in total). Kafka topic chains and HTTP routes have hand-written ground tru
 
 Indexing the same content twice gives the same index: `scripts/determinism.sh` requires a single
 content fingerprint over 5 sequential and 8 concurrent runs per example workspace. It is a
-blocking CI job on `ubuntu-latest` and `macos-latest` (`.github/workflows/ci.yml`).
+blocking CI job on `ubuntu-latest` (`.github/workflows/ci.yml`); the weekly `platforms.yml` also runs it on macOS, without blocking.
 
 ### Performance budgets (synthetic 5,000-file workspace)
 
@@ -413,8 +413,8 @@ Details: [docs/architecture.md](docs/architecture.md) (jail, sandbox, audit) and
 ## Status and known limitations
 
 - **Version 8.0.0** on `main`. Single Rust workspace (`mesh-core`, `mesh-parsers`,
-  `mesh-server`, `mesh-daemon`); CI runs formatting, strict Clippy, and the test suite on Linux,
-  macOS and Windows, plus the determinism and golden-corpus gates.
+  `mesh-server`, `mesh-daemon`); pull-request CI runs formatting, strict Clippy, and the test suite on Linux,
+  plus the determinism and golden-corpus gates; macOS and Windows run weekly and never block a merge.
 - **Ready for a pilot, not yet validated in production use.** The A/B pilot is the next
   measurement.
 - Extraction is pattern-based per language and framework (table above). Code that reaches a

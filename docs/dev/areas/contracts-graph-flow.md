@@ -1,0 +1,28 @@
+# Area: contracts-graph-flow (contracts, event graph, trace_flow, anomalies, diff_mesh)
+
+Code: `crates/mesh-core/src/contracts/**`, `crates/mesh-parsers/src/{graph,topology,flow_graph,flow_view,anomalies}.rs`, `asyncapi/**`, `crates/mesh-server/src/tools/{trace_flow,event_anomalies,diff_mesh,diff_mesh_events,export_asyncapi}.rs`.
+
+## Key files (lines)
+- `contracts/calls.rs` 2182 (call sites), `query.rs` 1660, `flow.rs` 1490 (`FlowIndex`), `broker.rs` 1232, `resolve.rs` 1051, `delta.rs` 1046, `reconcile.rs` 839, `anomalies.rs` 776.
+- `parsers/src/graph.rs` 1399, `topology.rs` 1282, `flow_view.rs` 1245, `flow_graph.rs` 1002, `asyncapi/{diff,export}.rs` 1618 / 1371.
+- `tools/diff_mesh.rs` 3406, `diff_mesh_events.rs` 1255, `trace_flow.rs` 215.
+
+## Commands
+- `make t CRATE=mesh-core TEST=lib FILTER=contracts`; `make t CRATE=mesh-server TEST=trace_flow` (also `unresolved_flow`, `event_anomalies`, `flow_graph`, `flow_view`, `asyncapi_export`, `impact_matrix`, `impact_row_brokers`).
+- Whole area: `make affected`. Scorer: `make verify TARGET=<name> EXPECT=<sha12>`; scorer self-tests: `python3 -I scripts/golden/test_score_events.py`.
+- Mutation (3-5): for example the broker join: `make mutate FILE=crates/mesh-core/src/contracts/flow.rs SED='s/!self.crosses_brokers/self.crosses_brokers/' CRATE=mesh-core TEST=lib FILTER=flow`.
+
+## Invariants
+- Brokers never join (`FlowIndex::crosses_brokers`); keep the broker qualifier on every row; unknown broker = heuristic.
+- "Not statically resolved" is not absence; dynamic or placeholder topics go to an unresolved class.
+- A cap (depth, fan_out, 20k sites, time budget) is counted and printed as "not compared / search incomplete", never as "0 cycles" or "no producer".
+- Paging: at least one row per page, next offset from rows actually shown. Output <= 48 KB with sub-scope guidance.
+- Key facts by RAW value, redact only at render; deterministic sorted output.
+
+## Traps seen here
+- `diff_mesh` resolved vs inherited RPC callers and orphaned handlers (8.0.1): labels matter, test the decoys.
+- Doc claims (tool counts, limits) must match code: grep `eight`, `nine`, `8 tools` after a tool change.
+- Fixtures must be hand-written; never generate expected values from tool output.
+
+## Fixtures
+`tests/golden/events/*.expected.yaml` (ground truth, schema in `SCHEMA.md`), `crates/mesh-server/tests/*.rs` (inline workspaces), `examples/`.

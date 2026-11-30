@@ -3,7 +3,8 @@
 .DS_Store
 *.log
 *RFC*
-.claude
+.claude/*
+!.claude/skills/
 scripts/bench/results/
 scripts/bench/token-compare/out/
 __pycache__/

@@ -11,6 +11,18 @@ on:
   pull_request:
     # Stacked PRs target a previous milestone branch (p3/…), not main.
     branches: [ "main", "p*/**" ]
+    # Same skip list as ci.yml: a docs-, data- or dev-tooling-only PR cannot change a score.
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "changelog.d/**"
+      - "scripts/bench/eda/**"
+      - "scripts/dev/**"
+      - ".claude/skills/**"
+
+concurrency:
+  group: golden-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -32,7 +44,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: "Rust Cache"
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@v2.9.3
 
       - name: "Golden corpus cache"
         uses: actions/cache@v4

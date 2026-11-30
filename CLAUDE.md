@@ -2,7 +2,7 @@
 
 > **Project**: MeshMCP (version: `[workspace.package]` in `Cargo.toml`)  
 > **Repository**: `VictorAgahi/causalmesh`  
-> **Environment**: stable Rust, MSRV 1.90 (`rust-version` in `Cargo.toml`; CI: macOS, Linux, Windows)
+> **Environment**: stable Rust, MSRV 1.90 (`rust-version` in `Cargo.toml`; PR CI: Linux only; macOS and Windows weekly, non-blocking, in `platforms.yml`)
 
 ---
 
