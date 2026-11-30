@@ -1168,17 +1168,15 @@ fn is_pattern(key: &str) -> bool {
 /// A usable channel name: a `${key}` placeholder, or a plain name (no whitespace, no URL, no
 /// credential-shaped token). A placeholder default is dropped, never taken as the name.
 fn finish(key: String) -> Option<String> {
-    let key = if key.contains("${") {
-        mesh_core::config_values::strip_placeholder_defaults(&key).into_owned()
-    } else {
-        key
-    };
-    let ok = if key.starts_with("${") {
-        !key.chars().any(char::is_whitespace)
+    // Judged without the default of a placeholder, which stays in the text for
+    // `FileIndex::apply_placeholder_policy` (T23).
+    let probe = mesh_core::config_values::strip_placeholder_defaults(&key);
+    let ok = if probe.starts_with("${") {
+        !probe.chars().any(char::is_whitespace)
     } else {
         // The predicate of the queue constants of TypeScript (9.0 T14): not a token, a URL,
         // `Bearer_...`, a password; a wildcard is read as `*` for it.
-        mesh_core::member_consts::constant_is_a_name("", &key.replace(['#', '>'], "*"))
+        mesh_core::member_consts::constant_is_a_name("", &probe.replace(['#', '>'], "*"))
     };
     ok.then_some(key)
 }

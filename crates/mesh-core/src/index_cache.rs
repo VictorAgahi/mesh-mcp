@@ -154,7 +154,10 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// typed `KafkaTemplate` / `KafkaOperations` / `KafkaProducer` is a producer under any name, a
 /// `kafka`-named variable of another type is not, `new ProducerRecord<>("t", ..)` and a send in a
 /// constructor are read, a commented-out call is not.
-const SCHEMA_VERSION: u8 = 30;
+/// v31: one rule for the default of a `${KEY:default}` topic (9.0 T23, after T21's 30): every
+/// broker and language strips it (Kafka kept a plain-shaped one), `[engines.contracts]
+/// placeholder_defaults = "keep"` opts in; the key is part of the config fingerprint.
+const SCHEMA_VERSION: u8 = 31;
 
 /// How long a cache statement waits for another connection's lock (other processes of the
 /// same workspace share the database) before failing with `SQLITE_BUSY`.

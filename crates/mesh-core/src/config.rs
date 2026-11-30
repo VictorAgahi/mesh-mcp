@@ -268,6 +268,35 @@ pub struct ContractsConfig {
     /// (9.0 T14b), read from the syntax tree of TypeScript and JavaScript files.
     #[serde(default)]
     pub producer_calls: Vec<ProducerCallConfig>,
+    /// What a `${KEY:default}` in a topic / queue / destination position of a source file does
+    /// with its default (9.0 T23): `strip` (the default) drops it, `keep` may use it as the name.
+    #[serde(default)]
+    pub placeholder_defaults: PlaceholderDefaults,
+}
+
+/// `[engines.contracts] placeholder_defaults`: one rule for every broker and every language.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlaceholderDefaults {
+    /// `${KEY:default}` becomes the unresolved `${KEY}`: the inline default is never a name.
+    #[default]
+    Strip,
+    /// The default may be the topic name when it passes the name gates and the key is not a
+    /// credential's (`config_values::apply_placeholder_defaults`); such a name is `heuristic`.
+    Keep,
+}
+
+impl<'de> Deserialize<'de> for PlaceholderDefaults {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        match value.as_str() {
+            "strip" => Ok(Self::Strip),
+            "keep" => Ok(Self::Keep),
+            other => Err(serde::de::Error::custom(format!(
+                "placeholder_defaults = {other:?} is invalid: expected \"strip\" or \"keep\""
+            ))),
+        }
+    }
 }
 
 /// The most `[[engines.contracts.producer_calls]]` entries read; the rest are ignored (`doctor`
@@ -675,6 +704,31 @@ mod tests {
             .expect("[cache] max_size_mb");
         assert_eq!(cfg.cache.max_size_mb, 10);
         assert!(Config::load_from_str(&format!("{base}[cache]\nmax_size = 10\n")).is_err());
+    }
+
+    #[test]
+    fn placeholder_defaults_is_strip_keep_or_an_error_naming_the_key() {
+        let base = "[workspace]\nname = \"w\"\nroots = [\".\"]\n[engines.contracts]\n";
+        let mode = |extra: &str| {
+            Config::load_from_str(&format!("{base}{extra}"))
+                .map(|c| c.engines.contracts.expect("contracts").placeholder_defaults)
+        };
+        assert_eq!(mode("").expect("absent"), PlaceholderDefaults::Strip);
+        assert_eq!(
+            mode("placeholder_defaults = \"strip\"\n").expect("strip"),
+            PlaceholderDefaults::Strip
+        );
+        assert_eq!(
+            mode("placeholder_defaults = \"keep\"\n").expect("keep"),
+            PlaceholderDefaults::Keep
+        );
+        for bad in ["\"Keep\"", "\"all\"", "true", "\"\""] {
+            let err = mode(&format!("placeholder_defaults = {bad}\n")).expect_err(bad);
+            assert!(
+                err.to_string().contains("placeholder_defaults"),
+                "{bad}: {err}"
+            );
+        }
     }
 
     #[test]

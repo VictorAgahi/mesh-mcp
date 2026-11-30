@@ -75,6 +75,9 @@ pub struct ExtractConfig {
     /// `[[engines.contracts.producer_calls]]`: helpers whose calls name a topic or a queue.
     /// Part of the parse-cache fingerprint (the `Debug` form of this struct).
     pub producer_calls: Vec<mesh_core::ProducerCallConfig>,
+    /// `[engines.contracts] placeholder_defaults` (9.0 T23): the one rule for the default of a
+    /// `${KEY:default}` topic. Part of the parse-cache fingerprint like the rest of this struct.
+    pub placeholder_defaults: mesh_core::PlaceholderDefaults,
 }
 
 impl Default for ExtractConfig {
@@ -88,6 +91,7 @@ impl Default for ExtractConfig {
             infer_string_topics: true,
             ts_aliases: TsAliasIndex::default(),
             producer_calls: Vec::new(),
+            placeholder_defaults: mesh_core::PlaceholderDefaults::Strip,
         }
     }
 }
@@ -141,6 +145,7 @@ impl ExtractConfig {
                 .take(mesh_core::MAX_PRODUCER_CALLS)
                 .cloned()
                 .collect(),
+            placeholder_defaults: contracts.placeholder_defaults,
         }
     }
 
@@ -383,20 +388,30 @@ impl FileIndex {
     }
 
     /// Inserts the extracted nodes and relations into `graph`. A `${key}` topic is resolved
-    /// against nothing (only its own `${key:default}` fallback applies).
-    pub fn apply(self, graph: &mut ContractGraph) {
+    /// against nothing, and every placeholder default is stripped (the `strip` rule).
+    pub fn apply(mut self, graph: &mut ContractGraph) {
+        self.apply_placeholder_policy(mesh_core::PlaceholderDefaults::Strip);
         self.apply_with(graph, &ConfigValues::default(), &MemberTable::default());
     }
 
-    /// Removes every placeholder default that is not a plain topic name from the topics, node
-    /// names, signatures and payload-site topics of this file (`@KafkaListener(topics = "${k:postgres://u:pw@h/x}")`
-    /// becomes `${k}`): a credential written as a default must reach neither the graph, a tool
-    /// answer nor the parse cache.
+    /// [`Self::apply_placeholder_policy`] with the `keep` rule: the safety net of
+    /// [`Self::apply_with`] for an index built by hand or read from an older cache.
     pub fn mask_placeholder_defaults(&mut self) {
-        use mesh_core::config_values::mask_placeholder_defaults as mask;
+        self.apply_placeholder_policy(mesh_core::PlaceholderDefaults::Keep);
+    }
+
+    /// The one rule for the default of a `${KEY:default}` (9.0 T23), applied to the topics, node
+    /// names, signatures and payload-site topics of this file: `Strip` removes every default
+    /// (`${k:orders}` -> `${k}`), `Keep` only a default that is no name or whose key is a
+    /// credential's (`@KafkaListener(topics = "${k:postgres://u:pw@h/x}")` becomes `${k}`). A
+    /// credential written as a default must reach neither the graph, a tool answer nor the
+    /// parse cache.
+    pub fn apply_placeholder_policy(&mut self, policy: mesh_core::PlaceholderDefaults) {
         let masked = |s: &str| {
             (s.contains("${"))
-                .then(|| mask(s).into_owned())
+                .then(|| {
+                    mesh_core::config_values::apply_placeholder_defaults(s, policy).into_owned()
+                })
                 .filter(|m| m != s)
         };
         for (_, topic) in self.producers.iter_mut().chain(self.consumers.iter_mut()) {
@@ -1226,6 +1241,7 @@ impl PolyglotIndexer {
         if sfc::is_sfc(file_path) {
             let mut index =
                 Self::extract_component(file_path, content, repo_id, cfg, timeout_micros);
+            index.apply_placeholder_policy(cfg.placeholder_defaults);
             index.finish_member_facts();
             return index;
         }
@@ -1236,7 +1252,7 @@ impl PolyglotIndexer {
         let lang_kind = LanguageKind::from_path(&file_path.to_string_lossy());
         let mut index =
             Self::extract_as(file_path, content, repo_id, cfg, lang_kind, timeout_micros);
-        index.mask_placeholder_defaults();
+        index.apply_placeholder_policy(cfg.placeholder_defaults);
         index.finish_member_facts();
         index
     }
@@ -2974,6 +2990,7 @@ topics:
             }),
             cpp: None,
             patterns: Vec::new(),
+            placeholder_defaults: mesh_core::PlaceholderDefaults::Strip,
             producer_calls: (0..=mesh_core::MAX_PRODUCER_CALLS)
                 .map(|i| mesh_core::ProducerCallConfig {
                     name: format!("c{i}"),
