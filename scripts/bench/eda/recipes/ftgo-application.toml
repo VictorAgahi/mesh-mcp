@@ -1,0 +1,62 @@
+# Eventuate Tram recipe (convention based, no constant resolution in patterns):
+#   channel of an event = aggregate simple name (Order, Ticket, Restaurant, Consumer)
+#   channel of a command = the service name (orderService -> "orderservice", topic keys are case folded)
+# Events, producer side: the aggregate publisher's super(eventPublisher, Aggregate.class, ...)
+[[engines.contracts.patterns]]
+name = "tram-aggregate-publisher"
+kind = "topic_producer"
+file_pattern = "*.java"
+regex = 'super\(\s*\w+\s*,\s*(\w+)\.class'
+target_group = 1
+
+[[engines.contracts.patterns]]
+name = "tram-publish-class"
+kind = "topic_producer"
+file_pattern = "*.java"
+regex = 'domainEventPublisher\.publish\(\s*(\w+)\.class'
+target_group = 1
+
+# Events, consumer side: literal "a.b.Aggregate" or the FOO_EVENT_CHANNEL constant (FOO = aggregate)
+[[engines.contracts.patterns]]
+name = "tram-for-aggregate-literal"
+kind = "topic_consumer"
+file_pattern = "*.java"
+regex = '[Ff]orAggregateType\(\s*"(?:[\w.]*\.)?(\w+)"'
+target_group = 1
+
+[[engines.contracts.patterns]]
+name = "tram-for-aggregate-constant"
+kind = "topic_consumer"
+file_pattern = "*.java"
+regex = '[Ff]orAggregateType\(\s*\w+\.(\w+?)_EVENT_CHANNEL'
+target_group = 1
+
+# Commands, producer side: .to(XServiceChannels.COMMAND_CHANNEL) / .withChannel(...) / literal
+[[engines.contracts.patterns]]
+name = "tram-command-channel-constant"
+kind = "topic_producer"
+file_pattern = "*.java"
+regex = '\.(?:to|withChannel)\(\s*(\w+?)Channels\.\w*[Cc](?:OMMAND_CHANNEL|hannel)\s*\)'
+target_group = 1
+
+[[engines.contracts.patterns]]
+name = "tram-command-channel-literal"
+kind = "topic_producer"
+file_pattern = "*.java"
+regex = '\.(?:to|withChannel)\(\s*"([\w.]+)"\s*\)'
+target_group = 1
+
+# Commands, consumer side: fromChannel("orderService") or fromChannel(XServiceChannels.COMMAND_CHANNEL)
+[[engines.contracts.patterns]]
+name = "tram-from-channel-literal"
+kind = "topic_consumer"
+file_pattern = "*.java"
+regex = '\.fromChannel\(\s*"([\w.]+)"'
+target_group = 1
+
+[[engines.contracts.patterns]]
+name = "tram-from-channel-constant"
+kind = "topic_consumer"
+file_pattern = "*.java"
+regex = '\.fromChannel\(\s*(\w+?)Channels\.\w+'
+target_group = 1

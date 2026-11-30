@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "note": "Repos live outside the tree (default ~/bench-repos-eda/<name>), shallow-cloned and pinned at `sha`. kind: eda = event-driven, control = expected zero events, scale = size/RSS only.",
+  "repos": [
+    {"name": "eShop", "url": "https://github.com/dotnet/eShop", "sha": "3c6e531a6063676ece317644f72172fb42a935b3", "kind": "eda", "stacks": ["csharp"]},
+    {"name": "ftgo-application", "url": "https://github.com/microservices-patterns/ftgo-application", "sha": "558dfc53b11d30a5f1d995c0c6d58d5106c28189", "kind": "eda", "stacks": ["java"]},
+    {"name": "eventuate-customers-and-orders", "url": "https://github.com/eventuate-tram/eventuate-tram-sagas-examples-customers-and-orders", "sha": "894f2dbbe9aba2be6129748b6bbf5f30356deb07", "kind": "eda", "stacks": ["java"]},
+    {"name": "wild-workouts", "url": "https://github.com/ThreeDotsLabs/wild-workouts-go-ddd-example", "sha": "8ecfcdf05b1462c4757bd2dcac9086c78e9f7791", "kind": "control", "stacks": ["go", "ts"]},
+    {"name": "nest-cqrs-example", "url": "https://github.com/kamilmysliwiec/nest-cqrs-example", "sha": "5e920b89fceb39f91c2c533e99a6cc27b6681ad4", "kind": "eda", "stacks": ["ts"]},
+    {"name": "spring-cloud-stream-samples", "url": "https://github.com/spring-cloud/spring-cloud-stream-samples", "sha": "2ff1168833cfcab14d2251219dad15a8919c1672", "kind": "eda", "stacks": ["java"]},
+    {"name": "debezium-examples", "url": "https://github.com/debezium/debezium-examples", "sha": "f19d9d4c990943e5d5dff05bc2c635355a7a005e", "kind": "eda", "stacks": ["java", "py", "ts"]},
+    {"name": "run-aspnetcore-microservices", "url": "https://github.com/aspnetrun/run-aspnetcore-microservices", "sha": "e3549abf009c71e8c2550f292f3a8edf110550a1", "kind": "eda", "stacks": ["csharp"]},
+    {"name": "food-delivery-microservices", "url": "https://github.com/mehdihadeli/food-delivery-microservices", "sha": "a5750a994acfb64c8d939a3b622bbd0504ce1796", "kind": "eda", "stacks": ["csharp"]},
+    {"name": "go-food-delivery-microservices", "url": "https://github.com/mehdihadeli/go-food-delivery-microservices", "sha": "4a59535f2f5432b3a1a4d28fe0a1767a66dd16f9", "kind": "eda", "stacks": ["go"]},
+    {"name": "go-coffeeshop", "url": "https://github.com/thangchung/go-coffeeshop", "sha": "22d33190a0cf81630878e47bafae2de7c0abb783", "kind": "eda", "stacks": ["go"]},
+    {"name": "code", "url": "https://github.com/cosmicpython/code", "sha": "14c84797ffa77255d53cf1a02fe6aafda2b68aeb", "kind": "eda", "stacks": ["py"], "alias": "cosmicpython-code"},
+    {"name": "digital-restaurant", "url": "https://github.com/idugalic/digital-restaurant", "sha": "920248e62c5b7d9b8d3c365b2f911355aa19c7db", "kind": "eda", "stacks": ["java", "kotlin"]},
+    {"name": "sample-spring-kafka-microservices", "url": "https://github.com/piomin/sample-spring-kafka-microservices", "sha": "ca888d18cfb14a2792e829023fa466a2e027fda1", "kind": "eda", "stacks": ["java"]},
+    {"name": "samples", "url": "https://github.com/dapr/samples", "sha": "013a4a4d1d0e556e163e0e1db5a84b3e1c1ec810", "kind": "eda", "stacks": ["csharp", "go", "py", "ts", "java"], "alias": "dapr-samples"},
+    {"name": "spring-petclinic-microservices", "url": "https://github.com/spring-petclinic/spring-petclinic-microservices", "sha": "e20f0ec1d4d9073ce08001c2abb98b6c53fcfda0", "kind": "control", "stacks": ["java"]}
+  ]
+}
