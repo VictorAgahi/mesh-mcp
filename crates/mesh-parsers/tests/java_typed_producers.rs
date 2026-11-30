@@ -173,11 +173,11 @@ fn a_same_named_class_of_another_library_is_not_the_kafka_client() {
 #[test]
 fn a_commented_out_call_and_a_string_are_not_call_sites() {
     let code = class(
-        "  private KafkaTemplate<String, String> template;\n\
+        "  private KafkaTemplate<String, String> kafkaTemplate;\n\
          \x20 void go() {\n\
-         \x20   // template.send(\"line.comment\", \"x\");\n\
-         \x20   /* template.send(\"block.comment\", \"x\"); */\n\
-         \x20   String s = \"template.send(\\\"in.string\\\", x)\";\n\
+         \x20   // kafkaTemplate.send(\"line.comment\", \"x\");\n\
+         \x20   /* kafkaTemplate.send(\"block.comment\", \"x\"); */\n\
+         \x20   String s = \"kafkaTemplate.send(\\\"in.string\\\", x)\";\n\
          \x20 }",
     );
     assert!(topics(&code).is_empty());
