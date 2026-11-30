@@ -752,14 +752,9 @@ impl<'a> Ctx<'a> {
             }
             _ => return None,
         };
-        // A placeholder default is never taken as a name (it may be a secret): `${k:d}` reads
-        // as `${k}`, resolved by the configuration or left visibly unresolved.
-        let name = if name.contains("${") {
-            mesh_core::config_values::strip_placeholder_defaults(&name).into_owned()
-        } else {
-            name
-        };
-        usable_name(&name).then_some(name)
+        // The default of a placeholder is left in the name: `FileIndex::apply_placeholder_policy`
+        // decides at the end of the extraction (T23). Usable is judged without it.
+        usable_name(&mesh_core::config_values::strip_placeholder_defaults(&name)).then_some(name)
     }
 
     /// A string constant, or an `@Value` placeholder, named `id`.
@@ -1525,28 +1520,6 @@ pub(crate) fn apply(scan: Scan, out: &mut FileIndex) {
         .enumerate()
         .map(|(i, n)| ((n.line_start, n.name.to_string()), i))
         .collect();
-    // The Java extractor keeps the first line of a declaration as its signature: a listener
-    // annotation or a one-line method holding `${key:default}` would carry the default into the
-    // graph. Defaults never become names here, so they do not stay as text either.
-    let mut site_lines: HashSet<usize> = HashSet::new();
-    for site in &scan.sites {
-        match site {
-            Site::Listener { owner, .. } => {
-                site_lines.insert(owner.0);
-            }
-            Site::Call { lines, .. } => site_lines.extend(lines.0..=lines.1),
-        }
-    }
-    for node in out
-        .nodes
-        .iter_mut()
-        .filter(|n| site_lines.contains(&n.line_start))
-    {
-        if let Some(sig) = node.signature.as_deref().filter(|s| s.contains("${")) {
-            let stripped = mesh_core::config_values::strip_placeholder_defaults(sig).into_owned();
-            node.signature = Some(CompactStr::new(stripped));
-        }
-    }
     for site in scan.sites {
         match site {
             Site::Listener { owner, broker, key } => {

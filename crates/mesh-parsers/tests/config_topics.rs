@@ -58,8 +58,8 @@ fn typescript_env_and_config_service_reads_become_placeholders() {
             c("${IN2}"),
             c("${IN_TOPIC}"),
             c("${PREFIX}.suffix"),
-            c("${WITH_DEFAULT:dflt}"),
-            c("${WITH_OR:dflt2}"),
+            c("${WITH_DEFAULT}"),
+            c("${WITH_OR}"),
             p("${KAFKA_TOPIC}"),
             p("${OUT_TOPIC}"),
         ]
@@ -144,7 +144,7 @@ fn python_environ_reads_become_placeholders() {
     );
     assert_eq!(
         recorded(&fi),
-        vec![p("${KAFKA_TOPIC:orders}"), p("${OTHER}"), p("${THIRD}")]
+        vec![p("${KAFKA_TOPIC}"), p("${OTHER}"), p("${THIRD}")]
     );
 }
 
@@ -166,8 +166,8 @@ fn java_value_injected_fields_and_listener_placeholders_are_recorded() {
     assert_eq!(
         recorded(&fi),
         vec![
-            c("${app.topics.in:in.default}"),
-            p("${app.topics.dflt:fallback}"),
+            c("${app.topics.in}"),
+            p("${app.topics.dflt}"),
             p("${app.topics.orders}"),
         ]
     );
@@ -244,7 +244,7 @@ fn java_value_fields_ignore_nested_classes_and_are_hidden_by_parameters_and_loca
     );
 }
 
-/// Round 2: a default that is a credential or a URL is dropped at extraction; a plain one stays.
+/// Round 2 / T23: every default is dropped at extraction (the default `strip` rule), a plain one too.
 #[test]
 fn placeholder_defaults_that_are_not_plain_names_are_dropped_at_extraction() {
     let ts = index(
@@ -258,10 +258,7 @@ fn placeholder_defaults_that_are_not_plain_names_are_dropped_at_extraction() {
            await producer.send({ topic: process.env.C ?? 'orders.default' });\n\
          }\n",
     );
-    assert_eq!(
-        recorded(&ts),
-        vec![p("${A}"), p("${B}"), p("${C:orders.default}")]
-    );
+    assert_eq!(recorded(&ts), vec![p("${A}"), p("${B}"), p("${C}")]);
 }
 
 fn entry(key: &str, value: &str, weak: bool) -> ConfigEntry {
@@ -312,7 +309,7 @@ fn folding_resolves_placeholders_against_the_configuration() {
         edges(&g)
     };
     // One value: exact. No value and no default: the placeholder, heuristic, never a guess.
-    // A default alone: weak.
+    // A default alone is never a name (T23 `strip`): the same unresolved placeholder.
     assert_eq!(
         build(&[entry("t", "orders", false)]),
         vec![
@@ -324,7 +321,7 @@ fn folding_resolves_placeholders_against_the_configuration() {
             (
                 EdgeKind::Consumes,
                 EdgeConfidence::Heuristic,
-                "fb".to_string()
+                "${missing}".to_string()
             ),
             (
                 EdgeKind::Consumes,

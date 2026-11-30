@@ -40,41 +40,16 @@ pub(crate) struct Declared {
 /// Whether `name` may become a topic name (commandment 5): a name that is no token, URL or
 /// password, or a placeholder whose every default is a name and whose key is not a credential's
 /// (`${DB_PASSWORD:hunter2}` and `${TOPIC:hunter2-prod}` are refused, `${TOPIC:orders}` is kept).
-/// The shared fold-time masking only drops a default that is not topic-shaped, which a short
-/// password is; this site must not rely on it.
+/// The `keep` rule of `config_values::apply_placeholder_defaults` decides (T23): one rule.
 fn name_may_be_recorded(name: &str) -> bool {
     if name.contains("${") {
-        return placeholders_are_safe(name);
+        return mesh_core::config_values::placeholder_defaults_are_keepable(name);
     }
     if mesh_core::is_member_ref(name) {
         // The member's own name is what is judged; the value is not known here.
         return mesh_core::member_consts::constant_is_a_name(name, "name");
     }
     mesh_core::member_consts::constant_is_a_name("", name)
-}
-
-fn placeholders_are_safe(name: &str) -> bool {
-    let mut rest = name;
-    while let Some(start) = rest.find("${") {
-        let after = &rest[start + 2..];
-        let Some(end) = after.find('}') else {
-            return false;
-        };
-        let inner = &after[..end];
-        if inner.contains("${") {
-            return false;
-        }
-        if let Some((key, default)) = inner.split_once(':') {
-            let key = key.replace(['.', '-'], "_");
-            if mesh_core::member_consts::member_is_credential_named(&key)
-                || !mesh_core::member_consts::constant_is_a_name("", default)
-            {
-                return false;
-            }
-        }
-        rest = &after[end + 1..];
-    }
-    true
 }
 
 /// The dotted name of a receiver, read through the wrappers that do not change it

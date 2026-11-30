@@ -64,10 +64,15 @@ async fn call(state: &Arc<AppState>, args: Value) -> String {
 }
 
 fn temp_workspace(files: &[(&str, &str)]) -> (tempfile::TempDir, Arc<AppState>) {
+    temp_workspace_with(files, "")
+}
+
+/// `extra` is appended under `[engines.contracts]`.
+fn temp_workspace_with(files: &[(&str, &str)], extra: &str) -> (tempfile::TempDir, Arc<AppState>) {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         dir.path().join("mesh-mcp.toml"),
-        "[workspace]\nname = \"t\"\nversion = \"1.0.0\"\nroots = [\".\"]\n\n[engines.contracts]\nenabled = true\n",
+        format!("[workspace]\nname = \"t\"\nversion = \"1.0.0\"\nroots = [\".\"]\n\n[engines.contracts]\nenabled = true\n{extra}"),
     )
     .expect("config");
     for (name, body) in files {
@@ -1296,9 +1301,13 @@ async fn a_placeholder_default_is_drawn_dashed_and_a_credential_default_is_not_p
             "import {{ Kafka }} from 'kafkajs';\nconst kafka = new Kafka({{ clientId: 's', brokers: ['localhost:9092'] }});\nconst producer = kafka.producer();\nconst consumer = kafka.consumer({{ groupId: 'g' }});\nexport async function put(): Promise<void> {{\n  await producer.send({{ topic: '{topic}', messages: [] }});\n}}\nexport async function get(): Promise<void> {{\n  await consumer.subscribe({{ topic: '{topic}' }});\n}}\n"
         )
     };
-    // A plain default is the topic's name; the engine links it heuristic, so the arrows are
-    // dashed (the node keeps the normal style: the config origin is not recorded per event).
-    let (_d, state) = temp_workspace(&[("k.ts", &kafka("${K:ph_default}"))]);
+    // With `placeholder_defaults = "keep"` a plain default is the topic's name; the engine links it
+    // heuristic, so the arrows are dashed (the node keeps the normal style: the config origin is
+    // not recorded per event).
+    let (_d, state) = temp_workspace_with(
+        &[("k.ts", &kafka("${K:ph_default}"))],
+        "placeholder_defaults = \"keep\"\n",
+    );
     let text = call(&state, json!({ "event": "ph_default" })).await;
     assert_mermaid_sane(&text);
     for line in [
@@ -1308,21 +1317,21 @@ async fn a_placeholder_default_is_drawn_dashed_and_a_credential_default_is_not_p
     ] {
         assert!(has_line(&text, line), "missing `{line}` in\n{text}");
     }
-    // A credential-shaped default is never printed: asking for the placeholder or for the value
-    // gives no match or the redaction marker, and the event is drawn under the marker.
+    // A credential-shaped default is never printed (strip mode).
     let canary = format!("{}{}", "tok_", "a1b2c3d4e5f6a7b8");
     let (_d2, state2) = temp_workspace(&[("k.ts", &kafka(&format!("${{K:{canary}}}")))]);
     for ev in ["${K}", canary.as_str()] {
         let text = call(&state2, json!({ "event": ev })).await;
         assert!(!text.to_ascii_lowercase().contains(&canary), "{text}");
     }
+    // The default is stripped at extraction: the value matches no event, and the placeholder
+    // itself is the unresolved `${K}` (T23).
     let drawn = call(&state2, json!({ "event": canary })).await;
+    assert!(drawn.contains("(0 matches)"), "{drawn}");
+    let key = call(&state2, json!({ "event": "${K}" })).await;
     assert!(
-        has_line(
-            &drawn,
-            r#"n0(["kafka:#91;REDACTED_SECRET: USE_ENV_OR_LO..."]):::mm_centre"#
-        ),
-        "{drawn}"
+        key.contains("${K}") && !key.contains("(0 matches)"),
+        "{key}"
     );
 }
 

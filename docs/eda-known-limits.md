@@ -29,6 +29,7 @@ With a regex recipe (`recipes/ftgo-application.toml`): ftgo 0 -> 34 of 50 sites;
 | :-- | :-- | :-- |
 | L00 | Files deeper than 10 levels under a root were never read and `doctor` said "0 not indexed" (ftgo 457 -> 506 files, eventuate 83 -> 191, kubernetes 30,527 -> 31,255) | T20: `[workspace] crawl_max_depth`, default 24, range 1..=64, `doctor` warns when directories are cut at the limit |
 | L01 | Java Kafka producer through a template variable not named `kafkaTemplate` (sample-spring-kafka-microservices: 6 of 10 truth sites found after the fix, 2 before; kafka overall 4/66 -> 9/66; the 4 still lost are Kafka Streams, L02) | T21: the receiver is resolved by declared type (`KafkaTemplate`, `KafkaOperations`, `ReactiveKafkaProducerTemplate`, `KafkaProducer`), any variable name; the scorer loses one false positive (BillingSaga) |
+| L-T23 | `${KEY:default}` topics behaved differently by broker: Kafka kept a plain-shaped default as a weak name (so `${k:hunter2-prod}` reached the graph), the JVM, Go and Python brokers stripped it | T23: one rule, `[engines.contracts] placeholder_defaults = "strip"` (default) or `"keep"`; 0 topic-position defaults in 16 public repos, no recall at stake |
 
 ## Open limits
 

@@ -129,6 +129,8 @@ fn index_inputs(config: &Config) -> Option<Value> {
         patterns: _,
         // Read from the syntax tree of every TS / JS file: moves any file's facts.
         producer_calls,
+        // Decides which placeholder defaults the extractors record: moves any file's facts.
+        placeholder_defaults,
     } = contracts;
     // Nothing in the policy engine reaches the index. `AppState::new` rebuilds the
     // governance engine (stop rules, skills, `read_governance_mode`, `enabled`)
@@ -159,7 +161,7 @@ fn index_inputs(config: &Config) -> Option<Value> {
         openapi,
         asyncapi,
         cpp,
-        producer_calls,
+        (producer_calls, placeholder_defaults),
         max_size_mb,
     ))
     .ok()
@@ -407,6 +409,7 @@ mod tests {
         ),
         ("engines.contracts.cpp.include_paths", ReloadKind::Full),
         ("engines.contracts.producer_calls", ReloadKind::Full),
+        ("engines.contracts.placeholder_defaults", ReloadKind::Full),
         ("engines.policy.enabled", ReloadKind::DisplayOnly),
         ("engines.policy.enforce_git_hooks", ReloadKind::DisplayOnly),
         (
@@ -438,7 +441,7 @@ mod tests {
         [engines.docs]\nenabled = true\npaths = [\"docs/**\"]\nstop_words = [\"the\"]\n\
         exact_phrase_boost = 5\nfuzzy_fallback = false\nsanitize_prompt_injections = false\n\
         [engines.docs.aliases]\nk = \"v\"\n\
-        [engines.contracts]\nenabled = true\n\
+        [engines.contracts]\nenabled = true\nplaceholder_defaults = \"keep\"\n\
         [engines.contracts.grpc]\nproto_dirs = [\"p\"]\ncontroller_annotations = [\"@G\"]\ncanonical_fqcn_projection = false\n\
         [engines.contracts.spring]\nenabled = true\nproperty_files = [\"a.properties\"]\nresolve_placeholders = false\nauto_redact_secrets = false\n\
         [engines.contracts.openapi]\nenabled = true\nspec_files = [\"o.yaml\"]\n\
@@ -472,6 +475,7 @@ mod tests {
             Value::String(s) => {
                 *s = match s.as_str() {
                     "audit_warn" => "enforce_refusal".to_string(),
+                    "keep" => "strip".to_string(),
                     other => format!("{other}-changed"),
                 }
             }
