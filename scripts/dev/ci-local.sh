@@ -7,7 +7,7 @@ export RUSTFLAGS="${RUSTFLAGS:--D warnings}"
 {
   cargo fmt --all --manifest-path "$ROOT/Cargo.toml" -- --check
   cargo clippy --workspace --all-targets $M -- -D warnings
-  cargo test --workspace $M
+  if cargo nextest --version >/dev/null 2>&1; then cargo nextest run --workspace --no-fail-fast $M; cargo test --workspace --doc $M; else cargo test --workspace $M; fi
   cargo build --release -p mesh-server $M
   MESH_MCP_BIN="$CARGO_TARGET_DIR/release/mesh-mcp" "$ROOT/scripts/determinism.sh"
   cargo build --workspace --release $M
