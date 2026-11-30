@@ -250,7 +250,7 @@ fn shown_service(raw: &str) -> String {
 /// or a non-ASCII letter, which a topic name may hold: those characters are put aside before the
 /// gate looks (so the gate still sees the shape of the name) and the real key is printed when
 /// the gate accepts it.
-fn shown_topic_text(key: &str) -> String {
+pub(crate) fn shown_topic_text(key: &str) -> String {
     if is_secret_value(key) {
         return REDACTED.to_string();
     }

@@ -22,7 +22,9 @@
 //!
 //! The same statements are read from the string literals of TypeScript / JavaScript, Go, Java and
 //! Python files ([`scan_embedded`]): a literal is scanned only when it BEGINS with `INSERT`,
-//! `NOTIFY`, `LISTEN`, `SELECT`, `PERFORM` or `BEGIN`, so prose that merely mentions `INSERT INTO
+//! `NOTIFY`, `LISTEN`, `SELECT`, `PERFORM`, `BEGIN` or a CTE head (`WITH [RECURSIVE] name [(cols)] AS`,
+//! so `WITH upd AS (UPDATE ..) INSERT INTO outbox ..` is read; the CTE's own `UPDATE` / `DELETE` is
+//! not an event), so prose that merely mentions `INSERT INTO
 //! outbox`, and every comment, are ignored. In a host literal `NOTIFY` and `LISTEN` must be written in
 //! upper case and the channel must start with a letter or `_` (`log.info("Notify admins")` and
 //! `log.info("Listen 3000")` are log lines, not events); `INSERT` and `pg_notify` stay case-insensitive.
@@ -679,16 +681,65 @@ fn may_hold_sql(src: &str) -> bool {
         })
 }
 
-/// A literal body that begins like one of the statements read.
+/// Takes the leading identifier of `t` (ASCII alphanumerics and `_`) and the text after it.
+fn take_word(t: &str) -> (&str, &str) {
+    let t = t.trim_start();
+    let end = t
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(t.len());
+    t.split_at(end)
+}
+
+/// A CTE name at the start of `t`: a word or a `"quoted name"`; returns it (empty when there is
+/// none) and the text after it.
+fn take_cte_name(t: &str) -> (&str, &str) {
+    let t = t.trim_start();
+    match t.strip_prefix('"') {
+        Some(q) => q.split_once('"').unwrap_or(("", t)),
+        None => take_word(t),
+    }
+}
+
+/// Whether `t` reads `WITH [RECURSIVE] name [(cols)] AS [[NOT] MATERIALIZED] (`: the head of a CTE,
+/// down to the opening parenthesis of its body. Prose that merely starts with "with"
+/// (`"with the INSERT INTO outbox row"`, `"with foo as bar insert into outbox ..."`) does not.
+fn is_cte_head(t: &str) -> bool {
+    let (w, rest) = take_word(t);
+    if !w.eq_ignore_ascii_case("with") {
+        return false;
+    }
+    let (mut name, mut rest) = take_cte_name(rest);
+    if name.eq_ignore_ascii_case("recursive") {
+        (name, rest) = take_cte_name(rest);
+    }
+    if name.is_empty() {
+        return false;
+    }
+    rest = rest.trim_start();
+    if let Some(cols) = rest.strip_prefix('(') {
+        rest = cols.split_once(')').map_or("", |(_, r)| r);
+    }
+    let (kw, mut rest) = take_word(rest);
+    if !kw.eq_ignore_ascii_case("as") {
+        return false;
+    }
+    for optional in ["not", "materialized"] {
+        let (w, after) = take_word(rest);
+        if w.eq_ignore_ascii_case(optional) {
+            rest = after;
+        }
+    }
+    rest.trim_start().starts_with('(')
+}
+
+/// A literal body that begins like one of the statements read. `WITH` (a data-modifying CTE that
+/// ends in `INSERT INTO outbox`) counts only for a real CTE head, see [`is_cte_head`].
 fn starts_like_sql(body: &str) -> bool {
-    let t = body.trim_start();
-    let word = t
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .next()
-        .unwrap_or("");
-    ["insert", "notify", "listen", "select", "perform", "begin"]
-        .iter()
-        .any(|kw| word.eq_ignore_ascii_case(kw))
+    let word = take_word(body).0;
+    is_cte_head(body)
+        || ["insert", "notify", "listen", "select", "perform", "begin"]
+            .iter()
+            .any(|kw| word.eq_ignore_ascii_case(kw))
 }
 
 /// Decodes the backslash escapes of a host string literal, as the host does: `\'` and `\"` become
@@ -1073,6 +1124,43 @@ mod tests {
         let s = scan_embedded(py, Host::Python);
         assert_eq!(consumed(&s), vec![("py_chan".to_string(), 2)]);
         assert_eq!(produced(&s), vec![("py_out".to_string(), 4)]);
+    }
+
+    #[test]
+    fn with_cte_insert_into_outbox_is_a_producer_in_a_host_literal() {
+        let ts = "export const A = `\n  WITH upd AS (\n    UPDATE t SET state = 'ready' WHERE id = $1\n  )\n  INSERT INTO outbox (source, routing_key, payload)\n  VALUES ('dispatch', 'cte.key', $2)`;\n\
+                  const b = `with recursive r(n) as (select 1) insert into outbox (topic) values ('rec.key')`;\n\
+                  const c = `WITH moved AS (DELETE FROM q RETURNING id) SELECT count(*) FROM moved`;\n\
+                  const d = `WITH gone AS (DELETE FROM t RETURNING id) INSERT INTO audit (id) SELECT id FROM gone`;\n\
+                  const e = `WITH \"quoted name\" AS MATERIALIZED (SELECT 1) INSERT INTO outbox (topic) VALUES ('quoted.key')`;\n\
+                  const f = `WITH n AS NOT MATERIALIZED (SELECT 1) SELECT pg_notify('cte.notify', 'p')`;\n";
+        let s = scan_embedded(ts, Host::Ts);
+        // The CTE's own UPDATE / DELETE is no event; the outbox inserts, and a pg_notify after the
+        // CTE (an event like a plain SELECT pg_notify), are.
+        assert_eq!(
+            produced(&s),
+            vec![
+                ("cte.key".to_string(), 6),
+                ("rec.key".to_string(), 7),
+                ("quoted.key".to_string(), 10),
+                ("cte.notify".to_string(), 11)
+            ]
+        );
+        assert!(s.facts.iter().all(|f| f.via != "sql NOTIFY"));
+        assert_eq!(s.unresolved, 0);
+    }
+
+    #[test]
+    fn prose_starting_with_with_is_not_a_cte_statement() {
+        let ts = "log.info(\"with the INSERT INTO outbox (topic) VALUES ('prose.a') row\");\n\
+                  log.info(\"WITH ... INSERT INTO outbox (topic) VALUES ('prose.b')\");\n\
+                  // WITH x AS (SELECT 1) INSERT INTO outbox (topic) VALUES ('comment.c')\n\
+                  log.info(\"with foo as bar insert into outbox (topic) values ('prose.one')\");\n\
+                  log.info(\"with foo as (not a body\");\n\
+                  const n = \"with\"; const m = \"outbox\";\n";
+        let s = scan_embedded(ts, Host::Ts);
+        assert!(s.facts.is_empty(), "{:?}", s.facts);
+        assert_eq!(s.unresolved, 0);
     }
 
     #[test]

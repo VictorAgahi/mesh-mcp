@@ -69,7 +69,7 @@ fn trace_sites(text: &str) -> BTreeSet<(String, String)> {
         .lines()
         .filter(|l| l.starts_with("**Depth limit reached**"))
         .flat_map(|l| l.split("(`").skip(1).filter_map(|x| x.split('`').next()))
-        .map(|loc| ("consumer".to_string(), loc.to_string()))
+        .filter_map(|loc| Some(("consumer".to_string(), loc.rsplit(' ').next()?.to_string())))
         .collect();
     out.extend(text.lines().filter_map(|l| {
         let (_, rest) = l.split_once(". ")?;
@@ -81,7 +81,8 @@ fn trace_sites(text: &str) -> BTreeSet<(String, String)> {
             return None;
         };
         let at = rest.split(" at `").nth(1)?.split('`').next()?;
-        Some((role.to_string(), at.to_string()))
+        // A multi-root answer prefixes the root label (`svc/a main.ts:3`): the matrix has a Root column.
+        Some((role.to_string(), at.rsplit(' ').next()?.to_string()))
     }));
     out
 }
@@ -400,4 +401,473 @@ async fn bounds_have_maxima_are_clamped_and_fail_cleanly() {
         );
         assert!(!text.contains("u8") && !text.contains("u32"), "{text}");
     }
+}
+
+// ---- 9.0 T19: services named in every step, same-file guesses collapsed ----
+
+/// One root per `(root, files)`; the config declares a `publish` producer call and a
+/// `subscribe('queue', ['key', ...], handler)` consumer pattern, the shape of a project that talks to
+/// its broker through its own wrapper.
+fn rooted_workspace(roots: &[(&str, &[(&str, &str)])]) -> (tempfile::TempDir, Arc<AppState>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let names: Vec<String> = roots.iter().map(|(r, _)| format!("\"{r}\"")).collect();
+    let mut config = format!(
+        "[workspace]\nname = \"t\"\nversion = \"1.0.0\"\nroots = [{}]\n\n[engines.contracts]\nenabled = true\n",
+        names.join(", ")
+    );
+    config.push_str(
+        "\n[[engines.contracts.producer_calls]]\nname = \"bus-publish\"\ncallee = \"publish\"\n",
+    );
+    for (n, position) in ["", "(?:'[^']+',\\s*){1}", "(?:'[^']+',\\s*){2}"]
+        .iter()
+        .enumerate()
+    {
+        config.push_str(&format!(
+            "\n[[engines.contracts.patterns]]\nname = \"sub-{n}\"\nkind = \"topic_consumer\"\nfile_pattern = \"*.ts\"\nregex = '''subscribe\\(\\s*'[^']+',\\s*\\[\\s*{position}'([^']+)\\''''\ntarget_group = 1\n"
+        ));
+    }
+    std::fs::write(dir.path().join("mesh-mcp.toml"), config).expect("config");
+    for (root, files) in roots {
+        std::fs::create_dir_all(dir.path().join(root)).expect("root");
+        for (name, body) in *files {
+            std::fs::write(dir.path().join(root).join(name), body).expect("file");
+        }
+    }
+    let root = dunce::canonicalize(dir.path()).expect("canonicalize");
+    let state = state_for_abs(&root.to_string_lossy());
+    (dir, state)
+}
+
+/// Two services whose `main.ts` both appear in one chain: every step names its service (9.0 T19 D2).
+#[tokio::test]
+async fn trace_flow_names_the_service_of_every_step() {
+    let (_dir, state) = rooted_workspace(&[
+        (
+            "paiement",
+            &[(
+                "main.ts",
+                "subscribe('q', ['in.topic'], onIn);\nfunction onIn() {\n  publish('mid.topic', 1);\n}\n",
+            )],
+        ),
+        (
+            "commandes",
+            &[(
+                "main.ts",
+                "subscribe('q', ['mid.topic'], onMid);\nfunction onMid() {\n  publish('out.topic', 1);\n}\n",
+            )],
+        ),
+    ]);
+    let text = call(&state, "trace_flow", json!({ "target": "in.topic" })).await;
+    assert!(
+        text.contains("consume `in.topic` at `paiement main.ts:1`"),
+        "{text}"
+    );
+    assert!(
+        text.contains("produce `mid.topic` at `paiement main.ts:3`"),
+        "{text}"
+    );
+    assert!(
+        text.contains("consume `mid.topic` at `commandes main.ts:1`"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("at `main.ts:"),
+        "a step without its service:\n{text}"
+    );
+}
+
+/// One root: nothing to disambiguate, the step format is unchanged.
+#[tokio::test]
+async fn trace_flow_single_root_keeps_the_plain_location() {
+    let (_dir, state) = rooted_workspace(&[(
+        "svc",
+        &[(
+            "main.ts",
+            "subscribe('q', ['in.topic'], onIn);\nfunction onIn() {\n  publish('mid.topic', 1);\n}\n",
+        )],
+    )]);
+    let text = call(&state, "trace_flow", json!({ "target": "in.topic" })).await;
+    assert!(text.contains("consume `in.topic` at `main.ts:1`"), "{text}");
+    // No group in this answer: the legend of the grouped blocks is not printed.
+    assert!(!text.contains("same-file guess"), "{text}");
+}
+
+/// `analyze_impact` on a concrete subject lists the consumer of the wildcard that covers it, marked
+/// `wildcard kitchen.*` and `heuristic` (9.0 T19 D1); the "No consumer" note does not fire, and a
+/// subscription that does not cover the subject stays out.
+#[tokio::test]
+async fn analyze_impact_lists_the_wildcard_consumer_of_a_concrete_subject() {
+    let (_dir, state) = rooted_workspace(&[
+        ("kitchen", &[("main.ts", "publish('kitchen.accepted', 1);\n")]),
+        (
+            "dispatch",
+            &[(
+                "main.ts",
+                "subscribe('q', ['kitchen.*'], onKitchen);\nsubscribe('q', ['orders.*'], onOrders);\n",
+            )],
+        ),
+    ]);
+    let text = call(
+        &state,
+        "analyze_impact",
+        json!({ "target": "kitchen.accepted" }),
+    )
+    .await;
+    let row = text
+        .lines()
+        .find(|l| l.contains("| consumer |"))
+        .unwrap_or_else(|| panic!("a consumer row\n{text}"));
+    assert!(row.contains("| `dispatch` |"), "{row}");
+    assert!(row.contains("`main.ts:1`"), "{row}");
+    assert!(row.contains("| heuristic |"), "{row}");
+    assert!(row.contains("`wildcard kitchen.*`"), "{row}");
+    assert!(!text.contains("No consumer statically resolved"), "{text}");
+    assert!(text.contains("row(s) are linked by a wildcard"), "{text}");
+    assert!(!text.contains("orders.*"), "{text}");
+    // The same subscription is an entry of trace_flow on the subject.
+    let trace = call(
+        &state,
+        "trace_flow",
+        json!({ "target": "kitchen.accepted" }),
+    )
+    .await;
+    assert!(trace.contains("at `dispatch main.ts:1`"), "{trace}");
+}
+
+/// The legacy same-file rule links a consume site to every publish of its file. A handler that
+/// switches on the message type has no call path to any of them: the guesses are ONE block per consume
+/// site, each publish under its own hop id, nothing dropped (9.0 T19 D3).
+const SWITCH_HANDLER: &str = "subscribe('q', ['in.topic', 'x.three'], onEvent);
+function onEvent(e) {
+  switch (e.type) {
+    case 'a': publish('x.one', e); break;
+    case 'b': publish('x.two', e); break;
+    case 'c': publish('x.three', e); break;
+  }
+}
+";
+
+/// A consumer inside the callable that publishes: a resolved call path, so a hop of its own.
+const CALL_PATH: &str = "function setup() {
+  subscribe('q', ['x.two'], h);
+  publish('z.out', 1);
+  publish('z.two', 2);
+}
+";
+
+#[tokio::test]
+async fn same_file_guesses_are_one_block_per_consume_site() {
+    let (_dir, state) = rooted_workspace(&[
+        ("hub", &[("main.ts", SWITCH_HANDLER)]),
+        ("tail", &[("main.ts", CALL_PATH)]),
+    ]);
+    let text = call(&state, "trace_flow", json!({ "target": "in.topic" })).await;
+    assert!(
+        text.contains(
+            "### Hop 1-3 (level 1, heuristic; chain heuristic) - same file, no call path"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("consume `in.topic` at `hub main.ts:1` [heuristic], then in this file it MAY publish (same-file guess, no call path): 3 publish site(s)"),
+        "{text}"
+    );
+    // Every publish keeps its hop id, its line and what follows it.
+    assert!(
+        text.contains(
+            "- 1 produce `x.one` at `main.ts:4`: no consumer statically resolved (chain end)"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("- 2 produce `x.two` at `main.ts:5`: continues in hop 2.1"),
+        "{text}"
+    );
+    assert!(
+        text.contains("- 3 produce `x.three` at `main.ts:6`: continues in hop 3.1-3.3"),
+        "{text}"
+    );
+    // The second level is a group too; its topics were all expanded before.
+    assert!(text.contains("### Hop 3.1-3.3 (level 2"), "{text}");
+    assert!(
+        text.contains("- 3.1 produce `x.one` at `main.ts:4`: already traced\n"),
+        "{text}"
+    );
+    // The members are not printed a second time as hops of their own.
+    assert!(!text.contains("### Hop 1 ("), "{text}");
+    assert!(!text.contains("### Hop 2 ("), "{text}");
+    // A hop with a real call path keeps the plain format and its own number.
+    assert!(
+        text.contains("### Hop 2.1 (level 2, heuristic; chain heuristic)\n1. consume `x.two` at `tail main.ts:2`"),
+        "{text}"
+    );
+    assert!(
+        text.contains("2. produce `z.out` at `tail main.ts:3`"),
+        "{text}"
+    );
+    // Two hops of the same consume site, both with a call path: two hops, not a group.
+    assert!(
+        text.contains("### Hop 2.2 (level 2, heuristic; chain heuristic)\n1. consume `x.two` at `tail main.ts:2`"),
+        "{text}"
+    );
+    assert!(
+        text.contains("2. produce `z.two` at `tail main.ts:4`"),
+        "{text}"
+    );
+    assert!(text.contains("continues in hop 2.1, 2.2"), "{text}");
+    assert!(text.contains("Hops: 8;"), "{text}");
+    // A page that starts inside the group still shows the group.
+    let mid = call(
+        &state,
+        "trace_flow",
+        json!({ "target": "in.topic", "offset": 1 }),
+    )
+    .await;
+    assert!(mid.contains("### Hop 1-3 "), "{mid}");
+}
+
+#[tokio::test]
+async fn the_group_says_what_fan_out_cut() {
+    let (_dir, state) = rooted_workspace(&[("hub", &[("main.ts", SWITCH_HANDLER)])]);
+    let text = call(
+        &state,
+        "trace_flow",
+        json!({ "target": "in.topic", "fan_out": 2 }),
+    )
+    .await;
+    assert!(
+        text.contains("2 publish site(s), +1 more not followed (fan_out 2)"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn reverse_same_file_guesses_are_one_block_too() {
+    let (_dir, state) = rooted_workspace(&[("hub", &[("main.ts", SWITCH_HANDLER)])]);
+    let text = call(
+        &state,
+        "trace_flow",
+        json!({ "target": "x.one", "direction": "reverse" }),
+    )
+    .await;
+    assert!(
+        text.contains("then in this file it MAY be reached from (same-file guess, no call path): 2 consumer site(s)"),
+        "{text}"
+    );
+}
+
+// ---- 9.0 T19 fix round 1 ----
+
+/// Files at nested paths under one root (`roots = ["."]`), default config.
+fn nested_workspace(files: &[(&str, &str)]) -> (tempfile::TempDir, Arc<AppState>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("mesh-mcp.toml"),
+        "[workspace]\nname = \"t\"\nversion = \"1.0.0\"\nroots = [\".\"]\n\n[engines.contracts]\nenabled = true\n",
+    )
+    .expect("config");
+    for (name, body) in files {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        std::fs::write(path, body).expect("file");
+    }
+    let root = dunce::canonicalize(dir.path()).expect("canonicalize");
+    let state = state_for_abs(&root.to_string_lossy());
+    (dir, state)
+}
+
+const NATS_PUB: &str = "import { connect } from 'nats';
+export async function np() {
+  const nc = await connect({ servers: 'x' });
+  nc.publish('kitchen.accepted', '1');
+  nc.publish('orders.created', '1');
+}
+";
+
+/// H1: a Kafka subscription written `kitchen.*` is a literal name, not a subject wildcard.
+#[tokio::test]
+async fn a_kafka_pattern_subscription_is_not_a_wildcard_consumer() {
+    let (_dir, state) = nested_workspace(&[
+        (
+            "kcons/main.ts",
+            "import { Kafka } from 'kafkajs';
+const kafka = new Kafka({ clientId: 'k', brokers: ['x:9092'] });
+const consumer = kafka.consumer({ groupId: 'g' });
+export async function kc() {
+  await consumer.subscribe({ topic: 'kitchen.*' });
+}
+",
+        ),
+        ("npub/main.ts", NATS_PUB),
+    ]);
+    let text = call(
+        &state,
+        "analyze_impact",
+        json!({ "target": "kitchen.accepted" }),
+    )
+    .await;
+    assert!(!text.contains("| consumer |"), "{text}");
+    assert!(text.contains("No consumer statically resolved"), "{text}");
+}
+
+/// H2: a wildcard target needs no site registered under it, and a subject nobody registers is heard
+/// by the wildcard that covers it (`analyze_impact` and `trace_flow` both).
+#[tokio::test]
+async fn wildcards_apply_when_no_site_is_registered_on_the_target() {
+    let (_dir, state) = nested_workspace(&[("pub/main.ts", NATS_PUB)]);
+    for target in ["kitchen.*", "kitchen.>"] {
+        let text = call(&state, "analyze_impact", json!({ "target": target })).await;
+        let rows: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("| producer |"))
+            .collect();
+        assert_eq!(rows.len(), 1, "{target}\n{text}");
+        assert!(rows[0].contains("`wildcard kitchen.accepted`"), "{text}");
+        assert!(!text.contains("orders.created"), "{text}");
+        assert!(text.contains("No consumer statically resolved"), "{text}");
+        assert!(!text.contains("No producer statically resolved"), "{text}");
+    }
+    let (_dir, state) = nested_workspace(&[(
+        "decoy/main.ts",
+        "import { connect } from 'nats';
+export async function decoy() {
+  const nc = await connect({ servers: 'x' });
+  nc.subscribe('kitchen.accepted.*');
+  nc.subscribe('payments.*');
+}
+",
+    )]);
+    let text = call(
+        &state,
+        "analyze_impact",
+        json!({ "target": "payments.refunded" }),
+    )
+    .await;
+    let row = text
+        .lines()
+        .find(|l| l.contains("| consumer |"))
+        .unwrap_or_else(|| panic!("a consumer row\n{text}"));
+    assert!(row.contains("`wildcard payments.*`"), "{row}");
+    assert!(!text.contains("kitchen.accepted.*"), "{text}");
+    let trace = call(
+        &state,
+        "trace_flow",
+        json!({ "target": "payments.refunded" }),
+    )
+    .await;
+    assert!(!trace.contains("No entry matched"), "{trace}");
+    assert!(
+        trace.contains(
+            "consume `payments.* (covers payments.refunded)` at `decoy/main.ts:2` [heuristic]"
+        ),
+        "{trace}"
+    );
+}
+
+/// M1: the wildcard key of the Via cell goes through the topic gate (a credential-shaped name prints
+/// as the redaction marker); the name of a plain topic is kept.
+#[tokio::test]
+async fn the_via_key_goes_through_the_topic_gate() {
+    let (_dir, state) = nested_workspace(&[
+        (
+            "sec/main.ts",
+            "import { connect } from 'nats';
+export async function sec() {
+  const nc = await connect({ servers: 'x' });
+  nc.subscribe('api_key_zq7731.*');
+  nc.subscribe('kitchen.*');
+}
+",
+        ),
+        (
+            "pub/main.ts",
+            "import { connect } from 'nats';
+export async function pub() {
+  const nc = await connect({ servers: 'x' });
+  nc.publish('kitchen.accepted', '1');
+  nc.publish('api_key_zq7731.accepted', '1');
+}
+",
+        ),
+    ]);
+    let via_cells = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|l| l.starts_with("| ") && l.contains("| consumer |"))
+            .filter_map(|l| l.trim_end().trim_end_matches('|').rsplit(" | ").next())
+            .map(|c| c.trim().to_string())
+            .collect()
+    };
+    let plain = call(
+        &state,
+        "analyze_impact",
+        json!({ "target": "kitchen.accepted" }),
+    )
+    .await;
+    assert_eq!(via_cells(&plain), vec!["`wildcard kitchen.*`"], "{plain}");
+    let secret = call(
+        &state,
+        "analyze_impact",
+        json!({ "target": "api_key_zq7731.accepted" }),
+    )
+    .await;
+    let cells = via_cells(&secret);
+    assert_eq!(cells.len(), 1, "{secret}");
+    assert!(!cells[0].contains("zq7731"), "{}", cells[0]);
+    assert!(cells[0].starts_with("`wildcard "), "{}", cells[0]);
+}
+
+/// L5: inside a hop, a concrete subject next to the wildcard that covers it does not claim "no
+/// consumer" while that wildcard's consumer is expanded.
+#[tokio::test]
+async fn a_concrete_topic_next_to_its_covering_wildcard_is_not_a_chain_end() {
+    let (_dir, state) = rooted_workspace(&[
+        (
+            "hub",
+            &[(
+                "main.ts",
+                "subscribe('q', ['in.topic'], onIn);\nfunction onIn() {\n  publish('kitchen.accepted', 1);\n}\n",
+            )],
+        ),
+        (
+            "kitchen",
+            &[(
+                "main.ts",
+                "subscribe('q', ['kitchen.*'], onKitchen);\nfunction onKitchen() {\n  publish('done.topic', 1);\n}\n",
+            )],
+        ),
+    ]);
+    let text = call(&state, "trace_flow", json!({ "target": "in.topic" })).await;
+    assert!(
+        text.contains("no direct consumer (covered by `kitchen.*`)"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("`kitchen.accepted`: no consumer statically resolved"),
+        "{text}"
+    );
+}
+
+/// M3: a page that starts between the members of a group says which of its hops are printed in the
+/// block of an earlier page, and where that block is.
+#[tokio::test]
+async fn a_page_inside_a_group_names_the_block_of_an_earlier_page() {
+    let (_dir, state) = rooted_workspace(&[
+        ("hub", &[("main.ts", SWITCH_HANDLER)]),
+        ("tail", &[("main.ts", CALL_PATH)]),
+    ]);
+    let page = call(
+        &state,
+        "trace_flow",
+        json!({ "target": "in.topic", "offset": 2 }),
+    )
+    .await;
+    assert!(
+        page.contains("belong to a same-file block printed on an earlier page, not repeated here: 3 in the block `Hop 1-3` (`offset: 0`)"),
+        "{page}"
+    );
+    assert!(!page.contains("### Hop 1-3"), "{page}");
+    // The full sequence still has every hop: the first page prints the block with all members.
+    let first = call(&state, "trace_flow", json!({ "target": "in.topic" })).await;
+    assert!(first.contains("- 3 produce `x.three`"), "{first}");
+    assert!(!first.contains("not repeated here"), "{first}");
 }

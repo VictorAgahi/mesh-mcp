@@ -547,6 +547,29 @@ carries the broker its site is known to talk to: the same qualifier as a topic r
 after its channel (`kafka:orders`), a suffix for a function or class (`startFulfilment (rabbitmq)`); a site whose broker is not
 statically known, or that is known on several brokers, keeps its bare name.
 
+#### Wildcards
+A concrete subject is also heard by the consumers of every wildcard subscription that covers it
+(NATS `kitchen.*` / `kitchen.>`, MQTT `kitchen/+` / `kitchen/#`; the same token rules as the
+producer links of the graph): `analyze_impact target=kitchen.accepted` lists the `kitchen.*`
+subscriber as a consumer row whose `Via` cell reads `wildcard kitchen.*`, confidence `heuristic`
+(a link by pattern), and the **No consumer resolved** note does not fire for it. A wildcard target
+(`kitchen.*`) is the mirror: the producers of the concrete subjects it covers are listed, `Via`
+naming the subject. The link does not need a site registered on the target: a subject nobody
+publishes (`payments.refunded`) is still heard by a `payments.*` subscription, and `kitchen.*` /
+`kitchen.>` list the producers of the concrete subjects they cover even when no site is registered
+under the pattern itself (a pattern of wildcards alone, `*` or `>`, is read as a subject only when
+a site registers the target). Only NATS, MQTT and RabbitMQ subscriptions take wildcards: a site
+whose brokers are all others (Kafka, SQS, SNS, Kinesis, Pulsar, ...) reads `kitchen.*` as a literal
+name and is never linked, whatever its node kind; a site of a broker known to differ from the other
+side's (a NATS subscription and a Kafka producer) is not linked either; a site whose broker is not
+known links, `heuristic`. A wildcard target lists at most 256 concrete producers
+(`MAX_WILDCARD_PRODUCERS`); the header says **Wildcard producers cut** when more matched. The `Via`
+key goes through the same topic gate as every printed topic (a credential-shaped key prints as the
+redaction marker). `trace_flow` on a concrete subject starts from those subscribers too: the entry
+step names the pattern it really is (``consume `kitchen.* (covers kitchen.accepted)` ``) at
+`heuristic`, and inside a hop a concrete topic next to the wildcard of the same hop that covers it
+says ``no direct consumer (covered by `kitchen.*`)`` instead of a chain end.
+
 #### Depth
 Since 9.0, each hop past the first comes from the chain engine that `trace_flow` renders
 (`crates/mesh-core/src/contracts/flow.rs`): from each consumer reached on the previous hop, the
@@ -1063,7 +1086,12 @@ reaches; the topic published continues the chain at its consumers, one **event l
 `direction: reverse` runs the same walk backwards: from a publish, through its callers, to the entry
 sites that reach it, then to the producers of the topics those entries consume.
 
-Each step is one numbered line with a `path:line`:
+Each step is one numbered line with a `path:line`. In a workspace with several roots (services) the
+location is preceded by the root label, the one the `analyze_impact` Root column shows
+(``consume `order.created` at `services/paiement main.ts:261` ``), so four `main.ts` are told
+apart; with one root the plain `path:line` is printed. The notes (**Chain ends**, **Fan-out limit**)
+carry the label too. The steps:
+
 - `consume` / `produce`: the site, with the topic, and on the first step the callable enclosing it.
 - `call` (forward): the callee declaration line, then the call site in the caller (`at path:line`),
   the resolution rule (`this`, `injected_field`, `imported_function`, `same_module`) and the
@@ -1085,6 +1113,25 @@ step and its chain are at most `heuristic`. A hop with no resolved call path fal
 producers declared in the entry's own file, marked `same file, no call path (legacy rule,
 heuristic)`; a walk cut by `call_depth` does not fall back and says **Call depth limit reached**
 (a bound, not a chain end).
+
+That fallback links a consume site to EVERY publish of its file, so a handler that switches on the
+message type (`subscribe('q', ['order.created'], onEvent)` and a `switch` in `onEvent`) used to read
+as one hop per publish (40 hops, 14 KB for one event of a real project). Since 9.0 T19 the guesses of
+one consume site are ONE block: `### Hop 1.1.1-1.1.9 (...) - same file, no call path`, the consume
+step once (`consume X at services/commandes main.ts:732 [heuristic], then in this file it MAY publish
+(same-file guess, no call path): 9 publish site(s)`), then one line per publish with its own hop id,
+its `path:line` and what follows it (`continues in hop 1.1.1.1-1.1.1.4`, `no consumer statically
+resolved (chain end)`, `already traced`; a run of three or more consecutive ids is written `a-b`).
+Nothing is dropped: the hops keep their ids and counts (`Hops: N` counts hops, not blocks), the topics
+keep their own expansion (once per answer), and a `fan_out` cut on that consume site is said on the
+block (`+K more not followed (fan_out F)`). A group needs two or more same-file hops; a hop with a
+resolved call path keeps the numbered-step format, and so does a single same-file hop. A page that
+starts inside a group (`offset` of a hop that is not the first) prints the whole group, and a page
+never ends inside one. A group's members are separated by the hops that continue them, so a page can
+also start after the block that holds some of its hops: the page then says which of its hops are
+printed in the block of an earlier page and the `offset` that prints it, so the full sequence of
+pages loses nothing. The legend of the blocks is printed only in an answer that has one. In reverse the block lists the consumers of the publish's file (`MAY be
+reached from`).
 
 Bounds, each a parameter with a cap (values above the cap are clamped, and the header shows the
 values used; a negative or non-integer value is refused with a message naming the argument):

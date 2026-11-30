@@ -148,7 +148,9 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// v28: C# brokers (9.0 T8d, after T14b's 27): MassTransit, NServiceBus and Azure Service Bus
 /// producers and consumers in C# (`EventStream` call-site nodes, `[ServiceBusTrigger]` owners),
 /// sites whose bus the file does not show stay without a broker, `FileIndex::cs_brokers_capped`.
-const SCHEMA_VERSION: u8 = 28;
+/// v29: SQL data-modifying CTE (9.0 T19, after T8d's 28): a host literal that begins with a CTE
+/// head (`WITH name AS (..) INSERT INTO outbox ..`) is scanned for its outbox insert.
+const SCHEMA_VERSION: u8 = 29;
 
 /// How long a cache statement waits for another connection's lock (other processes of the
 /// same workspace share the database) before failing with `SQLITE_BUSY`.

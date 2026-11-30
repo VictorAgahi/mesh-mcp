@@ -1,6 +1,6 @@
 use mesh_core::{
     ContractNode, DocSection, EdgeConfidence, FlowDirection, FlowEnd, FlowHop, FlowLimit,
-    FlowOutcome, FlowSite, FlowStepKind, FlowTrace, GrpcTrace, ImpactFlow, ImpactMatrix,
+    FlowOutcome, FlowSite, FlowStep, FlowStepKind, FlowTrace, GrpcTrace, ImpactFlow, ImpactMatrix,
     ImpactScope, RepoId,
 };
 use std::collections::HashMap;
@@ -215,6 +215,12 @@ fn declaration_tokens(signature: &str) -> Vec<&str> {
         }
     }
     tokens
+}
+
+/// The groups [`MarkdownFormatter::flow_groups`] found in a trace.
+struct FlowGroups {
+    members: Vec<Vec<usize>>,
+    of_hop: Vec<Option<usize>>,
 }
 
 pub struct MarkdownFormatter;
@@ -786,6 +792,18 @@ impl MarkdownFormatter {
                 "*Past the first hop, the walk follows producers declared in the same file as a consumer (a handler that re-emits): those rows are `heuristic`.*\n",
             );
         }
+        let by_pattern = matrix.rows.iter().filter(|r| r.via_key.is_some()).count();
+        if by_pattern > 0 {
+            header.push_str(&format!(
+                "*{by_pattern} row(s) are linked by a wildcard (`Via` names it): a subscription such as `kitchen.*` hears the concrete subject, a wildcard target is fed by the concrete subjects it covers. Matched by pattern, so `heuristic`; a Kafka or queue consumer and a site of another known broker are not linked.*\n"
+            ));
+        }
+        if matrix.wildcard_cut {
+            header.push_str(&format!(
+                "**Wildcard producers cut**: more than {} concrete producers match this pattern; the rest are not listed. Query a concrete subject to see its producers.\n",
+                mesh_core::MAX_WILDCARD_PRODUCERS
+            ));
+        }
         let indexed = |other_missing: bool, other: &str| -> String {
             if matrix.event_only_in_tests {
                 "the event is indexed only in test files (`include_tests: true` lists them)"
@@ -834,14 +852,14 @@ impl MarkdownFormatter {
             header.push_str(&format!(
                 "\n**Depth limit reached** ({level}): {} consumer(s) were not expanded: {}. {tail}\n",
                 matrix.unexpanded.len(),
-                Self::node_labels(&matrix.unexpanded, roots)
+                Self::node_labels(&matrix.unexpanded, roots, false)
             ));
         }
         if !matrix.chain_end.is_empty() {
             header.push_str(&format!(
                 "\n**Chain ends** at {} consumer(s) with no statically resolved onward publish: {}. A terminal consumer is normal; if one of them publishes under a name resolved at runtime, the chain continues there.\n",
                 matrix.chain_end.len(),
-                Self::node_labels(&matrix.chain_end, roots)
+                Self::node_labels(&matrix.chain_end, roots, false)
             ));
         }
         if total == 0 {
@@ -871,10 +889,14 @@ impl MarkdownFormatter {
             .skip(offset)
             .take(limit.max(1))
         {
-            let via = row
-                .via
-                .map(|v| Self::code_cell(&v.name))
-                .unwrap_or_else(|| "—".to_string());
+            let via = match (&row.via_key, row.via) {
+                (Some(k), _) => Self::code_cell(&format!(
+                    "wildcard {}",
+                    crate::flow_graph::shown_topic_text(k)
+                )),
+                (None, Some(v)) => Self::code_cell(&v.name),
+                (None, None) => "—".to_string(),
+            };
             let line = format!(
                 "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
                 idx + 1,
@@ -963,10 +985,20 @@ impl MarkdownFormatter {
             trace.bounds.call_depth,
             trace.bounds.fan_out,
         ));
+        let groups = Self::flow_groups(trace);
+        let has_groups = !groups.members.is_empty();
         if forward {
-            out.push_str("*A hop runs from an entry site (consumer, route, handler) through the resolved calls to a publish. A `call` line gives the callee declaration, then the call site. Hop 1.2 continues hop 1 through a topic it publishes. Confidence per step: exact / heuristic / ambiguous; a hop is as strong as its weakest step, a chain as its weakest hop.*\n");
+            out.push_str("*A hop runs from an entry site (consumer, route, handler) through the resolved calls to a publish. A `call` line gives the callee declaration, then the call site. Hop 1.2 continues hop 1 through a topic it publishes. Confidence per step: exact / heuristic / ambiguous; a hop is as strong as its weakest step, a chain as its weakest hop.");
+            if has_groups {
+                out.push_str(" Hops that are only a same-file guess (no call path) are printed as one `Hop a-b` block per consume site: every publish in that file with what follows it, each under its own hop id (`already traced`: the topic was expanded earlier in this answer, a cycle or a join).");
+            }
+            out.push_str("*\n");
         } else {
-            out.push_str("*A hop runs from a publish back through its callers to the entry site (consumer, route, handler) that reaches it. A `called by` line gives the caller declaration, then the call site. Hop 1.2 continues hop 1 through a topic its consumer listens to, back to that topic's producers. Confidence per step: exact / heuristic / ambiguous; a chain is as strong as its weakest hop.*\n");
+            out.push_str("*A hop runs from a publish back through its callers to the entry site (consumer, route, handler) that reaches it. A `called by` line gives the caller declaration, then the call site. Hop 1.2 continues hop 1 through a topic its consumer listens to, back to that topic's producers. Confidence per step: exact / heuristic / ambiguous; a chain is as strong as its weakest hop.");
+            if has_groups {
+                out.push_str(" Hops that are only a same-file guess (no call path) are printed as one `Hop a-b` block per publish: every consumer in that file, each under its own hop id.");
+            }
+            out.push_str("*\n");
         }
         if trace.entries.is_empty() {
             out.push_str(&format!(
@@ -994,9 +1026,29 @@ impl MarkdownFormatter {
             .saturating_sub(out.len() + 128 + FOOTER_UPPER_BOUND);
         let mut body = String::new();
         let mut end = offset;
-        for hop in trace.hops.iter().skip(offset) {
-            let block = Self::flow_hop(trace, hop, roots);
-            if end > offset && body.len() + block.len() > budget {
+        // Groups printed on this page, and the hops of this range whose group was printed on an
+        // earlier page (a group's members are separated by their children, so a page can start
+        // between two of them).
+        let mut printed: Vec<usize> = Vec::new();
+        let mut elsewhere: Vec<(usize, usize)> = Vec::new();
+        for (i, hop) in trace.hops.iter().enumerate().skip(offset) {
+            let block = match groups.of_hop[i] {
+                // A grouped hop is printed with its group: at the first member, or at the page
+                // start when a page begins inside the group.
+                Some(g) if groups.members[g][0] == i || i == offset => {
+                    printed.push(g);
+                    Self::flow_group(trace, &groups.members[g], roots)
+                }
+                Some(g) => {
+                    if !printed.contains(&g) {
+                        elsewhere.push((g, i));
+                    }
+                    String::new()
+                }
+                None => Self::flow_hop(trace, hop, roots),
+            };
+            // Never break before a member already printed with its group: no page ends inside one.
+            if end > offset && !block.is_empty() && body.len() + block.len() > budget {
                 break;
             }
             body.push_str(&block);
@@ -1008,6 +1060,9 @@ impl MarkdownFormatter {
                 offset + 1
             ));
         }
+        if let Some(note) = Self::flow_elsewhere_note(trace, &groups, &elsewhere, end) {
+            out.push_str(&note);
+        }
         out.push_str(&body);
         if end < total {
             out.push_str(&format!(
@@ -1015,6 +1070,51 @@ impl MarkdownFormatter {
             ));
         }
         out
+    }
+
+    /// Which hops of a page are not printed on it because their same-file block sits on an earlier
+    /// page: their ids, the block and the `offset` that prints it. `elsewhere` holds
+    /// `(group, hop index)` pairs of the page, `end` is the page's end (hops past it are not listed).
+    fn flow_elsewhere_note(
+        trace: &FlowTrace,
+        groups: &FlowGroups,
+        elsewhere: &[(usize, usize)],
+        end: usize,
+    ) -> Option<String> {
+        const MAX_BLOCKS: usize = 8;
+        let mut blocks: Vec<usize> = elsewhere.iter().map(|(g, _)| *g).collect();
+        blocks.dedup();
+        blocks.sort_unstable();
+        blocks.dedup();
+        if blocks.is_empty() {
+            return None;
+        }
+        let mut parts: Vec<String> = Vec::new();
+        for &g in blocks.iter().take(MAX_BLOCKS) {
+            let ids: Vec<&str> = elsewhere
+                .iter()
+                .filter(|(eg, i)| *eg == g && *i < end)
+                .filter_map(|(_, i)| trace.hops.get(*i).map(|h| h.id.as_str()))
+                .collect();
+            let (Some(&first), Some(&last)) = (groups.members[g].first(), groups.members[g].last())
+            else {
+                continue;
+            };
+            let name = |i: usize| trace.hops.get(i).map_or("?", |h| h.id.as_str());
+            parts.push(format!(
+                "{} in the block `Hop {}-{}` (`offset: {first}`)",
+                Self::compact_ids(&ids),
+                name(first),
+                name(last)
+            ));
+        }
+        if blocks.len() > MAX_BLOCKS {
+            parts.push(format!("+{} more block(s)", blocks.len() - MAX_BLOCKS));
+        }
+        Some(format!(
+            "*Hops of this range that belong to a same-file block printed on an earlier page, not repeated here: {}.*\n",
+            parts.join("; ")
+        ))
     }
 
     /// `` `name` `` with backticks neutralised and a bounded length.
@@ -1036,6 +1136,193 @@ impl MarkdownFormatter {
         }
     }
 
+    /// One step as text, without its number. `rooted` puts the root label in front of the
+    /// location (a step of a group is in the same file as the group's first step, so it omits it).
+    fn flow_step_text(step: &FlowStep, forward: bool, roots: &[PathBuf], rooted: bool) -> String {
+        let place = |node: &ContractNode| {
+            if rooted {
+                Self::rooted_location(node, roots)
+            } else {
+                Self::location(node, roots)
+            }
+        };
+        let at = format!("`{}`", place(step.node));
+        let topic = step
+            .topic
+            .as_deref()
+            .map(|t| format!(" {}", Self::flow_name(t)))
+            .unwrap_or_default();
+        match step.kind {
+            FlowStepKind::Call => {
+                let site = match (step.call_file, step.call_line) {
+                    (Some(f), Some(l)) => {
+                        format!(" at `{}`", Self::flow_place(f, l, step.node.repo_id, roots))
+                    }
+                    _ => String::new(),
+                };
+                let via = step
+                    .via
+                    .as_deref()
+                    .map(|v| format!("{v}, "))
+                    .unwrap_or_default();
+                format!(
+                    "{} {} ({at}){site} [{via}{}]",
+                    if forward { "call" } else { "called by" },
+                    Self::flow_name(&step.node.name),
+                    step.confidence.label()
+                )
+            }
+            kind => {
+                let verb = match kind {
+                    FlowStepKind::Consume => "consume",
+                    FlowStepKind::Produce => "produce",
+                    FlowStepKind::Route => "route",
+                    FlowStepKind::Cron => "cron",
+                    _ => "handler",
+                };
+                let label = match kind {
+                    FlowStepKind::Consume | FlowStepKind::Produce => topic,
+                    // shortcut: the route is shown without the root's configured
+                    // HTTP prefix (`[http] prefixes`); pass it in when a user asks.
+                    FlowStepKind::Route => format!(
+                        " {}",
+                        Self::flow_name(
+                            &mesh_core::routes::display_route(step.node, None)
+                                .unwrap_or_else(|| step.node.name.to_string())
+                        )
+                    ),
+                    _ => format!(" {}", Self::flow_name(&step.node.name)),
+                };
+                let within = step
+                    .within
+                    .map(|c| format!(", in {} (`{}`)", Self::flow_name(&c.name), place(c)))
+                    .unwrap_or_default();
+                format!(
+                    "{verb}{label} at {at}{within} [{}]",
+                    step.confidence.label()
+                )
+            }
+        }
+    }
+
+    /// What follows a hop, one text per topic (`` `topic`: what ``). `compact` writes a run of three
+    /// or more consecutive sibling hop ids as `a-b` (the grouped blocks list many).
+    fn flow_next_texts(
+        trace: &FlowTrace,
+        hop: &FlowHop,
+        compact: bool,
+        own_topic: Option<&str>,
+    ) -> Vec<String> {
+        let counterpart = if trace.direction == FlowDirection::Forward {
+            "consumer"
+        } else {
+            "producer"
+        };
+        hop.next
+            .iter()
+            .enumerate()
+            .map(|(k, nx)| {
+                let what = match &nx.outcome {
+                    FlowOutcome::Followed(ids) => {
+                        let names: Vec<&str> = ids
+                            .iter()
+                            .filter_map(|&i| trace.hops.get(i))
+                            .map(|h| h.id.as_str())
+                            .collect();
+                        if compact {
+                            format!("continues in hop {}", Self::compact_ids(&names))
+                        } else {
+                            format!("continues in hop {}", names.join(", "))
+                        }
+                    }
+                    FlowOutcome::NoCounterpart => {
+                        // A concrete subject next to a wildcard of the same hop that covers it and has
+                        // consumers: the wildcard's own outcome says what follows.
+                        let covering = hop.next.iter().find(|o| {
+                            !matches!(o.outcome, FlowOutcome::NoCounterpart)
+                                && mesh_core::is_subject_pattern(&o.topic)
+                                && !mesh_core::is_subject_pattern(&nx.topic)
+                                && mesh_core::subject_matches(&o.topic, &nx.topic)
+                        });
+                        match covering {
+                            Some(w) => format!(
+                                "no direct {counterpart} (covered by {})",
+                                Self::flow_name(&w.topic)
+                            ),
+                            None => format!("no {counterpart} statically resolved (chain end)"),
+                        }
+                    }
+                    FlowOutcome::DepthLimit(n) => {
+                        format!(
+                            "**Depth limit reached**: {n} {counterpart}(s) not expanded (event_depth {}{})",
+                            trace.bounds.event_depth,
+                            if trace.bounds.event_depth >= mesh_core::MAX_EVENT_DEPTH {
+                                ", the maximum".to_string()
+                            } else {
+                                format!(
+                                    "; repeat with `event_depth: {}`",
+                                    trace.bounds.event_depth + 1
+                                )
+                            }
+                        )
+                    }
+                    FlowOutcome::HopLimit => format!(
+                        "not traced: the hop limit ({}) stopped the trace first",
+                        mesh_core::MAX_FLOW_HOPS
+                    ),
+                    FlowOutcome::AlreadyTraced if compact => "already traced".to_string(),
+                    FlowOutcome::AlreadyTraced => {
+                        "already traced in this answer (cycle or join), not expanded again"
+                            .to_string()
+                    }
+                };
+                let more = if nx.more > 0 {
+                    format!(
+                        ", +{} more {counterpart}(s) not followed (fan_out {})",
+                        nx.more, trace.bounds.fan_out
+                    )
+                } else {
+                    String::new()
+                };
+                // A grouped line names the topic it publishes first: the first outcome is that topic's.
+                if k == 0 && own_topic == Some(nx.topic.as_str()) {
+                    return format!("{what}{more}");
+                }
+                format!("{}: {what}{more}", Self::flow_name(&nx.topic))
+            })
+            .collect()
+    }
+
+    /// Hop ids with each run of three or more consecutive siblings (`1.1.1`, `1.1.2`, `1.1.3`)
+    /// written `1.1.1-1.1.3`.
+    fn compact_ids(ids: &[&str]) -> String {
+        let key = |id: &str| -> Option<(String, u64)> {
+            let (prefix, last) = id.rsplit_once('.').unwrap_or(("", id));
+            Some((prefix.to_string(), last.parse().ok()?))
+        };
+        let mut out: Vec<String> = Vec::new();
+        let mut i = 0;
+        while i < ids.len() {
+            let mut j = i;
+            if let Some((prefix, n)) = key(ids[i]) {
+                while j + 1 < ids.len()
+                    && key(ids[j + 1])
+                        .is_some_and(|(p, m)| p == prefix && m == n + (j + 1 - i) as u64)
+                {
+                    j += 1;
+                }
+            }
+            if j >= i + 2 {
+                out.push(format!("{}-{}", ids[i], ids[j]));
+                i = j + 1;
+            } else {
+                out.push(ids[i].to_string());
+                i += 1;
+            }
+        }
+        out.join(", ")
+    }
+
     fn flow_hop(trace: &FlowTrace, hop: &FlowHop, roots: &[PathBuf]) -> String {
         let forward = trace.direction == FlowDirection::Forward;
         let mut out = format!(
@@ -1051,76 +1338,13 @@ impl MarkdownFormatter {
             }
         );
         for (i, step) in hop.steps.iter().enumerate() {
-            let at = format!("`{}`", Self::location(step.node, roots));
-            let topic = step
-                .topic
-                .as_deref()
-                .map(|t| format!(" {}", Self::flow_name(t)))
-                .unwrap_or_default();
-            let line = match step.kind {
-                FlowStepKind::Call => {
-                    let site = match (step.call_file, step.call_line) {
-                        (Some(f), Some(l)) => {
-                            format!(" at `{}`", Self::flow_place(f, l, step.node.repo_id, roots))
-                        }
-                        _ => String::new(),
-                    };
-                    let via = step
-                        .via
-                        .as_deref()
-                        .map(|v| format!("{v}, "))
-                        .unwrap_or_default();
-                    format!(
-                        "{} {} ({at}){site} [{via}{}]",
-                        if forward { "call" } else { "called by" },
-                        Self::flow_name(&step.node.name),
-                        step.confidence.label()
-                    )
-                }
-                kind => {
-                    let verb = match kind {
-                        FlowStepKind::Consume => "consume",
-                        FlowStepKind::Produce => "produce",
-                        FlowStepKind::Route => "route",
-                        FlowStepKind::Cron => "cron",
-                        _ => "handler",
-                    };
-                    let label = match kind {
-                        FlowStepKind::Consume | FlowStepKind::Produce => topic,
-                        // shortcut: the route is shown without the root's configured
-                        // HTTP prefix (`[http] prefixes`); pass it in when a user asks.
-                        FlowStepKind::Route => format!(
-                            " {}",
-                            Self::flow_name(
-                                &mesh_core::routes::display_route(step.node, None)
-                                    .unwrap_or_else(|| step.node.name.to_string())
-                            )
-                        ),
-                        _ => format!(" {}", Self::flow_name(&step.node.name)),
-                    };
-                    let within = step
-                        .within
-                        .map(|c| {
-                            format!(
-                                ", in {} (`{}`)",
-                                Self::flow_name(&c.name),
-                                Self::location(c, roots)
-                            )
-                        })
-                        .unwrap_or_default();
-                    format!(
-                        "{verb}{label} at {at}{within} [{}]",
-                        step.confidence.label()
-                    )
-                }
-            };
-            out.push_str(&format!("{}. {line}\n", i + 1));
+            out.push_str(&format!(
+                "{}. {}\n",
+                i + 1,
+                Self::flow_step_text(step, forward, roots, true)
+            ));
         }
-        let (counterpart, raise) = if forward {
-            ("consumer", "publish")
-        } else {
-            ("producer", "entry")
-        };
+        let raise = if forward { "publish" } else { "entry" };
         match hop.end {
             Some(FlowEnd::ChainEnd) => out.push_str(&format!(
                 "-> **Chain end**: no statically resolved {raise} {} (within call_depth {}). If one is resolved at runtime (registry, config, template string), the chain continues there.\n",
@@ -1135,49 +1359,123 @@ impl MarkdownFormatter {
             )),
             None => {}
         }
-        for nx in &hop.next {
-            let what = match &nx.outcome {
-                FlowOutcome::Followed(ids) => {
-                    let names: Vec<&str> = ids
-                        .iter()
-                        .filter_map(|&i| trace.hops.get(i))
-                        .map(|h| h.id.as_str())
-                        .collect();
-                    format!("continues in hop {}", names.join(", "))
+        for text in Self::flow_next_texts(trace, hop, false, None) {
+            out.push_str(&format!("-> {text}\n"));
+        }
+        out
+    }
+
+    /// The same-file guesses of a trace (`FlowHop::fallback`: a consume site linked to every publish
+    /// of its file by the legacy rule, no call path): the hops of one consume site under one parent
+    /// form a group when there are two or more. `members[g]` lists a group's hop indexes in trace
+    /// order, `of_hop[i]` the group of hop `i`.
+    fn flow_groups(trace: &FlowTrace) -> FlowGroups {
+        let mut by_site: std::collections::HashMap<(Option<usize>, u32), Vec<usize>> =
+            std::collections::HashMap::new();
+        for (i, hop) in trace.hops.iter().enumerate() {
+            if let (true, 2, Some(first)) = (hop.fallback, hop.steps.len(), hop.steps.first()) {
+                by_site
+                    .entry((hop.parent, first.node.id))
+                    .or_default()
+                    .push(i);
+            }
+        }
+        let mut members: Vec<Vec<usize>> = by_site.into_values().filter(|v| v.len() > 1).collect();
+        members.sort();
+        let mut of_hop = vec![None; trace.hops.len()];
+        for (g, list) in members.iter().enumerate() {
+            for &i in list {
+                of_hop[i] = Some(g);
+            }
+        }
+        FlowGroups { members, of_hop }
+    }
+
+    /// One block for a group of same-file guesses: the consume site once, then each publish of its
+    /// file (forward; in reverse each consumer of the publish's file) with what follows it. Nothing is
+    /// dropped: every member keeps its hop id, the hops continuing it follow as usual.
+    fn flow_group(trace: &FlowTrace, members: &[usize], roots: &[PathBuf]) -> String {
+        let forward = trace.direction == FlowDirection::Forward;
+        let hops: Vec<&FlowHop> = members.iter().filter_map(|&i| trace.hops.get(i)).collect();
+        let (Some(first), Some(last)) = (hops.first(), hops.last()) else {
+            return String::new();
+        };
+        let Some(start) = first.steps.first() else {
+            return String::new();
+        };
+        let weakest = |f: fn(&FlowHop) -> EdgeConfidence| {
+            hops.iter()
+                .map(|h| f(h))
+                .max_by_key(|c| match c {
+                    EdgeConfidence::Exact => 0,
+                    EdgeConfidence::Heuristic => 1,
+                    EdgeConfidence::Ambiguous => 2,
+                })
+                .map_or("none", |c| c.label())
+        };
+        let group_confidence = weakest(|h| h.confidence);
+        let mut out = format!(
+            "\n### Hop {}-{} (level {}, {}; chain {}) - same file, no call path (legacy rule, heuristic)\n",
+            first.id,
+            last.id,
+            first.level,
+            group_confidence,
+            weakest(|h| h.chain_confidence),
+        );
+        // A fan-out cap that cut this site's list is stated here, not only in the notes.
+        let cut: usize = trace
+            .limits
+            .iter()
+            .filter_map(|l| match l {
+                FlowLimit::FanOut(s, _, more)
+                    if *s.file == *start.node.file_path
+                        && s.line == start.node.line_start
+                        && s.name == start.node.name =>
+                {
+                    Some(*more)
                 }
-                FlowOutcome::NoCounterpart => {
-                    format!("no {counterpart} statically resolved (chain end)")
-                }
-                FlowOutcome::DepthLimit(n) => {
-                    format!(
-                    "**Depth limit reached**: {n} {counterpart}(s) not expanded (event_depth {}{})",
-                    trace.bounds.event_depth,
-                    if trace.bounds.event_depth >= mesh_core::MAX_EVENT_DEPTH {
-                        ", the maximum".to_string()
-                    } else {
-                        format!("; repeat with `event_depth: {}`", trace.bounds.event_depth + 1)
-                    }
-                )
-                }
-                FlowOutcome::HopLimit => format!(
-                    "not traced: the hop limit ({}) stopped the trace first",
-                    mesh_core::MAX_FLOW_HOPS
-                ),
-                FlowOutcome::AlreadyTraced => {
-                    "already traced in this answer (cycle or join), not expanded again".to_string()
-                }
-            };
-            let more = if nx.more > 0 {
+                _ => None,
+            })
+            .sum();
+        let (what, noun) = if forward {
+            ("MAY publish", "publish site(s)")
+        } else {
+            ("MAY be reached from", "consumer site(s)")
+        };
+        out.push_str(&format!(
+            "{}, then in this file it {what} (same-file guess, no call path): {} {noun}{}\n",
+            Self::flow_step_text(start, forward, roots, true),
+            hops.len(),
+            if cut > 0 {
                 format!(
-                    ", +{} more {counterpart}(s) not followed (fan_out {})",
-                    nx.more, trace.bounds.fan_out
+                    ", +{cut} more not followed (fan_out {})",
+                    trace.bounds.fan_out
                 )
             } else {
                 String::new()
+            }
+        ));
+        for hop in hops {
+            let Some(step) = hop.steps.last() else {
+                continue;
             };
+            let nexts = Self::flow_next_texts(trace, hop, true, step.topic.as_deref());
+            let mut text = Self::flow_step_text(step, forward, roots, false);
+            // The group line says its confidence once; a member that differs keeps its own.
+            if step.confidence.label() == group_confidence {
+                if let Some(t) = text.strip_suffix(&format!(" [{}]", step.confidence.label())) {
+                    text = t.to_string();
+                }
+            }
             out.push_str(&format!(
-                "-> {}: {what}{more}\n",
-                Self::flow_name(&nx.topic)
+                "- {} {}{}\n",
+                hop.id,
+                text,
+                if nexts.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", nexts.join("; "))
+                }
             ));
         }
         out
@@ -1196,7 +1494,7 @@ impl MarkdownFormatter {
                 "\n**Depth limit reached** (event_depth {}): {} {counterpart}(s) were not expanded: {}.\n",
                 trace.bounds.event_depth,
                 trace.unexpanded.len(),
-                Self::node_labels(&trace.unexpanded, roots)
+                Self::node_labels(&trace.unexpanded, roots, true)
             ));
         }
         if !trace.chain_end.is_empty() {
@@ -1208,7 +1506,7 @@ impl MarkdownFormatter {
                 } else {
                     "entry"
                 },
-                Self::node_labels(&trace.chain_end, roots)
+                Self::node_labels(&trace.chain_end, roots, true)
             ));
         }
         let call_depth: Vec<&FlowLimit> = trace
@@ -1223,8 +1521,9 @@ impl MarkdownFormatter {
             .collect();
         let label = |s: &FlowSite| -> String {
             format!(
-                "{} (`{}`)",
+                "{} (`{}{}`)",
                 Self::flow_name(&s.name),
+                Self::root_prefix(s.repo_id, roots),
                 Self::flow_place(&s.file, s.line, s.repo_id, roots)
             )
         };
@@ -1396,7 +1695,7 @@ impl MarkdownFormatter {
 
     /// Up to [`Self::NOTE_LABELS`] `name (location)` labels with bounded length,
     /// then `+K more`: the notes sit outside paging and repeat on every page.
-    fn node_labels(nodes: &[&ContractNode], roots: &[PathBuf]) -> String {
+    fn node_labels(nodes: &[&ContractNode], roots: &[PathBuf], rooted: bool) -> String {
         let mut out: Vec<String> = nodes
             .iter()
             .take(Self::NOTE_LABELS)
@@ -1408,7 +1707,12 @@ impl MarkdownFormatter {
                         Self::NOTE_NAME_CHARS
                     ),
                     Self::clamp_chars(
-                        &Self::location(n, roots).replace(['`', '\n', '\r'], "'"),
+                        &if rooted {
+                            Self::rooted_location(n, roots)
+                        } else {
+                            Self::location(n, roots)
+                        }
+                        .replace(['`', '\n', '\r'], "'"),
                         Self::NOTE_LOC_CHARS
                     )
                 )
@@ -1452,6 +1756,28 @@ impl MarkdownFormatter {
                 }
             })
             .collect()
+    }
+
+    /// The root label of `repo` followed by a space when the workspace has several roots (so a
+    /// `main.ts:261` that four services share names its service), else empty. The label is the one
+    /// the `analyze_impact` Root column shows.
+    fn root_prefix(repo: RepoId, roots: &[PathBuf]) -> String {
+        if roots.len() < 2 {
+            return String::new();
+        }
+        Self::root_labels(roots)
+            .get(repo as usize)
+            .map(|l| format!("{} ", l.replace(['`', '\n', '\r'], "'")))
+            .unwrap_or_default()
+    }
+
+    /// [`Self::location`] preceded by the root label ([`Self::root_prefix`]).
+    fn rooted_location(node: &ContractNode, roots: &[PathBuf]) -> String {
+        format!(
+            "{}{}",
+            Self::root_prefix(node.repo_id, roots),
+            Self::location(node, roots)
+        )
     }
 
     /// `path:line`, the path relative to the node's root when it has one.
@@ -1569,6 +1895,7 @@ mod tests {
             chain_end: Vec::new(),
             event_only_in_tests: false,
             hidden_rows: 0,
+            wildcard_cut: false,
             rows: nodes
                 .iter()
                 .map(|n| mesh_core::ImpactRow {
@@ -1583,6 +1910,7 @@ mod tests {
                     via: None,
                     broker: None,
                     channel_named: false,
+                    via_key: None,
                 })
                 .collect(),
         }
@@ -1901,6 +2229,8 @@ mod tests {
             unexpanded: Vec::new(),
             chain_end: Vec::new(),
             call_linked_producers: Vec::new(),
+            via_keys: Default::default(),
+            wildcard_cut: false,
             files_scanned: 1248,
         };
         let out = MarkdownFormatter::format_impact_flow(&empty_flow);
@@ -2072,6 +2402,20 @@ mod tests {
         let page = MarkdownFormatter::format_flow_trace(&trace, &roots, 0);
         assert!(page.contains("**Hop limit reached**"), "{page}");
         assert!(page.contains("Hops: 2000;"), "{page}");
+    }
+
+    #[test]
+    fn compact_ids_folds_runs_of_three_consecutive_siblings() {
+        let c = MarkdownFormatter::compact_ids;
+        assert_eq!(
+            c(&["1.1.1", "1.1.2", "1.1.3", "1.1.5"]),
+            "1.1.1-1.1.3, 1.1.5"
+        );
+        assert_eq!(c(&["1.1", "1.2"]), "1.1, 1.2");
+        assert_eq!(c(&["1.9", "1.10", "1.11"]), "1.9-1.11");
+        assert_eq!(c(&["1.1.1", "1.2.2", "1.2.3"]), "1.1.1, 1.2.2, 1.2.3");
+        assert_eq!(c(&["1", "2", "3", "4"]), "1-4");
+        assert_eq!(c(&[]), "");
     }
 
     #[test]
