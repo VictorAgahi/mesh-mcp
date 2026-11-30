@@ -87,8 +87,11 @@ impl Fam {
             }
             "Connection" | "Dispatcher" | "JetStream" => Fam::Nats,
             "PubSubTemplate" | "PubSubOperations" | "PubSubPublisherTemplate" => Fam::PubSub,
-            "KafkaTemplate" | "KafkaOperations" | "ReactiveKafkaProducerTemplate"
-            | "KafkaProducer" | "Producer" => Fam::Kafka,
+            "KafkaTemplate"
+            | "KafkaOperations"
+            | "ReactiveKafkaProducerTemplate"
+            | "KafkaProducer"
+            | "Producer" => Fam::Kafka,
             _ => return None,
         })
     }
@@ -983,7 +986,10 @@ fn is_kafka_receiver(call: Node, ctx: &mut Ctx) -> bool {
             let on_this = object
                 .child_by_field_name("object")
                 .is_some_and(|t| t.kind() == "this");
-            (on_this.then(|| ctx.lookup(call, name, true)).flatten(), name)
+            (
+                on_this.then(|| ctx.lookup(call, name, true)).flatten(),
+                name,
+            )
         }
         _ => return false,
     };

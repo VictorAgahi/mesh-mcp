@@ -59,9 +59,8 @@ fn a_field_named_template_and_typed_kafka_template_is_a_producer() {
 
 #[test]
 fn a_constructor_parameter_is_a_producer_and_a_startup_send_belongs_to_the_class() {
-    let code = class(
-        "  C(KafkaTemplate<String, String> out) { out.send(\"boot.topic\", \"up\"); }",
-    );
+    let code =
+        class("  C(KafkaTemplate<String, String> out) { out.send(\"boot.topic\", \"up\"); }");
     assert_eq!(topics(&code), vec!["boot.topic"]);
 }
 
@@ -221,10 +220,16 @@ fn a_credential_shaped_placeholder_default_does_not_leak() {
     let fi = extract(&code);
     let mut graph = ContractGraph::new();
     fi.clone().apply(&mut graph);
-    let dump = format!("{fi:?}{:?}{:?}", graph.all_edges(), graph.all_nodes().collect::<Vec<_>>());
+    let dump = format!(
+        "{fi:?}{:?}{:?}",
+        graph.all_edges(),
+        graph.all_nodes().collect::<Vec<_>>()
+    );
     for canary in [token.as_str(), "pw0rd", "u:pw0rd"] {
         assert!(
-            !dump.to_ascii_lowercase().contains(&canary.to_ascii_lowercase()),
+            !dump
+                .to_ascii_lowercase()
+                .contains(&canary.to_ascii_lowercase()),
             "{canary} reached the index or the graph"
         );
     }

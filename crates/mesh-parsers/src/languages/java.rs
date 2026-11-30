@@ -480,7 +480,8 @@ impl JavaExtractor {
                 // node instead of a synthetic constructor node.
                 if let Some(class_idx) = enclosing_class_idx {
                     // A Kafka send in a constructor (a startup message) is the class's too.
-                    if let Some(topic) = Self::kafka_topic_of(node, source, value_fields, kafka_sends)
+                    if let Some(topic) =
+                        Self::kafka_topic_of(node, source, value_fields, kafka_sends)
                     {
                         producers.push((class_idx, CompactStr::new(topic)));
                     }
