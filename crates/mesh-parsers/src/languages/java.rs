@@ -46,8 +46,9 @@ impl JavaExtractor {
     ///     against the node whose line range actually references the imported
     ///     symbol, mirroring the TS "is it used in this node's body" heuristic so a
     ///     file-level import doesn't fan out to every symbol in the file.
-    ///   - `producers`: `KafkaTemplate.send(...)` call sites found within a method
-    ///     body, keyed to that method's node.
+    ///   - `producers`: `send(...)` calls on a Kafka producer (receiver resolved by its
+    ///     declared type, see `jvm_brokers::kafka_sends`) found within a method body, keyed
+    ///     to that method's node.
     pub fn extract_relations(
         file_path: &Path,
         content: &str,
@@ -63,6 +64,7 @@ impl JavaExtractor {
         let mut package_name = CompactStr::default();
         let mut value_fields = HashMap::new();
         Self::collect_class_value_fields(root, content, &mut value_fields, 0);
+        let kafka_sends = super::jvm_brokers::kafka_sends(tree, content);
 
         Self::visit_node(
             root,
@@ -74,6 +76,7 @@ impl JavaExtractor {
             &mut producers,
             &mut rpc_calls,
             &value_fields,
+            &kafka_sends,
             None,
             0,
         );
@@ -196,75 +199,108 @@ impl JavaExtractor {
         services
     }
 
-    /// Finds `<kafkaIdent>.send(<topic>, ...)` call sites within `text`, returning
-    /// the first topic literal found (Spring's `KafkaTemplate.send` producer API).
-    /// Finds `<kafkaIdent>.send(<topic>, ...)` and returns `<topic>` only
-    /// when it's a genuine string literal in first-argument position. The
-    /// search used to look for the first `"` anywhere in the *rest of the
-    /// method text* after `.send(` with no bound on the call's own closing
-    /// paren — so `kafkaTemplate.send(topicVar, msg); logger.info("...")`
-    /// could walk straight past the call and pick up an unrelated string
-    /// literal from a completely different statement as the "topic".
-    fn extract_kafka_producer_topic(
-        text: &str,
+    /// [`Self::kafka_producer_topic`] of a method or constructor, with the `@Value` fields of the
+    /// class it sits in (scoped per class, so a same-named field of another class is not mistaken
+    /// for it) and the parameters and locals that hide them.
+    fn kafka_topic_of(
+        decl: Node,
+        source: &[u8],
+        value_fields: &ClassValueFields,
+        sends: &HashSet<(usize, usize)>,
+    ) -> Option<String> {
+        if sends.is_empty() {
+            return None;
+        }
+        let no_fields = HashMap::new();
+        let class_fields = Self::enclosing_class(decl)
+            .and_then(|c| value_fields.get(&c.id()))
+            .unwrap_or(&no_fields);
+        let locals = if class_fields.is_empty() {
+            HashSet::new()
+        } else {
+            Self::local_names(decl, source)
+        };
+        Self::kafka_producer_topic(decl, source, sends, class_fields, &locals)
+    }
+
+    /// The topic of the first Kafka `send` call inside `method` (one of `sends`, the calls
+    /// `jvm_brokers::kafka_sends` resolved to a Kafka producer by receiver type), as the call
+    /// itself writes it: a string literal, a `new ProducerRecord<>("t", ...)` whose first argument
+    /// is one, or a field / parameter injected with `@Value("${...}")` in this class (its
+    /// placeholder, resolved against the configuration at fold time). A variable, a constant, a
+    /// concatenation or a method result names nothing: no topic is guessed. Comments and strings
+    /// are not call sites, the walk is iterative.
+    fn kafka_producer_topic(
+        method: Node,
+        source: &[u8],
+        sends: &HashSet<(usize, usize)>,
         value_fields: &HashMap<String, String>,
         locals: &HashSet<String>,
     ) -> Option<String> {
-        let lower = text.to_lowercase();
-        let mut search_start = 0;
-        while let Some(rel_idx) = lower[search_start..].find(".send(") {
-            let idx = search_start + rel_idx;
-            let before = &text[..idx];
-            let ident_start = before
-                .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .map(|p| p + 1)
-                .unwrap_or(0);
-            let receiver = &before[ident_start..idx];
-            let call_start = idx + ".send(".len();
-            if receiver.to_lowercase().contains("kafka") {
-                // Bound the search to this call's own argument list by
-                // matching balanced parens from the '(' already consumed.
-                let mut depth = 1i32;
-                let mut call_end = None;
-                for (i, c) in text[call_start..].char_indices() {
-                    match c {
-                        '(' => depth += 1,
-                        ')' => {
-                            depth -= 1;
-                            if depth == 0 {
-                                call_end = Some(call_start + i);
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                if let Some(call_end) = call_end {
-                    let args = text[call_start..call_end].trim_start();
-                    // Only a literal in first-argument position counts —
-                    // not any quote found later among the other arguments.
-                    if let Some(rest) = args.strip_prefix('"') {
-                        if let Some(q_end) = rest.find('"') {
-                            return Some(rest[..q_end].to_string());
-                        }
-                    }
-                    // A field or parameter injected with `@Value("${...}")` in this file:
-                    // its placeholder, resolved against the configuration at fold time.
-                    let first = args.split(',').next().unwrap_or("").trim();
-                    // A bare name hidden by a parameter or local of the method is that
-                    // variable, not the field; `this.name` is always the field.
-                    let name = match first.strip_prefix("this.") {
-                        Some(field) => Some(field),
-                        None => (!locals.contains(first)).then_some(first),
-                    };
-                    if let Some(placeholder) = name.and_then(|n| value_fields.get(n)) {
-                        return Some(placeholder.clone());
-                    }
+        if sends.is_empty() {
+            return None;
+        }
+        let mut stack = vec![method];
+        while let Some(n) = stack.pop() {
+            if n.kind() == "method_invocation" && sends.contains(&(n.start_byte(), n.end_byte())) {
+                let first = n
+                    .child_by_field_name("arguments")
+                    .and_then(|a| a.named_child(0));
+                if let Some(topic) =
+                    first.and_then(|a| Self::kafka_topic_arg(a, source, value_fields, locals))
+                {
+                    return Some(topic);
                 }
             }
-            search_start = call_start;
+            let mut cursor = n.walk();
+            let children: Vec<Node> = n.named_children(&mut cursor).collect();
+            stack.extend(children.into_iter().rev());
         }
         None
+    }
+
+    fn kafka_topic_arg(
+        arg: Node,
+        source: &[u8],
+        value_fields: &HashMap<String, String>,
+        locals: &HashSet<String>,
+    ) -> Option<String> {
+        let text = |n: Node| n.utf8_text(source).unwrap_or("");
+        match arg.kind() {
+            "string_literal" => text(arg)
+                .strip_prefix('"')
+                .and_then(|t| t.strip_suffix('"'))
+                .filter(|t| !t.is_empty() && !t.starts_with('"'))
+                .map(str::to_string),
+            "object_creation_expression" => {
+                let ty = arg
+                    .child_by_field_name("type")
+                    .and_then(|t| super::jvm_brokers::simple_type(t, source))?;
+                if ty != "ProducerRecord" {
+                    return None;
+                }
+                let first = arg.child_by_field_name("arguments")?.named_child(0)?;
+                Self::kafka_topic_arg(first, source, value_fields, locals)
+            }
+            // A bare name hidden by a parameter or local of the method is that variable, not
+            // the field; `this.name` is always the field.
+            "identifier" => {
+                let name = text(arg);
+                (!locals.contains(name))
+                    .then(|| value_fields.get(name).cloned())
+                    .flatten()
+            }
+            "field_access" => {
+                let on_this = arg
+                    .child_by_field_name("object")
+                    .is_some_and(|o| o.kind() == "this");
+                let field = arg.child_by_field_name("field")?;
+                on_this
+                    .then(|| value_fields.get(text(field)).cloned())
+                    .flatten()
+            }
+            _ => None,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -278,6 +314,7 @@ impl JavaExtractor {
         producers: &mut Vec<(usize, CompactStr)>,
         rpc_calls: &mut Vec<(usize, CompactStr)>,
         value_fields: &ClassValueFields,
+        kafka_sends: &HashSet<(usize, usize)>,
         enclosing_class_idx: Option<usize>,
         depth: usize,
     ) {
@@ -409,19 +446,7 @@ impl JavaExtractor {
                 };
 
                 let method_text = node.utf8_text(source).unwrap_or("");
-                // `@Value` fields of the class the method sits in (scoped per class, so a
-                // same-named field of another class is not mistaken for it).
-                let no_fields = HashMap::new();
-                let class_fields = Self::enclosing_class(node)
-                    .and_then(|c| value_fields.get(&c.id()))
-                    .unwrap_or(&no_fields);
-                let locals = if class_fields.is_empty() {
-                    HashSet::new()
-                } else {
-                    Self::local_names(node, source)
-                };
-                let producer_topic =
-                    Self::extract_kafka_producer_topic(method_text, class_fields, &locals);
+                let producer_topic = Self::kafka_topic_of(node, source, value_fields, kafka_sends);
                 let grpc_client_services = Self::extract_grpc_client_services(method_text);
 
                 nodes.push(ContractNode {
@@ -454,6 +479,11 @@ impl JavaExtractor {
                 // stub built here is attributed to the *enclosing class's*
                 // node instead of a synthetic constructor node.
                 if let Some(class_idx) = enclosing_class_idx {
+                    // A Kafka send in a constructor (a startup message) is the class's too.
+                    if let Some(topic) = Self::kafka_topic_of(node, source, value_fields, kafka_sends)
+                    {
+                        producers.push((class_idx, CompactStr::new(topic)));
+                    }
                     let ctor_text = node.utf8_text(source).unwrap_or("");
                     for service in Self::extract_grpc_client_services(ctor_text) {
                         rpc_calls.push((class_idx, CompactStr::new(service)));
@@ -475,6 +505,7 @@ impl JavaExtractor {
                 producers,
                 rpc_calls,
                 value_fields,
+                kafka_sends,
                 child_enclosing_class_idx,
                 depth + 1,
             );
@@ -1021,28 +1052,27 @@ public class BillingListener {
         );
     }
 
-    /// `extract_kafka_producer_topic` must only accept a string literal in
-    /// the `.send(...)` call's own first-argument position, bounded by that
-    /// call's own closing paren. It used to search for the first `"` in the
-    /// *rest of the method text* with no such bound, so a variable-held
-    /// topic followed by an unrelated logging statement could have that
-    /// statement's string picked up as the "topic" instead.
+    fn producers_of(code: &str) -> Vec<String> {
+        let mut parser = parser();
+        let tree = parser.parse(code, None).expect("parse");
+        let (_nodes, _deps, producers, _rpc) =
+            JavaExtractor::extract_relations(Path::new("S.java"), code, 0, &tree);
+        producers.into_iter().map(|(_, t)| t.to_string()).collect()
+    }
+
+    /// Only a string literal in the `.send(...)` call's own first-argument position counts, bounded
+    /// by that call's own closing paren: a variable-held topic followed by an unrelated logging
+    /// statement must not have that statement's string picked up as the "topic".
     #[test]
     fn kafka_producer_topic_does_not_cross_into_later_statement() {
-        let code = r#"kafkaTemplate.send(topicVar, payload); logger.info("database is down");"#;
-        assert_eq!(
-            JavaExtractor::extract_kafka_producer_topic(code, &HashMap::new(), &HashSet::new()),
-            None
-        );
+        let code = r#"class S { void m() { kafkaTemplate.send(topicVar, payload); logger.info("database is down"); } }"#;
+        assert!(producers_of(code).is_empty());
     }
 
     #[test]
     fn kafka_producer_topic_extracts_literal_first_argument() {
-        let code = r#"kafkaTemplate.send("orders.created", payload);"#;
-        assert_eq!(
-            JavaExtractor::extract_kafka_producer_topic(code, &HashMap::new(), &HashSet::new()),
-            Some("orders.created".to_string())
-        );
+        let code = r#"class S { void m() { kafkaTemplate.send("orders.created", payload); } }"#;
+        assert_eq!(producers_of(code), vec!["orders.created".to_string()]);
     }
 
     // --- Item 2: Java import extraction -----------------------------------
