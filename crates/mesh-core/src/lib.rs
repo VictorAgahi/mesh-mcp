@@ -36,7 +36,8 @@ pub use audit::{
 pub use config::{
     expand_roots, strip_workspace_root_prefix, AsyncApiConfig, Config, ConfigError,
     ContractsConfig, CustomPatternConfig, GrpcConfig, OpenApiConfig, PatternConfidence,
-    PatternKind, ProducerCallConfig, ReadGovernanceMode, WorkspaceConfig, MAX_PRODUCER_CALLS,
+    PatternKind, PlaceholderDefaults, ProducerCallConfig, ReadGovernanceMode, WorkspaceConfig,
+    MAX_PRODUCER_CALLS,
 };
 pub use config_values::{ConfigEntry, ConfigFile, ConfigValues};
 pub use contracts::{

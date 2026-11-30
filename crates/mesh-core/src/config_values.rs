@@ -455,12 +455,47 @@ fn defaults_are_plain(value: &str) -> bool {
         })
 }
 
-/// `text` with every placeholder default that is not a plain topic name removed
-/// (`${k:postgres://u:pw@h/x}` -> `${k}`, `${a:${b:sk_live_x}}` -> `${a}`): a credential
-/// written as a default never becomes a node name, a topic or a cached string. Text with no
-/// placeholder, or only plain defaults, is returned as is.
+/// `text` with every placeholder default that is not a name this build may record removed
+/// (`${k:postgres://u:pw@h/x}` -> `${k}`, `${a:${b:sk_live_x}}` -> `${a}`): the `keep` rule of
+/// [`apply_placeholder_defaults`], the safety net of every render and fold site. Text with no
+/// placeholder, or only keepable defaults, is returned as is.
 pub fn mask_placeholder_defaults(text: &str) -> std::borrow::Cow<'_, str> {
-    rewrite_placeholder_defaults(text, |d| !d.is_empty() && !plain_topic(d))
+    apply_placeholder_defaults(text, crate::config::PlaceholderDefaults::Keep)
+}
+
+/// Whether every placeholder of `text` is well formed and keeps all of its default under the
+/// `keep` rule: a site that refuses a whole name instead of stripping it asks this (9.0 T23).
+pub fn placeholder_defaults_are_keepable(text: &str) -> bool {
+    placeholder_spans(text).is_some()
+        && matches!(
+            mask_placeholder_defaults(text),
+            std::borrow::Cow::Borrowed(_)
+        )
+}
+
+/// The one rule for the default of a `${KEY:default}` in a topic / queue / destination position
+/// (9.0 T23), for every broker and every language.
+///
+/// `Strip`: every default goes (`${k:orders}` -> `${k}`): the placeholder stays unresolved unless
+/// its key resolves through the project's own configuration, and the inline default is never a
+/// name, so a plain-shaped secret (`hunter2-prod`) cannot reach the graph, the parse cache or an
+/// answer. `Keep`: a default stays only when it is a printable name that is no URL, userinfo or
+/// token (`constant_is_a_name`) and the key is not a credential's; a name taken from it is
+/// `heuristic` (the default of `${KEY}` may differ at runtime).
+pub fn apply_placeholder_defaults(
+    text: &str,
+    policy: crate::config::PlaceholderDefaults,
+) -> std::borrow::Cow<'_, str> {
+    use crate::config::PlaceholderDefaults;
+    match policy {
+        PlaceholderDefaults::Strip => rewrite_placeholder_defaults(text, |_, _| true),
+        PlaceholderDefaults::Keep => rewrite_placeholder_defaults(text, |k, d| {
+            !d.is_empty()
+                && !(plain_topic(d)
+                    && crate::member_consts::constant_is_a_name("", d)
+                    && !crate::member_consts::placeholder_key_is_credential_named(k))
+        }),
+    }
 }
 
 /// Connection-string keys whose value is a credential.
@@ -563,18 +598,16 @@ pub fn mask_connection_strings(text: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
-/// `text` with EVERY placeholder default removed (`${k:anything}` -> `${k}`). For a site whose
-/// extractor never takes a default as a name (the JVM brokers of 9.0 T8a): a default that merely
-/// looks like a topic (`hunter2-prod`) is as likely a secret as a name, so the placeholder
-/// stays unresolved unless its key resolves through the configuration.
+/// `text` with EVERY placeholder default removed (`${k:anything}` -> `${k}`): the `strip` rule of
+/// [`apply_placeholder_defaults`], for a site that renders text and must never show a default.
 pub fn strip_placeholder_defaults(text: &str) -> std::borrow::Cow<'_, str> {
-    rewrite_placeholder_defaults(text, |_| true)
+    apply_placeholder_defaults(text, crate::config::PlaceholderDefaults::Strip)
 }
 
-/// [`mask_placeholder_defaults`] with the rule that decides which defaults go.
+/// [`apply_placeholder_defaults`] with the rule `drop(key, default)` that decides which go.
 fn rewrite_placeholder_defaults(
     text: &str,
-    drop: impl Fn(&str) -> bool,
+    drop: impl Fn(&str, &str) -> bool,
 ) -> std::borrow::Cow<'_, str> {
     if !text.contains("${") {
         return std::borrow::Cow::Borrowed(text);
@@ -591,7 +624,7 @@ fn rewrite_placeholder_defaults(
         match inner.split_once(':') {
             // Only a placeholder-shaped key: `${a ? b : c}` of a template literal is code.
             Some((k, d))
-                if drop(d)
+                if drop(k, d)
                     && !k.is_empty()
                     && k.chars()
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')) =>

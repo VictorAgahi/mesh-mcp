@@ -1094,12 +1094,9 @@ impl<'t> Ctx<'t> {
             "raw_string_literal" => t.strip_prefix('`')?.strip_suffix('`')?,
             _ => return None,
         };
-        // A default of a placeholder written in a literal is never a name (T6).
-        Some(if inner.contains("${") {
-            mesh_core::config_values::strip_placeholder_defaults(inner).into_owned()
-        } else {
-            inner.to_string()
-        })
+        // A placeholder default stays in the text: `FileIndex::apply_placeholder_policy` decides
+        // at the end of the extraction (T23).
+        Some(inner.to_string())
     }
 
     /// The channel name `node` stands for, if the file shows it. May be empty (`""`).

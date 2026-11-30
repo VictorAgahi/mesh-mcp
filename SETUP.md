@@ -525,6 +525,27 @@ queue_keys = ["target"]           # object keys read as queues (an enum member r
 With no keys the call's argument `arg` (default 0) is the topic. Every producer found this way is
 `heuristic`; a value that is not a static name is counted by `doctor`, never guessed.
 
+### Placeholder defaults
+
+A topic written `${KEY:default}` (Spring `@KafkaListener`, `@RabbitListener`, `@JmsListener`, an
+environment read with a fallback in TypeScript, Go or Python) follows one rule for every broker and
+language:
+
+```toml
+[engines.contracts]
+placeholder_defaults = "strip"   # default; or "keep"
+```
+
+- `"strip"`: the inline default is never a name. `${KEY:orders}` is recorded as the unresolved
+  `${KEY}`, and still resolves from your own `application.yml` / `.properties` / `.env` when the key
+  exists there. The default reaches neither the graph, the cache nor any answer.
+- `"keep"`: the default may be the topic name when it is a printable name (no URL, no userinfo, no
+  token or password shape) and the key is not a credential's (`DB_PASSWORD`, `api-key`). Such a
+  name is `heuristic`: the default of `${KEY}` may differ at runtime.
+
+Any other value is a config error naming the key. Changing it re-reads every file (full reload).
+Kafka used to keep a plain default; it now strips it like the other brokers.
+
 ### gRPC specifics
 
 ```toml

@@ -126,12 +126,10 @@ impl ContentExtractor {
             AstGuard::QUERY_PARSE_TIMEOUT_MICROS,
         );
         if !self.patterns.is_empty() {
-            code.merge(PolyglotIndexer::extract_custom_patterns(
-                path,
-                content,
-                repo_id,
-                &self.patterns,
-            ));
+            let mut custom =
+                PolyglotIndexer::extract_custom_patterns(path, content, repo_id, &self.patterns);
+            custom.apply_placeholder_policy(self.extract_cfg.placeholder_defaults);
+            code.merge(custom);
         }
         Ok(code)
     }
@@ -1825,9 +1823,10 @@ impl WorkspaceIndexer {
             }
         }
         if toggles.contracts_enabled && !patterns.is_empty() {
-            frag.code.merge(PolyglotIndexer::extract_custom_patterns(
-                path, content, repo_id, patterns,
-            ));
+            let mut custom =
+                PolyglotIndexer::extract_custom_patterns(path, content, repo_id, patterns);
+            custom.apply_placeholder_policy(cfg.extract_cfg.placeholder_defaults);
+            frag.code.merge(custom);
         }
         if config_lossy {
             frag.config.get_or_insert_with(Default::default).lossy = true;

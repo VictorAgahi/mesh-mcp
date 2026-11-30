@@ -423,6 +423,12 @@ A producer or consumer whose topic is read from configuration is recorded with a
 placeholder, `${KEY}` or `${KEY:default}`, and resolved when the file is folded into the graph, so a
 config edit re-resolves it without the source file changing:
 
+The default of `${KEY:default}` follows `[engines.contracts] placeholder_defaults` (T23), one rule for
+every broker and language: `"strip"` (default) records `${KEY}` and never uses the inline default as a
+name; `"keep"` uses a default that passes the name gates (no URL, userinfo, token or password shape) under
+a key that is not a credential's, as a `heuristic` name (it may differ at runtime). The tables below show
+the placeholder as written by the extractor under `keep`; under `strip` read `${X:d}` as `${X}`.
+
 | Source read | Placeholder |
 | :--- | :--- |
 | TypeScript / JavaScript `process.env.X`, `process.env['X']`, `<config>.get('X')`, `<config>.getOrThrow('X')` (receiver named `*config*`), with `?? 'd'` / `\|\| 'd'`, through local and module `const`s | `${X}` / `${X:d}` |
@@ -455,7 +461,7 @@ Values come from: Spring `application*.yml` / `*.properties` (dotted keys; honou
   run) and its key is not a credential name (ending `_KEY`, `_DSN`, `_URL`, `_URI`, `_PASSWORD`,
   `_PASSWD`, `_PWD`, `_CREDENTIALS`, `_AUTH`, or containing `dsn`, `stripe`, `secret`, `token`,
   `password`, `credential`, `apikey`, ...). A placeholder DEFAULT is held to the same rule (`${k:postgres://u:pw@h/x}`,
-  `${k:sk_live_...}`, `${a:${b:x}}` lose their default at extraction, in the graph, in the parse
+  `${k:sk_live_...}`, `${a:${b:x}}` lose their default (under `strip`, every default goes) at extraction, in the graph, in the parse
   cache and in `smart_search` snippets). A topic site whose key is dropped stays a visible
   `${KEY}`. By design, a topic-shaped value under a NON-secret key name is kept (a name is the
   only signal available), and a legitimate topic of 24 or more alphanumeric characters with a digit

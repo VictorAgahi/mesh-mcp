@@ -1,0 +1,1 @@
+- Add `scripts/bench/eda/CANDIDATES.md`: the proposed corpus extension (about 45 repositories, two per language and framework cell, verified on GitHub, not cloned). Correct ledger rows L11, L18 and L21: Spring, NestJS and EventEmitter2 in-process events are read since 9.0.
