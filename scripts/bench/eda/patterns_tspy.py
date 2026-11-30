@@ -1,0 +1,41 @@
+"""Cold-scan patterns for this stack group. Edit only this file; one row per library idiom (see scan_truth.P)."""
+from patterns_base import P, LIT
+
+PATTERNS = [
+    # ---- Python ----------------------------------------------------------------------------------------
+    P("py.celery.task", "py", "consumer", "celery", r"@(?:shared_task|\w+\.task)\b", None, ["celery"]),
+    P("py.celery.delay", "py", "producer", "celery", r"\.(?:delay|apply_async)\(", None, ["celery"]),
+    P("py.celery.sendtask", "py", "producer", "celery", r'\.send_task\(\s*["\']([^"\']+)'),
+    P("py.kafka.consumer", "py", "consumer", "kafka", r"\b(?:Kafka|AIOKafka)Consumer\(", LIT),
+    P("py.kafka.subscribe", "py", "consumer", "kafka", r"\.subscribe\(\s*\[?\s*" + LIT, None, ["kafka"]),
+    P("py.kafka.send", "py", "producer", "kafka", r"\.(?:send|send_and_wait|produce)\(\s*" + LIT, None, ["kafka"]),
+    P("py.pika.publish", "py", "producer", "rabbit", r"\.basic_publish\(", r'routing_key\s*=\s*["\']([^"\']+)'),
+    P("py.pika.consume", "py", "consumer", "rabbit", r"\.basic_consume\(", r'queue\s*=\s*["\']([^"\']+)'),
+    P("py.pika.queuedeclare", "py", "binding", "rabbit", r"\.queue_declare\(", r'queue\s*=\s*["\']([^"\']+)'),
+    P("py.redis.publish", "py", "producer", "redis", r"\.publish\(\s*" + LIT, None, ["redis"]),
+    P("py.redis.subscribe", "py", "consumer", "redis", r"\.(?:p?subscribe)\(\s*" + LIT, None, ["redis"]),
+    P("py.dapr.publish", "py", "producer", "dapr", r"\.publish_event\(", r'topic_name\s*=\s*["\']([^"\']+)'),
+    P("py.inproc.handlers", "py", "consumer", "inproc", r"\bevents\.(\w+)\s*:\s*\[", None, ["EVENT_HANDLERS"]),
+    # ---- TypeScript / JavaScript -----------------------------------------------------------------------
+    P("ts.nest.eventpattern", "ts", "consumer", "nestmsg", r"@EventPattern\(\s*" + LIT),
+    P("ts.nest.messagepattern", "ts", "consumer", "nestmsg", r"@MessagePattern\(\s*" + LIT),
+    P("ts.nest.emit", "ts", "producer", "nestmsg", r"\.emit\(\s*" + LIT, None, ["@nestjs/microservices"]),
+    P("ts.nest.clientsend", "ts", "producer", "nestmsg", r"\b(?:client|\w*[cC]lient)\.send\(\s*" + LIT, None, ["@nestjs/microservices"]),
+    P("ts.nest.cqrs.eventshandler", "ts", "consumer", "nestcqrs", r"@EventsHandler\(\s*(\w+)"),
+    P("ts.nest.cqrs.commandhandler", "ts", "consumer", "nestcqrs", r"@CommandHandler\(\s*(\w+)"),
+    P("ts.nest.cqrs.saga", "ts", "consumer", "nestcqrs", r"@Saga\(\)"),
+    P("ts.nest.cqrs.publish", "ts", "producer", "nestcqrs", r"\b(?:eventBus|commandBus)\.(?:publish|execute)\(\s*new\s+(\w+)|\.apply\(\s*new\s+(\w+)"),
+    P("ts.kafkajs.subscribe", "ts", "consumer", "kafka", r"\.subscribe\(\s*\{", r"""topics?\s*:\s*\[?\s*['"`]([^'"`\n]+)""", ["kafkajs"]),
+    P("ts.kafkajs.send", "ts", "producer", "kafka", r"\.(?:send|sendBatch)\(\s*\{", r"""topic\s*:\s*['"`]([^'"`\n]+)""", ["kafkajs"]),
+    P("ts.amqp.sendtoqueue", "ts", "producer", "rabbit", r"\.sendToQueue\(\s*" + LIT),
+    P("ts.amqp.publish", "ts", "producer", "rabbit", r"\.publish\(\s*" + LIT, None, ["amqplib", "amqp-connection-manager", "amqp"]),
+    P("ts.amqp.consume", "ts", "consumer", "rabbit", r"\.consume\(\s*" + LIT),
+    P("ts.nats.publish", "ts", "producer", "nats", r"\.publish\(\s*" + LIT, None, ["nats"]),
+    P("ts.nats.subscribe", "ts", "consumer", "nats", r"\.subscribe\(\s*" + LIT, None, ["nats"]),
+    P("ts.bullmq.queue", "ts", "producer", "bullmq", r"new Queue\(\s*" + LIT),
+    P("ts.bullmq.worker", "ts", "consumer", "bullmq", r"new Worker\(\s*" + LIT),
+    P("ts.bullmq.processor", "ts", "consumer", "bullmq", r"@Processor\(\s*" + LIT),
+    P("ts.redis.publish", "ts", "producer", "redis", r"\.publish\(\s*" + LIT, None, ["ioredis", "redis"]),
+    P("ts.redis.subscribe", "ts", "consumer", "redis", r"\.(?:p?subscribe)\(\s*" + LIT, None, ["ioredis", "redis"]),
+    P("ts.dapr.publish", "ts", "producer", "dapr", r"\.pubsub\.publish\(\s*[^,\n]+,\s*" + LIT),
+]
