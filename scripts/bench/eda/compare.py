@@ -73,7 +73,15 @@ def match(truth, mesh):
     return pairs, used
 
 
+def recipe_text(entry, a):
+    if not a.recipes:
+        return ""
+    f = Path(a.recipes) / (entry.get("alias", entry["name"]) + ".toml")
+    return "\n" + f.read_text() if f.is_file() else ""
+
+
 def run_repo(entry, a, extra_cfg):
+    extra_cfg = extra_cfg + recipe_text(entry, a)
     name = entry["name"]
     label = entry.get("alias", name)
     root = os.path.join(a.root, name)
@@ -110,6 +118,7 @@ def main():
     ap.add_argument("--root", default=os.path.expanduser("~/bench-repos-eda"))
     ap.add_argument("--corpus", default=str(HERE / "corpus.json"))
     ap.add_argument("--baseline")
+    ap.add_argument("--recipes", help="directory of per-repo recipes (<label>.toml, regex patterns / declared calls) appended to the config of that repo")
     ap.add_argument("--config-extra", help="TOML file appended to every generated config (e.g. a crawl depth key)")
     ap.add_argument("--fail-on-loss", action="store_true", help="exit 1 when a site found by the baseline is now missing")
     ap.add_argument("names", nargs="*")
