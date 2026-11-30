@@ -3005,6 +3005,18 @@ topics:
         let cfg = ExtractConfig::from_contracts(&contracts);
         // Only the first 64 declared helpers are read, in order.
         assert_eq!(cfg.producer_calls.len(), 64);
+        assert_eq!(
+            cfg.placeholder_defaults,
+            mesh_core::PlaceholderDefaults::Strip
+        );
+        let keep = ContractsConfig {
+            placeholder_defaults: mesh_core::PlaceholderDefaults::Keep,
+            ..ContractsConfig::default()
+        };
+        assert_eq!(
+            ExtractConfig::from_contracts(&keep).placeholder_defaults,
+            mesh_core::PlaceholderDefaults::Keep
+        );
         assert_eq!(cfg.producer_calls[63].name, "c63");
         assert_eq!(cfg.proto_dirs, vec!["proto-registry".to_string()]);
         assert_eq!(cfg.controller_annotations, vec!["@RpcHandler".to_string()]);
