@@ -40,7 +40,7 @@ def main():
     try:
         cfg = home / "mesh-mcp.toml"
         cfg.write_text(f'[workspace]\nname = "symbols"\nversion = "1.0.0"\nroots = ["{root / "crates"}"]\n'
-                       'exclude_patterns = ["**/target/**", "**/node_modules/**"]\n\n[engines.contracts]\nenabled = false\n')
+                       'exclude_patterns = ["**/target/**", "**/node_modules/**"]\n\n[engines.contracts]\nenabled = true\n')
         session = McpSession(binary, cfg, root, isolated_env(home))
         try:
             args = {"query": a.query, "include_body": a.body, "limit": a.limit}

@@ -14,7 +14,8 @@ if [ -n "$(git -C "$ROOT" status --porcelain -- "$REL")" ]; then
 fi
 BAK="$(mktemp)"; MUT="$(mktemp)"
 cp -p "$ABS" "$BAK"
-restore() { cp -p "$BAK" "$ABS"; rm -f "$BAK" "$MUT"; }
+# plain cp, not cp -p: a fresh mtime makes cargo rebuild the restored file instead of trusting the mutant build
+restore() { cp "$BAK" "$ABS"; rm -f "$BAK" "$MUT"; }
 trap restore EXIT
 trap 'exit 130' INT TERM HUP
 sed -E -e "$SED" "$ABS" > "$MUT"
