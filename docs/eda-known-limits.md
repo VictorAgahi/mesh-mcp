@@ -54,6 +54,15 @@ Columns: lost = truth sites not found, anchor = one site to open (`repo:path:lin
 | L17 | Kafka producer wrapper classes with a custom type (`KafkaMessageSender kafkaSender`): read by variable name before T21, not read since | n/a (no truth site in the 16 repos) | none in the corpus (reported by the T21 worker) | not read | not tried | recognise project wrapper types by a declared pattern or by a `KafkaTemplate` field inside the wrapper | S |
 | L16 | Topic names behind constants, env vars or runtime-built strings (any language) | cross-cutting | eventuate-customers-and-orders:.../CustomerServiceProxy.java:16 (`CHANNEL`) | reported as unresolved | n/a | cross-file constant resolution for Java/C#/Go (TS has it) | L |
 
+Mesh-side precision defects found by the benchmark (sites mesh-mcp reports that the truth does not contain):
+
+| ID | Defect | Count | Anchor | Today | Recipe | Proposed ticket | Size |
+| :-- | :-- | --: | :-- | :-- | :-- | :-- | :-- |
+| L18 | Lifecycle listener `@EventListener(ApplicationStartedEvent.class)` read as a consumer (mesh-mcp false positive, control repo) | 0 (extra) | spring-petclinic-microservices:.../genai/VectorStoreController.java:49 | reported as consumer `applicationstartedevent` | n/a | exclude Spring lifecycle event types (ApplicationStarted/Ready/Context*Event) | S |
+| L19 | Python: an email address string read as a topic (`send("stock@made.com", ...)`) | 0 (extra) | cosmicpython-code:src/allocation/service_layer/handlers.py:63 | reported as producer `stock@made.com`, exact | n/a | require a broker import for generic `send`/`publish` receivers; reject names containing `@` | S |
+| L20 | The same site reported several times (one row per name x4) | 0 (extra) | digital-restaurant:.../configuration/AMQPMessageSourceConfiguration.java:21 (12 rows for 3 names) | duplicated rows | n/a | dedupe sites by (file, line, role, name) in the graph or the renderer | S |
+| L21 | NestJS `queryBus.execute(new GetHeroesQuery())` and `@QueryHandler` counted as events (request/response, not events) | 0 (extra) | nest-cqrs-example:src/heroes/heroes.controller.ts:22 | reported as producer/consumer `getheroesquery` | n/a | design decision: keep queries as a separate class or drop them | S |
+
 ## Notes for ticket writers
 
 - Verify a row on the anchor first: the truth marks names behind constants as null on purpose, so counts under L03, L12 and
