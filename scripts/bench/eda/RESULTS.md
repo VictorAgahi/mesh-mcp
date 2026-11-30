@@ -24,3 +24,25 @@ rust-lang 61,989 -> 62,014, linux 95,578 -> 95,701; event-driven set: ftgo 457 -
 digital-restaurant 311 -> 402, spring-cloud-stream-samples 581 -> 608, petclinic 155 -> 202, dapr samples 763 -> 786.
 Wall time and peak RSS do not move with depth beyond run-to-run noise (kubernetes 7.3 s / 586-610 MB at every depth; rust-lang RSS
 varies 4.0 to 7.7 GB between runs without a file-count change, so that is noise, not depth).
+
+## 8.0.1 against the 9.0.0 candidate (2026-11-30, no recipes, default config)
+
+Totals over the 16 repositories, 704 production truth sites (production producers + consumers found by the cold scan):
+
+| Run | Truth sites found | Recall | mesh-mcp sites | Matched / mesh sites |
+| :-- | --: | --: | --: | --: |
+| 8.0.1, depth 10 (`v8.0.1-depth10`) | 5 | 0.7 % | 6 | 83.3 % |
+| p9/base after T19, depth 10 (`p9base-701c76a-depth10`) | 17 | 2.4 % | 33 | 51.5 % |
+| + T20 depth 24 (`p9base-T20-depth24`) | 17 | 2.4 % | 33 | 51.5 % |
+| + T21 typed Java producers (`p9base-T21`) | 22 | 3.1 % | 38 | 57.9 % |
+
+By broker, 8.0.1 -> candidate: kafka 4/66 -> 9/66, rabbit 0/30 -> 4/30, nestcqrs 0/9 -> 7/9, masstransit 0/3 -> 1/3, redis 1/3 -> 1/3.
+
+Reading the "Matched / mesh sites" column: 8.0.1 reports very few sites, so little can be wrong. Of the 16 candidate sites the truth does
+not contain, 12 are one site repeated (digital-restaurant AMQPMessageSourceConfiguration.java:21, 3 names x 4 rows, L20), 2 are NestJS
+queries (L21) and 2 are false positives (L18 lifecycle listener, L19 email address). Whether the 12 repeated rows are real consumers
+was not verified. The recall figure is low because most idioms of these repositories are listed as open limits in
+`docs/eda-known-limits.md`; the ledger says which ones a regex recipe can reach (ftgo 0 -> 34 of 50).
+
+Volontariapp (own project, real config, `eda_unresolved_share.py`): 136 topics, no producer 82 (60.3 %), no consumer 31 (22.8 %): identical to
+the phase 5 measurement; T20 and T21 do not touch that TypeScript workspace.
