@@ -28,6 +28,7 @@ With a regex recipe (`recipes/ftgo-application.toml`): ftgo 0 -> 34 of 50 sites;
 | ID | Limit | Fix |
 | :-- | :-- | :-- |
 | L00 | Files deeper than 10 levels under a root were never read and `doctor` said "0 not indexed" (ftgo 457 -> 506 files, eventuate 83 -> 191, kubernetes 30,527 -> 31,255) | T20: `[workspace] crawl_max_depth`, default 24, range 1..=64, `doctor` warns when directories are cut at the limit |
+| L01 | Java Kafka producer through a template variable not named `kafkaTemplate` (sample-spring-kafka-microservices: 6 of 10 truth sites found after the fix, 2 before; kafka overall 4/66 -> 9/66; the 4 still lost are Kafka Streams, L02) | T21: the receiver is resolved by declared type (`KafkaTemplate`, `KafkaOperations`, `ReactiveKafkaProducerTemplate`, `KafkaProducer`), any variable name; the scorer loses one false positive (BillingSaga) |
 
 ## Open limits
 
@@ -36,7 +37,6 @@ Columns: lost = truth sites not found, anchor = one site to open (`repo:path:lin
 
 | ID | Idiom | Lost | Anchor | Today | Recipe | Proposed ticket | Size |
 | :-- | :-- | --: | :-- | :-- | :-- | :-- | :-- |
-| L01 | Java Kafka producer through a template variable not named `kafkaTemplate` | 8 | sample-spring-kafka-microservices:order-service/.../OrderGeneratorService.java:32 | name-based detection | not needed | T21 (in progress): resolve the receiver by declared type | M |
 | L02 | Kafka Streams `stream("x")` / `.to("y")` | part of the 62 Kafka losses (debezium-examples 38, spring-cloud-stream-samples 10, sample-spring-kafka 8, dapr 6; not split by cause) | debezium-examples:.../auditing/enricher/TopologyProducer.java:45; sample-spring-kafka-microservices:order-service/.../OrderApp.java:72-91 | not read | not tried | Kafka Streams source/sink reader (builder.stream, .to, KStream branches) | M |
 | L03 | Eventuate Tram: channels behind constants (`XChannels.COMMAND_CHANNEL`), `forAggregateType`, `@EventuateCommandHandler`, annotation proxies | 52 | ftgo-application:ftgo-accounting-service/.../AccountingEventConsumer.java:18 | not read | measured: ftgo 34/50, eventuate 1/2 (`recipes/*.toml`, relies on naming conventions) | Tram reader with Java constant resolution across files | L |
 | L04 | Tram handlers registered by method reference (`onEvent(X.class, this::handler)`) | n/a (chains) | ftgo-application:ftgo-order-service/.../OrderEventConsumer.java:22 | chain ends at the consumer | none | resolve `this::method` handler references in the call resolver | M |
@@ -51,6 +51,7 @@ Columns: lost = truth sites not found, anchor = one site to open (`repo:path:lin
 | L13 | Debezium outbox, SmallRye Reactive Messaging, Pulsar, Kinesis, Camel endpoints | 30 | debezium-examples:.../outbox/order/service/OrderService.java:48; .../PulsarProducer.java:72 | not read | not tried | one reader per framework, SmallRye first (channel -> config topic join) | M each |
 | L14 | NestJS events raised by `this.apply(new X)` inside aggregate models | 2 | nest-cqrs-example:src/heroes/models/hero.model.ts:12 | partly read | not needed | read `apply(new X)` in aggregate classes as producers | S |
 | L15 | Redis pub/sub with a variable channel; `bus.handle(cmd)` with a variable | 2 | cosmicpython-code:src/allocation/adapters/redis_eventpublisher.py:16 | not read | not tried | variable-channel resolution through same-file constants | S |
+| L17 | Kafka producer wrapper classes with a custom type (`KafkaMessageSender kafkaSender`): read by variable name before T21, not read since | n/a (no truth site in the 16 repos) | none in the corpus (reported by the T21 worker) | not read | not tried | recognise project wrapper types by a declared pattern or by a `KafkaTemplate` field inside the wrapper | S |
 | L16 | Topic names behind constants, env vars or runtime-built strings (any language) | cross-cutting | eventuate-customers-and-orders:.../CustomerServiceProxy.java:16 (`CHANNEL`) | reported as unresolved | n/a | cross-file constant resolution for Java/C#/Go (TS has it) | L |
 
 ## Notes for ticket writers
