@@ -171,7 +171,7 @@ fn a_receiver_wrapped_in_a_cast_a_non_null_or_parentheses_is_still_read() {
 }
 
 #[test]
-fn a_placeholder_default_is_kept_only_when_key_and_default_are_names() {
+fn a_declared_placeholder_is_refused_when_key_or_default_is_no_name_and_strips_the_rest() {
     // Built at runtime: no key-shaped literal in the source of this file.
     let weak = ["hunter", "2"].concat();
     let weak_prod = ["hunter", "2-prod"].concat();
@@ -186,10 +186,7 @@ fn a_placeholder_default_is_kept_only_when_key_and_default_are_names() {
     let fi = index_with(outbox(), "svc/ph.ts", &code);
     assert_eq!(
         producers(&fi),
-        vec![
-            ("${TOPIC_Y:orders}".to_string(), 5),
-            ("${TOPIC_Z}".to_string(), 6)
-        ]
+        vec![("${TOPIC_Y}".to_string(), 5), ("${TOPIC_Z}".to_string(), 6)]
     );
     assert_eq!(fi.declared_unread, 3);
     let dump = format!("{fi:?}").to_ascii_lowercase();

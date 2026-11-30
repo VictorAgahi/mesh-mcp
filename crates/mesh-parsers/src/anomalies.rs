@@ -704,10 +704,10 @@ mod tests {
         for bad in [&token, &hunter, &url] {
             assert_eq!(shown_key(bad), REDACTED, "{bad}");
         }
-        // A default that is not a plain name is dropped; a name-shaped weak secret redacts the key.
+        // A default that is not a name this build may record is dropped (T23: a password-shaped one too).
         assert_eq!(shown_key(&format!("${{K:{token}}}")), "${K}");
         assert_eq!(shown_key(&format!("${{K:{url}}}")), "${K}");
-        assert_eq!(shown_key(&format!("${{K:{hunter}}}")), REDACTED);
+        assert_eq!(shown_key(&format!("${{K:{hunter}}}")), "${K}");
         assert_eq!(shown_key("orders.created"), "orders.created");
         assert_eq!(
             shown_key("${ORDERS_TOPIC:orders}"),

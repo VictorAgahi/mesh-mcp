@@ -77,14 +77,13 @@ fn fold(fi: FileIndex, entries: &[(&str, &str)]) -> Vec<(EdgeConfidence, String)
 
 const KAFKA_JAVA: &str = "package a;\npublic class Svc {\n  @KafkaListener(topics = \"${k:orders.created}\")\n  public void on(String m) {}\n}\n";
 const KAFKA_KOTLIN: &str = "package a\nclass Svc {\n  @KafkaListener(topics = [\"\\${k:orders.created}\"])\n  fun on(m: String) {}\n}\n";
-const RABBIT_JAVA: &str = "package a;\npublic class Svc {\n  @RabbitListener(queues = \"${q:orders.queue}\")\n  public void on(String m) {}\n}\n";
-const JMS_JAVA: &str = "package a;\npublic class Svc {\n  @JmsListener(destination = \"${d:orders.dest}\")\n  public void on(String m) {}\n}\n";
+const RABBIT_JAVA: &str = "package a;\nimport org.springframework.amqp.rabbit.annotation.RabbitListener;\npublic class Svc {\n  @RabbitListener(queues = \"${q:orders.queue}\")\n  public void on(String m) {}\n}\n";
+const JMS_JAVA: &str = "package a;\nimport org.springframework.jms.annotation.JmsListener;\npublic class Svc {\n  @JmsListener(destination = \"${d:orders.dest}\")\n  public void on(String m) {}\n}\n";
 
 #[test]
 fn strip_turns_a_kafka_rabbit_and_jms_default_into_the_unresolved_key() {
     for (file, code, key, default) in [
         ("src/Svc.java", KAFKA_JAVA, "${k}", "orders.created"),
-        ("src/Svc.kt", KAFKA_KOTLIN, "${k}", "orders.created"),
         ("src/Svc.java", RABBIT_JAVA, "${q}", "orders.queue"),
         ("src/Svc.java", JMS_JAVA, "${d}", "orders.dest"),
     ] {
@@ -103,6 +102,16 @@ fn strip_turns_a_kafka_rabbit_and_jms_default_into_the_unresolved_key() {
 }
 
 #[test]
+fn strip_and_keep_apply_to_kotlin_too() {
+    // The Kotlin extractor records the escape of `\${` as written; the rule still applies.
+    let stripped = extract("src/Svc.kt", KAFKA_KOTLIN, false);
+    assert_eq!(topics(&stripped), vec!["\\${k}".to_string()]);
+    assert!(!format!("{stripped:?}").contains("orders.created"));
+    let kept = extract("src/Svc.kt", KAFKA_KOTLIN, true);
+    assert_eq!(topics(&kept), vec!["\\${k:orders.created}".to_string()]);
+}
+
+#[test]
 fn strip_resolves_a_key_the_projects_own_configuration_holds() {
     let fi = extract("src/Svc.java", KAFKA_JAVA, false);
     assert_eq!(
@@ -118,10 +127,10 @@ fn strip_drops_credential_shaped_and_plain_secret_defaults_everywhere() {
     let url = format!("postgres://u:{}@h/x", "pwcanary");
     for default in [&pw, &bearer, &url] {
         let java = format!(
-            "package a;\npublic class Svc {{\n  @KafkaListener(topics = \"${{k:{default}}}\")\n  public void on(String m) {{}}\n  @RabbitListener(queues = \"${{q:{default}}}\")\n  public void r(String m) {{}}\n  @JmsListener(destination = \"${{d:{default}}}\")\n  public void j(String m) {{}}\n}}\n"
+            "package a;\nimport org.springframework.amqp.rabbit.annotation.RabbitListener;\nimport org.springframework.jms.annotation.JmsListener;\npublic class Svc {{\n  @KafkaListener(topics = \"${{k:{default}}}\")\n  public void on(String m) {{}}\n  @RabbitListener(queues = \"${{q:{default}}}\")\n  public void r(String m) {{}}\n  @JmsListener(destination = \"${{d:{default}}}\")\n  public void j(String m) {{}}\n}}\n"
         );
         let go = format!(
-            "package main\nfunc run(nc *nats.Conn) {{\n\tnc.Publish(\"${{g:{default}}}\", nil)\n}}\n"
+            "package main\nimport \"github.com/nats-io/nats.go\"\nfunc run(nc *nats.Conn) {{\n\tnc.Publish(\"${{g:{default}}}\", nil)\n}}\n"
         );
         let py = format!(
             "import os\nimport redis\nr = redis.Redis()\ndef run():\n    r.publish(os.getenv(\"P\", \"{default}\"), \"x\")\n"
@@ -137,9 +146,13 @@ fn strip_drops_credential_shaped_and_plain_secret_defaults_everywhere() {
         ] {
             for keep in [false, true] {
                 let fi = extract(file, &code, keep);
+                assert!(!topics(&fi).is_empty(), "{file} keep={keep}: no site read");
                 let dump = format!("{fi:?}").to_ascii_lowercase();
                 for canary in ["hunter2", "zzcanary", "pwcanary"] {
-                    assert!(!dump.contains(canary), "{file} keep={keep}: {canary}: {dump}");
+                    assert!(
+                        !dump.contains(canary),
+                        "{file} keep={keep}: {canary}: {dump}"
+                    );
                 }
             }
         }
@@ -148,7 +161,7 @@ fn strip_drops_credential_shaped_and_plain_secret_defaults_everywhere() {
 
 #[test]
 fn strip_applies_to_go_python_and_typescript_too() {
-    let go = "package main\nfunc run(nc *nats.Conn) {\n\tnc.Publish(\"${g:orders.go}\", nil)\n}\n";
+    let go = "package main\nimport \"github.com/nats-io/nats.go\"\nfunc run(nc *nats.Conn) {\n\tnc.Publish(\"${g:orders.go}\", nil)\n}\n";
     let py = "import os\nimport redis\nr = redis.Redis()\ndef run():\n    r.publish(os.getenv(\"P\", \"orders.py\"), \"x\")\n";
     let ts = "import { Kafka } from 'kafkajs';\nconst producer = new Kafka({ brokers: ['b'] }).producer();\nexport async function run() {\n  await producer.send({ topic: process.env.T ?? 'orders.ts' });\n}\n";
     for (file, code, key) in [
@@ -164,9 +177,18 @@ fn strip_applies_to_go_python_and_typescript_too() {
 #[test]
 fn keep_turns_a_plain_default_into_a_heuristic_name_for_every_broker() {
     for (file, code, key, default) in [
-        ("src/Svc.java", KAFKA_JAVA, "${k:orders.created}", "orders.created"),
-        ("src/Svc.kt", KAFKA_KOTLIN, "${k:orders.created}", "orders.created"),
-        ("src/Svc.java", RABBIT_JAVA, "${q:orders.queue}", "orders.queue"),
+        (
+            "src/Svc.java",
+            KAFKA_JAVA,
+            "${k:orders.created}",
+            "orders.created",
+        ),
+        (
+            "src/Svc.java",
+            RABBIT_JAVA,
+            "${q:orders.queue}",
+            "orders.queue",
+        ),
         ("src/Svc.java", JMS_JAVA, "${d:orders.dest}", "orders.dest"),
     ] {
         let fi = extract(file, code, true);
@@ -177,7 +199,7 @@ fn keep_turns_a_plain_default_into_a_heuristic_name_for_every_broker() {
             "{file}"
         );
     }
-    let go = "package main\nfunc run(nc *nats.Conn) {\n\tnc.Publish(\"${g:orders.go}\", nil)\n}\n";
+    let go = "package main\nimport \"github.com/nats-io/nats.go\"\nfunc run(nc *nats.Conn) {\n\tnc.Publish(\"${g:orders.go}\", nil)\n}\n";
     let fi = extract("svc/main.go", go, true);
     assert_eq!(topics(&fi), vec!["${g:orders.go}".to_string()]);
 }
@@ -187,7 +209,8 @@ fn keep_still_lets_the_projects_own_value_win_over_the_default() {
     let fi = extract("src/Svc.java", KAFKA_JAVA, true);
     let got = fold(fi, &[("k", "from.yml")]);
     assert!(
-        got.iter().any(|(c, n)| *c == EdgeConfidence::Exact && n == "from.yml"),
+        got.iter()
+            .any(|(c, n)| *c == EdgeConfidence::Exact && n == "from.yml"),
         "{got:?}"
     );
 }

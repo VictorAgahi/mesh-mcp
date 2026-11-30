@@ -258,10 +258,7 @@ fn placeholder_defaults_that_are_not_plain_names_are_dropped_at_extraction() {
            await producer.send({ topic: process.env.C ?? 'orders.default' });\n\
          }\n",
     );
-    assert_eq!(
-        recorded(&ts),
-        vec![p("${A}"), p("${B}"), p("${C}")]
-    );
+    assert_eq!(recorded(&ts), vec![p("${A}"), p("${B}"), p("${C}")]);
 }
 
 fn entry(key: &str, value: &str, weak: bool) -> ConfigEntry {
