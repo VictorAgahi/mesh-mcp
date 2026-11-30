@@ -88,7 +88,13 @@ def run_repo(entry, a, extra_cfg):
     t_sites = [s for s in truth["sites"] if not s[5] and s[2] in ("producer", "consumer")]
     t_rows = [[s[0], s[1], s[2], s[4]] for s in t_sites]
     pairs, used = match(t_rows, prod)
-    res = dict(label=label, sites=prod, topics=sorted({s[3] for s in prod if s[3]}),
+    by_broker = {}
+    matched_t = {p[0] for p in pairs}
+    for ti, s in enumerate(t_sites):
+        b = by_broker.setdefault(s[3], [0, 0])
+        b[1] += 1
+        b[0] += ti in matched_t
+    res = dict(by_broker=by_broker, label=label, sites=prod, topics=sorted({s[3] for s in prod if s[3]}),
                truth_prod=len(t_rows), mesh_prod=len(prod), matched=len(pairs),
                recall=None if not t_rows else round(len(pairs) / len(t_rows), 3),
                precision=None if not prod else round(len(used) / len(prod), 3),
@@ -112,6 +118,7 @@ def main():
     out_dir = HERE / "results" / a.label
     out_dir.mkdir(parents=True, exist_ok=True)
     lost_vs_base = 0
+    agg = {}
     print(f"{'repo':34} {'truth':>6} {'mesh':>6} {'match':>6} {'recall':>7} {'prec':>6}  vs-baseline(lost/new)")
     for entry in json.load(open(a.corpus))["repos"]:
         if a.names and entry["name"] not in a.names and entry.get("alias") not in a.names:
@@ -135,9 +142,16 @@ def main():
                 r["new_vs_baseline"] = sorted(new - old)
                 lost_vs_base += len(old - new)
                 base = f"{len(old - new)}/{len(new - old)}"
+        for b, (m, n) in r["by_broker"].items():
+            x = agg.setdefault(b, [0, 0])
+            x[0] += m
+            x[1] += n
         json.dump(r, open(out_dir / f"{r['label']}.json", "w"), indent=0, sort_keys=True, separators=(",", ":"))
         fmt = lambda v: "   n/a" if v is None else f"{v:6.3f}"
         print(f"{r['label']:34} {r['truth_prod']:6} {r['mesh_prod']:6} {r['matched']:6} {fmt(r['recall']):>7} {fmt(r['precision']):>6}  {base}")
+    print("\nrecall by truth broker (matched/truth, all repos):")
+    for b, (m, n) in sorted(agg.items(), key=lambda kv: -kv[1][1]):
+        print(f"  {b:14} {m:4}/{n:<4} {m / n:6.1%}")
     if a.fail_on_loss and lost_vs_base:
         sys.exit(1)
 
