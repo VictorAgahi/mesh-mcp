@@ -1,7 +1,7 @@
 use crate::security::ValidatedScope;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24,7 +24,18 @@ pub struct CrawlReport {
     pub symlinks_not_followed: usize,
     /// Directory symlink targets walked (each once, at most [`MAX_FOLLOWED_DIR_SYMLINKS`]).
     pub symlinks_followed: usize,
+    /// Directories sitting exactly at the depth limit that hold at least one entry the crawl
+    /// would otherwise have read: nothing below them was read. Counted from entries the walk
+    /// already visits (it reads one level past the limit and keeps none of it), so a depth
+    /// limit never passes for a complete result.
+    pub depth_cut_dirs: usize,
+    /// The first [`DEPTH_CUT_SAMPLE`] of them, relative to the crawled root, `/`-separated,
+    /// in byte order.
+    pub depth_cut_sample: Vec<String>,
 }
+
+/// How many directories at the depth limit a [`CrawlReport`] names.
+pub const DEPTH_CUT_SAMPLE: usize = 5;
 
 /// The default exclude pattern for dotenv files (`Config`'s `exclude_patterns`).
 pub(crate) const DEFAULT_ENV_PATTERN: &str = "**/.env*";
@@ -285,7 +296,9 @@ impl FilesystemCrawler {
     fn base_walk_builder(root: &Path, max_depth: Option<usize>) -> WalkBuilder {
         let mut builder = WalkBuilder::new(root);
         builder.follow_links(false);
-        builder.max_depth(Some(max_depth.unwrap_or(10)));
+        builder.max_depth(Some(
+            max_depth.unwrap_or(crate::config::DEFAULT_CRAWL_MAX_DEPTH),
+        ));
         builder.git_ignore(true);
         builder.hidden(false);
         builder.sort_by_file_name(std::ffi::OsStr::cmp);
@@ -329,10 +342,16 @@ impl FilesystemCrawler {
         let mut visited: HashSet<PathBuf> = HashSet::new();
         visited.insert(root.to_path_buf());
         let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
-        queue.push_back((root.to_path_buf(), max_depth.unwrap_or(10)));
+        queue.push_back((
+            root.to_path_buf(),
+            max_depth.unwrap_or(crate::config::DEFAULT_CRAWL_MAX_DEPTH),
+        ));
+        let mut depth_cut: BTreeSet<String> = BTreeSet::new();
 
         while let Some((walk_root, budget)) = queue.pop_front() {
-            let mut builder = Self::base_walk_builder(&walk_root, Some(budget));
+            // One level past the budget: those entries are never kept, they only prove that the
+            // directory above them (at the limit) holds something nobody read.
+            let mut builder = Self::base_walk_builder(&walk_root, Some(budget + 1));
             // Prune excluded directories at the walker level so `node_modules/` is never
             // descended. Relative paths are computed from the walk's own root (the link target
             // for a followed link); the same pattern set applies.
@@ -360,6 +379,16 @@ impl FilesystemCrawler {
                     }
                 };
                 let path = entry.path();
+                if entry.depth() > budget {
+                    if let Some(dir) = path.parent() {
+                        let rel = dir
+                            .strip_prefix(root)
+                            .or_else(|_| dir.strip_prefix(&root_nfc))
+                            .unwrap_or(dir);
+                        depth_cut.insert(rel.to_string_lossy().replace('\\', "/"));
+                    }
+                    continue;
+                }
                 if !entry.path_is_symlink() {
                     // Exclusion already enforced by filter_entry for non-symlink entries.
                     match entry.file_type() {
@@ -426,6 +455,8 @@ impl FilesystemCrawler {
             files,
             symlinks_not_followed: not_followed,
             symlinks_followed: followed,
+            depth_cut_dirs: depth_cut.len(),
+            depth_cut_sample: depth_cut.into_iter().take(DEPTH_CUT_SAMPLE).collect(),
         }
     }
 
@@ -770,6 +801,73 @@ mod tests {
             !files.iter().any(|p| p.to_string_lossy().contains("/etc/")),
             "External symlink escaping workspace must be discarded"
         );
+    }
+
+    fn report_at(root: &Path, depth: usize) -> CrawlReport {
+        let canon = dunce::canonicalize(root).expect("canon");
+        let scope = ValidatedScope::resolve(&canon.to_string_lossy(), std::slice::from_ref(&canon))
+            .expect("scope");
+        FilesystemCrawler::crawl_scope_report(&scope, &ExcludeMatcher::compile(&[]), Some(depth))
+    }
+
+    fn touch(path: &Path) {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, "x").expect("write");
+    }
+
+    /// A directory at the depth limit that holds something is reported (count and path); a file
+    /// exactly at the limit, an empty directory at the limit and a tree within it are not.
+    #[test]
+    fn crawl_report_names_the_directories_cut_by_the_depth_limit() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        touch(&tmp.path().join("x/y/z/deep.txt"));
+        touch(&tmp.path().join("p/q/at_limit.txt"));
+        std::fs::create_dir_all(tmp.path().join("m/n/empty")).expect("mkdir");
+
+        let cut = report_at(tmp.path(), 3);
+        assert_eq!(cut.depth_cut_dirs, 1);
+        assert_eq!(cut.depth_cut_sample, ["x/y/z"]);
+        let names: Vec<_> = cut
+            .files
+            .iter()
+            .map(|f| f.file_name().expect("name").to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["at_limit.txt"], "nothing below the limit is read");
+
+        let within = report_at(tmp.path(), 4);
+        assert_eq!(within.depth_cut_dirs, 0);
+        assert!(within.depth_cut_sample.is_empty());
+        assert_eq!(within.files.len(), 2);
+    }
+
+    /// The sample is the first five in byte order, the count is all of them.
+    #[test]
+    fn crawl_report_sample_is_five_sorted_paths_and_the_count_is_complete() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for name in ["g", "b", "e", "a", "f", "c", "d"] {
+            touch(&tmp.path().join(format!("{name}/s/t/f.txt")));
+        }
+        let cut = report_at(tmp.path(), 3);
+        assert_eq!(cut.depth_cut_dirs, 7);
+        assert_eq!(
+            cut.depth_cut_sample,
+            ["a/s/t", "b/s/t", "c/s/t", "d/s/t", "e/s/t"]
+        );
+    }
+
+    /// The default depth (no explicit value) is the configured default, 24, not the old 10.
+    #[test]
+    fn crawl_without_an_explicit_depth_reads_24_levels() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = vec!["d"; 23].join("/");
+        touch(&tmp.path().join(format!("{dirs}/at_24.txt")));
+        touch(&tmp.path().join(format!("{dirs}/d/at_25.txt")));
+        let canon = dunce::canonicalize(tmp.path()).expect("canon");
+        let scope = ValidatedScope::resolve(&canon.to_string_lossy(), std::slice::from_ref(&canon))
+            .expect("scope");
+        let files = FilesystemCrawler::crawl_scope(&scope, &[], None);
+        assert_eq!(files.len(), 1);
+        assert!(files[0].ends_with("at_24.txt"), "{files:?}");
     }
 
     /// Crawls `root` (a fixture directory) and returns its files relative to it, sorted, plus the

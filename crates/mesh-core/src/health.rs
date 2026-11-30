@@ -255,6 +255,18 @@ pub struct IndexHealth {
     /// full crawl, not accumulated.
     #[serde(default)]
     pub dir_symlinks_not_followed: usize,
+    /// Crawl depth limit the last full crawl ran with (`[workspace] crawl_max_depth`); 0 when no
+    /// crawl recorded one.
+    #[serde(default)]
+    pub crawl_depth_limit: usize,
+    /// Directories sitting at that limit that hold something: nothing below them was read, so the
+    /// index is not complete for them. Set after every full crawl, not accumulated.
+    #[serde(default)]
+    pub dirs_at_depth_limit: usize,
+    /// The first few of them, relative to their root (prefixed with the root's name when the
+    /// workspace has several roots), in crawl order.
+    #[serde(default)]
+    pub dirs_at_depth_limit_sample: Vec<String>,
 }
 
 /// Whether `path` is a file no MeshMCP extractor or search reads for meaning:
@@ -659,6 +671,15 @@ impl IndexHealth {
                  already walked, or past the depth budget or the cap of {} followed links)",
                 self.dir_symlinks_not_followed,
                 crate::crawler::MAX_FOLLOWED_DIR_SYMLINKS
+            );
+        }
+        if self.dirs_at_depth_limit > 0 {
+            let _ = writeln!(
+                out,
+                "    Crawl depth limit ({}) reached under {} director(ies), files below were not read, e.g. {}; raise [workspace] crawl_max_depth",
+                self.crawl_depth_limit,
+                self.dirs_at_depth_limit,
+                self.dirs_at_depth_limit_sample.join(", ")
             );
         }
         if self.files_call_facts_capped > 0 {

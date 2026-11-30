@@ -21,8 +21,34 @@ use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// Crawl depth used for every full workspace scan.
-pub const SCAN_DEPTH: usize = 10;
+/// What one full crawl left out on purpose, beyond the files it returned.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CrawlTally {
+    /// Directory symlinks no root's crawl followed.
+    pub symlinks_not_followed: usize,
+    /// The `crawl_max_depth` the crawl ran with.
+    pub depth_limit: usize,
+    /// Directories at that limit holding something nobody read, over every root.
+    pub depth_cut_dirs: usize,
+    /// First few of them, in root order, prefixed with the root's name when there are several.
+    pub depth_cut_sample: Vec<String>,
+}
+
+impl CrawlTally {
+    /// Records the crawl on the snapshot's health, replacing the previous crawl's numbers.
+    pub fn apply(&self, health: &mut mesh_core::IndexHealth) {
+        health.dir_symlinks_not_followed = self.symlinks_not_followed;
+        health.crawl_depth_limit = self.depth_limit;
+        health.dirs_at_depth_limit = self.depth_cut_dirs;
+        health.dirs_at_depth_limit_sample = self.depth_cut_sample.clone();
+    }
+
+    fn is_recorded_in(&self, health: &mesh_core::IndexHealth) -> bool {
+        let mut recorded = health.clone();
+        self.apply(&mut recorded);
+        recorded == *health
+    }
+}
 
 /// A file the guards refused for a reason only its bytes decide, with the
 /// `(mtime_nanos, size)` it had before it was read.
@@ -468,9 +494,9 @@ impl WorkspaceIndexer {
         vfs: Option<&mut DifferentialVfs>,
         cache: Option<&PersistentIndexCache>,
     ) -> MeshSnapshot {
-        let (files, symlinks) = Self::crawl_all_counted(config, roots);
+        let (files, tally) = Self::crawl_all_counted(config, roots);
         let mut snapshot = Self::build_snapshot_from_files(config, roots, &files, pool, vfs, cache);
-        snapshot.health.dir_symlinks_not_followed = symlinks;
+        tally.apply(&mut snapshot.health);
         snapshot
     }
 
@@ -819,7 +845,7 @@ impl WorkspaceIndexer {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let config = &state.config;
         let roots = &state.allowed_roots;
-        let (files, symlinks) = Self::crawl_all_counted(config, roots);
+        let (files, tally) = Self::crawl_all_counted(config, roots);
 
         let mut vfs = state.vfs.lock().unwrap_or_else(|e| e.into_inner());
         // Deleted: tracked by the VFS but no longer on disk. Only a full crawl's
@@ -853,9 +879,9 @@ impl WorkspaceIndexer {
         Self::apply_incremental(state, "VFS differential", files, deleted, pool, force);
         // A link added or removed changes nothing else a reload would install, yet doctor and
         // the notes must not keep the previous crawl's count.
-        if state.snapshot().health.dir_symlinks_not_followed != symlinks {
+        if !tally.is_recorded_in(&state.snapshot().health) {
             let mut snapshot = state.snapshot_clone();
-            snapshot.health.dir_symlinks_not_followed = symlinks;
+            tally.apply(&mut snapshot.health);
             state.install_snapshot(snapshot);
         }
     }
@@ -1563,12 +1589,17 @@ impl WorkspaceIndexer {
         Self::crawl_all_counted(config, roots).0
     }
 
-    /// [`Self::crawl_all`] plus the number of directory symlinks no root's crawl followed.
+    /// [`Self::crawl_all`] plus what the crawl left out on purpose (symlinks not followed,
+    /// directories cut by `crawl_max_depth`).
     pub fn crawl_all_counted(
         config: &Config,
         roots: &[PathBuf],
-    ) -> (Vec<(RepoId, PathBuf)>, usize) {
-        let mut symlinks = 0usize;
+    ) -> (Vec<(RepoId, PathBuf)>, CrawlTally) {
+        let depth = config.workspace.crawl_depth();
+        let mut tally = CrawlTally {
+            depth_limit: depth,
+            ..CrawlTally::default()
+        };
         if roots.len() > RepoId::MAX as usize {
             tracing::error!(
                 target: "mesh::indexer",
@@ -1594,8 +1625,21 @@ impl WorkspaceIndexer {
                     );
                     let matcher = ExcludeMatcher::compile(&exclusions);
                     let report =
-                        FilesystemCrawler::crawl_scope_report(&scope, &matcher, Some(SCAN_DEPTH));
-                    symlinks += report.symlinks_not_followed;
+                        FilesystemCrawler::crawl_scope_report(&scope, &matcher, Some(depth));
+                    tally.symlinks_not_followed += report.symlinks_not_followed;
+                    tally.depth_cut_dirs += report.depth_cut_dirs;
+                    let root_name = root
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .filter(|_| roots.len() > 1);
+                    for dir in report.depth_cut_sample {
+                        if tally.depth_cut_sample.len() < mesh_core::crawler::DEPTH_CUT_SAMPLE {
+                            tally.depth_cut_sample.push(match &root_name {
+                                Some(name) => format!("{name}/{dir}"),
+                                None => dir,
+                            });
+                        }
+                    }
                     out.extend(report.files.into_iter().map(|f| (repo_id, f)));
                 }
                 Err(e) => {
@@ -1608,7 +1652,7 @@ impl WorkspaceIndexer {
         // consumer of this list (the differential VFS, `doctor`'s dead-config
         // reporting) benefits from a stable, reviewable file order.
         out.sort_unstable_by(|(_, a), (_, b)| a.cmp(b));
-        (out, symlinks)
+        (out, tally)
     }
 
     /// `exclude_patterns` plus one `<relative>/**` glob per *other* configured root
@@ -3183,6 +3227,49 @@ resolve_placeholders = true
             1,
             "docs/** expanded from ${{workspace_root}}/docs/** should be indexed"
         );
+    }
+
+    /// A Java file 12 levels below the root (`src/main/java/com/org/app/...` easily gets there) is
+    /// indexed by default and not with `crawl_max_depth = 10`, and the cut says where.
+    #[test]
+    fn a_file_at_depth_12_is_indexed_by_default_and_not_at_crawl_max_depth_10() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = dunce::canonicalize(tmp.path()).expect("canon");
+        let dir = base.join("a/b/c/d/e/f/g/h/i/j/k");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join("Deep.java"), "class Deep {}").expect("write");
+        let roots = vec![base.clone()];
+        let load = |extra: &str| {
+            Config::load_from_str(&format!(
+                "[workspace]\nname = \"t\"\nversion = \"0\"\nroots = [\".\"]\n{extra}"
+            ))
+            .expect("config")
+        };
+
+        let default = load("");
+        let (files, tally) = WorkspaceIndexer::crawl_all_counted(&default, &roots);
+        assert_eq!(files.len(), 1);
+        assert!(files[0].1.ends_with("k/Deep.java"));
+        assert_eq!(tally.depth_limit, 24);
+        assert_eq!(tally.depth_cut_dirs, 0);
+        let snapshot = WorkspaceIndexer::build_snapshot(&default, &roots, None, None, None);
+        assert_eq!(snapshot.health.files_indexed, 1);
+        assert_eq!(snapshot.health.dirs_at_depth_limit, 0);
+
+        let ten = load("crawl_max_depth = 10\n");
+        let (files, tally) = WorkspaceIndexer::crawl_all_counted(&ten, &roots);
+        assert!(files.is_empty());
+        assert_eq!(tally.depth_limit, 10);
+        assert_eq!(tally.depth_cut_dirs, 1);
+        assert_eq!(tally.depth_cut_sample, ["a/b/c/d/e/f/g/h/i/j"]);
+        let snapshot = WorkspaceIndexer::build_snapshot(&ten, &roots, None, None, None);
+        assert_eq!(snapshot.health.files_indexed, 0);
+        assert_eq!(snapshot.health.crawl_depth_limit, 10);
+        assert_eq!(snapshot.health.dirs_at_depth_limit, 1);
+        assert!(snapshot
+            .health
+            .render_summary(10)
+            .contains("Crawl depth limit (10) reached under 1 director(ies), files below were not read, e.g. a/b/c/d/e/f/g/h/i/j; raise [workspace] crawl_max_depth"));
     }
 
     /// A file under a root nested inside another configured root (the common

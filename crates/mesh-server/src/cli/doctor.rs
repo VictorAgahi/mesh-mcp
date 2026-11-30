@@ -1,4 +1,4 @@
-use crate::indexer::{WorkspaceIndexer, SCAN_DEPTH};
+use crate::indexer::WorkspaceIndexer;
 use mesh_core::{
     expand_roots, AuditLogger, CacheDirId, Config, PersistentIndexCache, PropertyRegistry,
     RepoFamily,
@@ -91,6 +91,15 @@ impl DoctorCommand {
     /// Scans the workspace once (no persistent cache, nothing written) and
     /// reports the rejected-file summary: counts per reason, first 10 paths.
     fn index_health_check(config_path: Option<&Path>) -> DoctorCheck {
+        let check = Self::index_health_inner(config_path);
+        // The depth line is part of the summary every branch prints, but a cut tree is never "ok".
+        if check.status == "ok" && check.message.contains("Crawl depth limit (") {
+            return DoctorCheck::warn(check.name, check.message);
+        }
+        check
+    }
+
+    fn index_health_inner(config_path: Option<&Path>) -> DoctorCheck {
         let Ok((config, base_dir)) = WorkspaceIndexer::discover_config(config_path) else {
             return DoctorCheck::info("Index health", "skipped (no config to scan)");
         };
@@ -416,7 +425,13 @@ impl DoctorCommand {
                 &cfg.workspace.mount_aliases,
                 None,
             )
-            .map(|scope| mesh_core::FilesystemCrawler::crawl_scope(&scope, &[], Some(SCAN_DEPTH)))
+            .map(|scope| {
+                mesh_core::FilesystemCrawler::crawl_scope(
+                    &scope,
+                    &[],
+                    Some(cfg.workspace.crawl_depth()),
+                )
+            })
             .unwrap_or_default()
         };
 

@@ -117,6 +117,44 @@ pub struct WorkspaceConfig {
     /// from a string in tests), in which case scopes keep CWD semantics.
     #[serde(skip)]
     pub resolved_workspace_root: Option<PathBuf>,
+    /// How many directory levels below a root every crawl reads (the index scan, the watcher's
+    /// watch plan, `doctor`). Absent: [`DEFAULT_CRAWL_MAX_DEPTH`]. A file deeper than this is
+    /// never read, and `doctor` says how many directories sit at the limit. Valid range
+    /// [`MIN_CRAWL_MAX_DEPTH`]..=[`MAX_CRAWL_MAX_DEPTH`]; anything else is a config error.
+    #[serde(default, deserialize_with = "valid_crawl_max_depth")]
+    pub crawl_max_depth: Option<usize>,
+}
+
+/// Levels below a root read when `crawl_max_depth` is absent (it was a hard-coded 10 before).
+pub const DEFAULT_CRAWL_MAX_DEPTH: usize = 24;
+/// Smallest accepted `crawl_max_depth`.
+pub const MIN_CRAWL_MAX_DEPTH: usize = 1;
+/// Largest accepted `crawl_max_depth`.
+pub const MAX_CRAWL_MAX_DEPTH: usize = 64;
+
+impl WorkspaceConfig {
+    /// The one crawl depth every walk of this workspace uses. Clamped so a config built in code
+    /// (which never went through the parser's range check) cannot ask for 0 or an absurd depth.
+    pub fn crawl_depth(&self) -> usize {
+        self.crawl_max_depth
+            .unwrap_or(DEFAULT_CRAWL_MAX_DEPTH)
+            .clamp(MIN_CRAWL_MAX_DEPTH, MAX_CRAWL_MAX_DEPTH)
+    }
+}
+
+fn valid_crawl_max_depth<'de, D>(deserializer: D) -> Result<Option<usize>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let depth = Option::<usize>::deserialize(deserializer)?;
+    if let Some(d) = depth {
+        if !(MIN_CRAWL_MAX_DEPTH..=MAX_CRAWL_MAX_DEPTH).contains(&d) {
+            return Err(serde::de::Error::custom(format!(
+                "crawl_max_depth = {d} is out of range: expected {MIN_CRAWL_MAX_DEPTH} to {MAX_CRAWL_MAX_DEPTH}"
+            )));
+        }
+    }
+    Ok(depth)
 }
 
 fn default_version() -> String {
@@ -637,6 +675,22 @@ mod tests {
             .expect("[cache] max_size_mb");
         assert_eq!(cfg.cache.max_size_mb, 10);
         assert!(Config::load_from_str(&format!("{base}[cache]\nmax_size = 10\n")).is_err());
+    }
+
+    #[test]
+    fn crawl_max_depth_defaults_to_24_and_accepts_only_1_to_64() {
+        let base = "[workspace]\nname = \"w\"\nroots = [\".\"]\n";
+        let depth = |extra: &str| {
+            Config::load_from_str(&format!("{base}{extra}")).map(|c| c.workspace.crawl_depth())
+        };
+        assert_eq!(depth("").expect("absent"), 24);
+        assert_eq!(depth("crawl_max_depth = 1\n").expect("1"), 1);
+        assert_eq!(depth("crawl_max_depth = 64\n").expect("64"), 64);
+        assert_eq!(depth("crawl_max_depth = 12\n").expect("12"), 12);
+        for bad in ["0", "65", "-1", "\"deep\""] {
+            let err = depth(&format!("crawl_max_depth = {bad}\n")).expect_err(bad);
+            assert!(err.to_string().contains("crawl_max_depth"), "{bad}: {err}");
+        }
     }
 
     #[test]

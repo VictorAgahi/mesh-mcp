@@ -661,6 +661,68 @@ fn http_prefixes_keys_matching_no_root_are_warned_about() {
     assert_eq!(check["status"], "ok", "{check:?}");
 }
 
+/// T20: a tree deeper than `crawl_max_depth` is not "Index health OK": the status is `warn` and the
+/// message names the count, the first directories and the key to raise. Within the limit it stays
+/// ok and says nothing about depth.
+#[test]
+fn doctor_warns_when_the_crawl_depth_limit_cuts_a_tree() {
+    let deep = "a/b/c/d/e/f/g/h/i/j/k";
+    for (extra, cut) in [("crawl_max_depth = 10\n", true), ("", false)] {
+        let home = tempfile::tempdir().expect("home");
+        let project = tempfile::tempdir().expect("project");
+        let config = project.path().join("mesh-mcp.toml");
+        std::fs::write(
+            &config,
+            format!("[workspace]\nname = \"d\"\nversion = \"0\"\nroots = [\".\"]\n{extra}"),
+        )
+        .expect("config");
+        std::fs::create_dir_all(project.path().join(deep)).expect("mkdir");
+        std::fs::write(project.path().join(deep).join("Deep.java"), "class Deep {}").expect("java");
+        let checks = run_doctor(home.path(), &config, false);
+        let health = find(&checks, "Index health").expect("Index health check");
+        let message = health["message"].as_str().expect("message");
+        if cut {
+            assert_eq!(health["status"], "warn", "{health}");
+            assert!(
+                message.contains("Crawl depth limit (10) reached under 1 director(ies), files below were not read, e.g. a/b/c/d/e/f/g/h/i/j; raise [workspace] crawl_max_depth"),
+                "{health}"
+            );
+            // Only mesh-mcp.toml itself: Deep.java is below the limit.
+            assert!(message.contains("1 file(s) scanned, 1 indexed"), "{health}");
+        } else {
+            assert_eq!(health["status"], "ok", "{health}");
+            assert!(!message.contains("Crawl depth limit"), "{health}");
+            assert!(message.contains("2 file(s) scanned, 2 indexed"), "{health}");
+        }
+    }
+}
+
+/// T20: an out-of-range `crawl_max_depth` is a config error that names the key.
+#[test]
+fn doctor_rejects_an_out_of_range_crawl_max_depth_naming_the_key() {
+    let home = tempfile::tempdir().expect("home");
+    let project = tempfile::tempdir().expect("project");
+    let config = project.path().join("mesh-mcp.toml");
+    std::fs::write(
+        &config,
+        "[workspace]\nname = \"d\"\nversion = \"0\"\nroots = [\".\"]\ncrawl_max_depth = 65\n",
+    )
+    .expect("config");
+    let out = Command::new(mesh_mcp_bin())
+        .args(["doctor", "--json", "--config"])
+        .arg(&config)
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .output()
+        .expect("run doctor");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("crawl_max_depth"), "{text}");
+}
+
 /// T6 review F5/F6/F7/F8: a workspace whose configuration is capped, unparsable, not UTF-8 or
 /// skipped must not read "Index health OK": the status is `warn` and the message names why.
 #[test]

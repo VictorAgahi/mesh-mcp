@@ -282,9 +282,27 @@ impl FileWatcherService {
         walk_root: &Path,
         matcher_root: &Path,
         matcher: &ExcludeMatcher,
+        crawl_depth: usize,
         budget: usize,
     ) -> crate::crawler::WatchPlan {
-        FilesystemCrawler::plan_watch_dirs_from(walk_root, matcher_root, matcher, Some(10), budget)
+        // `crawl_depth` is counted from the root the scan walks, `walk_root` may sit below it
+        // (a directory created after startup): only the levels the scan still reads remain.
+        let below_root = walk_root
+            .strip_prefix(matcher_root)
+            .map_or(0, |rel| rel.components().count());
+        let Some(remaining) = crawl_depth.checked_sub(below_root) else {
+            return crate::crawler::WatchPlan {
+                dirs: Vec::new(),
+                capped: false,
+            };
+        };
+        FilesystemCrawler::plan_watch_dirs_from(
+            walk_root,
+            matcher_root,
+            matcher,
+            Some(remaining),
+            budget,
+        )
     }
 
     /// Watch targets for one resolved Git directory, for a backend that does not already cover
@@ -458,7 +476,13 @@ impl FileWatcherService {
             let mut capped = false;
             for root in &existing_roots {
                 let budget = Self::MAX_WATCHED_DIRS.saturating_sub(watched_dirs.len());
-                let plan = Self::plan_root(root, root, &matcher, budget);
+                let plan = Self::plan_root(
+                    root,
+                    root,
+                    &matcher,
+                    state.config.workspace.crawl_depth(),
+                    budget,
+                );
                 if plan.capped {
                     capped = true;
                     break;
@@ -934,7 +958,13 @@ impl LoopCtx {
             let budget = FileWatcherService::MAX_WATCHED_DIRS - self.watched_dirs.len();
             // Enumeration is cheap (a directory walk, no OS watch API) and stays synchronous so
             // `watched_dirs` bookkeeping never races a second event for the same directory.
-            let plan = FileWatcherService::plan_root(&ev.path, &root, &self.matcher, budget);
+            let plan = FileWatcherService::plan_root(
+                &ev.path,
+                &root,
+                &self.matcher,
+                self.state.config.workspace.crawl_depth(),
+                budget,
+            );
             if plan.capped {
                 tracing::warn!(
                     target: "mesh::watcher",
@@ -1035,6 +1065,49 @@ mod tests {
         let (per_root, unique) = FileWatcherService::resolve_git_dirs(&[root]);
         assert_eq!(per_root, vec![None]);
         assert!(unique.is_empty());
+    }
+
+    /// `root/d/d/.../d` with `levels` directories below the root.
+    fn nested_dirs(root: &Path, levels: usize) -> PathBuf {
+        let deep = root.join(vec!["d"; levels].join("/"));
+        std::fs::create_dir_all(&deep).expect("mkdir");
+        deep
+    }
+
+    /// The watch plan covers the same levels as the scan: a directory at depth 20 is watched
+    /// under the default 24, and the plan stops at a configured 10.
+    #[test]
+    fn plan_root_covers_the_configured_crawl_depth() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = dunce::canonicalize(temp.path()).expect("canon");
+        let deep = nested_dirs(&root, 20);
+        let matcher = ExcludeMatcher::compile(&[]);
+
+        let default = FileWatcherService::plan_root(&root, &root, &matcher, 24, 1000);
+        assert!(default.dirs.contains(&deep), "depth 20 is watched");
+        assert_eq!(default.dirs.len(), 21);
+
+        let ten = FileWatcherService::plan_root(&root, &root, &matcher, 10, 1000);
+        assert!(!ten.dirs.contains(&deep));
+        assert_eq!(ten.dirs.len(), 11);
+        assert_eq!(ten.dirs.last(), Some(&root.join(["d"; 10].join("/"))));
+    }
+
+    /// A directory created after startup is planned with the levels the scan still reads below
+    /// it, and not at all when it already sits beyond the limit.
+    #[test]
+    fn plan_root_for_a_new_directory_uses_the_remaining_depth() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = dunce::canonicalize(temp.path()).expect("canon");
+        nested_dirs(&root, 14);
+        let matcher = ExcludeMatcher::compile(&[]);
+        let at_8 = root.join(["d"; 8].join("/"));
+        let at_12 = root.join(["d"; 12].join("/"));
+
+        let plan = FileWatcherService::plan_root(&at_8, &root, &matcher, 10, 1000);
+        assert_eq!(plan.dirs.len(), 3, "levels 8, 9 and 10");
+        let beyond = FileWatcherService::plan_root(&at_12, &root, &matcher, 10, 1000);
+        assert!(beyond.dirs.is_empty() && !beyond.capped);
     }
 
     /// The macOS/polling in-memory filter: `exclude_patterns` and the root's `.gitignore` drop

@@ -242,6 +242,11 @@ pnpm / Nx monorepo layout) is walked once, iteratively, with one set of visited 
 one depth budget for the whole crawl: a link to an ancestor, to itself, to a sibling or around a
 cycle is never re-entered, at most 1024 link targets are walked per root, and every directory
 link not followed is counted in `IndexHealth::dir_symlinks_not_followed` and printed by `doctor`.
+That depth budget is `[workspace] crawl_max_depth` (default 24, range 1 to 64; a fixed 10 before, with
+the files below it skipped silently). The scan, the watcher's watch plan and `doctor` all use it, and
+a crawl that stops at it counts the directories at the limit that hold something
+(`IndexHealth::dirs_at_depth_limit`, with a sample of five) so `doctor` can say the index is not
+complete there.
 
 `smart_search` additionally treats an omitted `scope`, `"."`, `"*"` or the exact workspace root as
 "all configured roots"; any other ancestor of the roots is still rejected. See

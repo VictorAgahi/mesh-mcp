@@ -87,9 +87,12 @@ fn index_inputs(config: &Config) -> Option<Value> {
         roots,
         exclude_patterns,
         mount_aliases,
+        // Decides which files the crawl reads: a change is a full rebuild.
+        crawl_max_depth,
         // Derived from `workspace_root`, compared by `classify`.
         resolved_workspace_root: _,
     } = workspace;
+    let crawl_max_depth = crawl_max_depth.unwrap_or(crate::config::DEFAULT_CRAWL_MAX_DEPTH);
     let EnginesConfig {
         docs,
         contracts,
@@ -146,6 +149,7 @@ fn index_inputs(config: &Config) -> Option<Value> {
         roots,
         exclude_patterns,
         mount_aliases,
+        crawl_max_depth,
         docs_enabled,
         docs_paths,
         sanitize_prompt_injections,
@@ -305,6 +309,7 @@ mod tests {
             ReloadKind::Full
         );
         for new in [
+            BASE.replace("name = \"w\"\n", "name = \"w\"\ncrawl_max_depth = 12\n"),
             format!("{BASE}[engines.contracts.grpc]\nproto_dirs = [\"protos\"]\n"),
             BASE.replace("[engines.docs]\n", "[engines.docs]\nenabled = false\n"),
             BASE.replace(
@@ -327,6 +332,12 @@ mod tests {
             let p = plan(BASE, &new);
             assert_eq!(p.kind, ReloadKind::Full, "{new}");
         }
+    }
+
+    #[test]
+    fn spelling_the_default_crawl_depth_out_is_not_a_change() {
+        let explicit = BASE.replace("name = \"w\"\n", "name = \"w\"\ncrawl_max_depth = 24\n");
+        assert_eq!(plan(BASE, &explicit).kind, ReloadKind::DisplayOnly);
     }
 
     #[test]
@@ -356,6 +367,7 @@ mod tests {
         ("workspace.roots", ReloadKind::Full),
         ("workspace.exclude_patterns", ReloadKind::Full),
         ("workspace.mount_aliases", ReloadKind::Full),
+        ("workspace.crawl_max_depth", ReloadKind::Full),
         ("cache.max_size_mb", ReloadKind::Full),
         ("engines.docs.enabled", ReloadKind::Full),
         ("engines.docs.paths", ReloadKind::Full),
@@ -419,7 +431,7 @@ mod tests {
     ];
 
     const FULL: &str = "[workspace]\nname = \"w\"\nversion = \"1\"\nworkspace_root = \".\"\n\
-        roots = [\"a\"]\nexclude_patterns = [\"**/x/**\"]\nhttp_prefix = \"/api\"\n\
+        roots = [\"a\"]\nexclude_patterns = [\"**/x/**\"]\nhttp_prefix = \"/api\"\ncrawl_max_depth = 12\n\
         [workspace.mount_aliases]\n\"/ws\" = \"a\"\n\
         [workspace.http_prefixes]\n\"a\" = \"/a\"\n\
         [cache]\nmax_size_mb = 10\n\
