@@ -1,0 +1,64 @@
+# Event-driven analysis: known limits and ticket candidates
+
+Source of the numbers: `scripts/bench/eda/` (cold ground truth of 16 public repositories, pinned SHAs; run
+`p9base-T20-depth24` = 9.0.0 candidate after T19 and T20, default config, no recipes). The truth is a regex scan validated
+by hand per repository (`scripts/bench/eda/notes/<repo>.md`), so a "lost" site is a site a regex found and mesh-mcp did not:
+check the anchor before opening a ticket. Counts are production producer/consumer sites; a bound or a miss never means
+"nobody publishes it" (see `docs/mcp-tools.md`, "not statically resolved").
+
+How to reproduce one row: `python3 scripts/bench/eda/compare.py --binary <mesh-mcp> --label x <repo>`; the `lost` list of
+`results/x/<repo>.json` holds the sites. How to try a regex recipe: put `[[engines.contracts.patterns]]` rows in
+`scripts/bench/eda/recipes/<repo>.toml` and add `--recipes scripts/bench/eda/recipes`.
+
+## Overall (no recipes)
+
+| Broker (truth label) | Found / truth | Note |
+| :-- | --: | :-- |
+| nestcqrs | 7/9 | class-name keys |
+| masstransit | 1/3 | |
+| redis | 1/3 | |
+| rabbit | 4/30 | Go wrappers, eShop |
+| kafka | 4/66 | Java template name, Kafka Streams, Debezium demos |
+| tram, scs, axon, mediatr, eshopbus, dapr, wolverine, inproc, smallrye, outbox, debezium | 0 | see below |
+
+With a regex recipe (`recipes/ftgo-application.toml`): ftgo 0 -> 34 of 50 sites; eventuate-customers-and-orders 0 -> 1 of 2.
+
+## Fixed in 9.0.0 by this work
+
+| ID | Limit | Fix |
+| :-- | :-- | :-- |
+| L00 | Files deeper than 10 levels under a root were never read and `doctor` said "0 not indexed" (ftgo 457 -> 506 files, eventuate 83 -> 191, kubernetes 30,527 -> 31,255) | T20: `[workspace] crawl_max_depth`, default 24, range 1..=64, `doctor` warns when directories are cut at the limit |
+
+## Open limits
+
+Columns: lost = truth sites not found, anchor = one site to open (`repo:path:line`), recipe = what a regex recipe achieved
+(`measured` = in the benchmark, `not tried` = no recipe written yet), size = rough estimate for a ticket.
+
+| ID | Idiom | Lost | Anchor | Today | Recipe | Proposed ticket | Size |
+| :-- | :-- | --: | :-- | :-- | :-- | :-- | :-- |
+| L01 | Java Kafka producer through a template variable not named `kafkaTemplate` | 8 | sample-spring-kafka-microservices:order-service/.../OrderGeneratorService.java:32 | name-based detection | not needed | T21 (in progress): resolve the receiver by declared type | M |
+| L02 | Kafka Streams `stream("x")` / `.to("y")` | part of the 62 Kafka losses (debezium-examples 38, spring-cloud-stream-samples 10, sample-spring-kafka 8, dapr 6; not split by cause) | debezium-examples:.../auditing/enricher/TopologyProducer.java:45; sample-spring-kafka-microservices:order-service/.../OrderApp.java:72-91 | not read | not tried | Kafka Streams source/sink reader (builder.stream, .to, KStream branches) | M |
+| L03 | Eventuate Tram: channels behind constants (`XChannels.COMMAND_CHANNEL`), `forAggregateType`, `@EventuateCommandHandler`, annotation proxies | 52 | ftgo-application:ftgo-accounting-service/.../AccountingEventConsumer.java:18 | not read | measured: ftgo 34/50, eventuate 1/2 (`recipes/*.toml`, relies on naming conventions) | Tram reader with Java constant resolution across files | L |
+| L04 | Tram handlers registered by method reference (`onEvent(X.class, this::handler)`) | n/a (chains) | ftgo-application:ftgo-order-service/.../OrderEventConsumer.java:22 | chain ends at the consumer | none | resolve `this::method` handler references in the call resolver | M |
+| L05 | Spring Cloud Stream functional beans (`Function`/`Consumer`/`Supplier`) and yaml bindings (`destination`, default destination = binding name), `StreamBridge.send("binding")` | 143 | spring-cloud-stream-samples:.../batch/CloudStreamsFunctionBatch.java:42,51 | not read | not tried (per-file regex cannot join bean and binding) | SCS reader: bean -> binding -> destination join | L |
+| L06 | Axon: `@EventHandler`, `@CommandHandler`, `apply(...)`, gateways (class-name events, no string topics) | 237 | digital-restaurant:.../web/CommandController.kt:47 | not read | not tried | design decision first: model class-name events as topics? | L |
+| L07 | Custom in-house bus with typed events (eShop `IEventBus.AddSubscription<T,H>`, `PublishAsync(evt)`) | 37 | eShop:src/Basket.API/Extensions/Extensions.cs:19; src/Catalog.API/Apis/CatalogApi.cs:399 | not read | earlier probe: 2 regex, 13/14 topics linked (not in this run) | typed-event bus reader with data flow from the `new XIntegrationEvent` to the publish call | L |
+| L08 | MassTransit: `AddConsumers(assembly)`, `IPublishEndpoint.Publish(var)` (type from a variable) | 2 | run-aspnetcore-microservices:.../CheckoutBasketHandler.cs:41 | partly read | not tried | data flow from the constructed message to `Publish` | M |
+| L09 | Wolverine (`PublishToPrimaryExchange<T>`, `ListenToPrimaryExchange<T>`, `Handle(T, Envelope)`) | 14 | food-delivery-microservices:.../Products/WolverineExtensions.cs:11 | not read | not tried | Wolverine reader (declaration surface only: transport is in a closed package) | S-M |
+| L10 | Dapr in every language: SDK subscribe/publish, `/dapr/subscribe` route, declarative `kind: Subscription` YAML, outbox topic, Kafka bindings | 21 | dapr-samples:batch-file-processing/batchProcessor/routes/subscribe.js:11 | not read | not tried | Dapr reader (publish/subscribe calls and declarative YAML) | M |
+| L11 | In-process buses: MediatR notifications, Spring `@EventListener`, hand-made Python bus (`EVENT_HANDLERS`), domain events | 46 + 12 | food-delivery-microservices:.../Events/Domain/ProductCreated.cs:85; cosmicpython-code:src/allocation/domain/model.py:20 | not read | not tried | design decision first: are in-process events topics? | M |
+| L12 | Go RabbitMQ in-house wrappers (generic producer/consumer interfaces, exchange/queue constants, type-derived names) | 24 | go-coffeeshop:cmd/barista/main.go:71; go-food-delivery-microservices (AddProducer/AddConsumer) | not read | not tried | wrapper declaration patterns (`[[engines.contracts.patterns]]`) plus constant resolution in Go | M |
+| L13 | Debezium outbox, SmallRye Reactive Messaging, Pulsar, Kinesis, Camel endpoints | 30 | debezium-examples:.../outbox/order/service/OrderService.java:48; .../PulsarProducer.java:72 | not read | not tried | one reader per framework, SmallRye first (channel -> config topic join) | M each |
+| L14 | NestJS events raised by `this.apply(new X)` inside aggregate models | 2 | nest-cqrs-example:src/heroes/models/hero.model.ts:12 | partly read | not needed | read `apply(new X)` in aggregate classes as producers | S |
+| L15 | Redis pub/sub with a variable channel; `bus.handle(cmd)` with a variable | 2 | cosmicpython-code:src/allocation/adapters/redis_eventpublisher.py:16 | not read | not tried | variable-channel resolution through same-file constants | S |
+| L16 | Topic names behind constants, env vars or runtime-built strings (any language) | cross-cutting | eventuate-customers-and-orders:.../CustomerServiceProxy.java:16 (`CHANNEL`) | reported as unresolved | n/a | cross-file constant resolution for Java/C#/Go (TS has it) | L |
+
+## Notes for ticket writers
+
+- Verify a row on the anchor first: the truth marks names behind constants as null on purpose, so counts under L03, L12 and
+  L16 overlap.
+- "Not tried" recipes are not a promise that a regex cannot do it: the benchmark has recipes for two repositories only.
+  Writing the missing ones is the cheapest way to size a reader ticket, because a regex that works says what the native
+  reader must produce.
+- A new reader changes extraction output: bump `SCHEMA_VERSION`, add hand-written fixtures with negative decoys, and rerun
+  `compare.py --baseline results/<previous-label> --fail-on-loss` to prove nothing already found was lost.
