@@ -127,7 +127,7 @@ fn two_modules_never_share_bindings_and_a_plain_module_emits_nothing() {
     write(
         &root,
         "a/src/main/java/Other.java",
-        "import com.acme.Consumer;\nimport org.springframework.context.annotation.Bean;\nclass Other {\n  @Bean\n  Consumer<String> custom() { return null; }\n}\n",
+        "import com.acme.Consumer;\nimport java.util.function.Supplier;\nimport org.springframework.context.annotation.Bean;\nclass Other {\n  @Bean\n  Consumer<String> custom() { return null; }\n}\n",
     );
     let state = state_for(&root);
     assert_eq!(
