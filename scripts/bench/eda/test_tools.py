@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Self-check of the corpus tooling (no network, no mesh-mcp binary). usage: test_tools.py"""
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import bench_repo  # noqa: E402
+import sample  # noqa: E402
+import scan_truth  # noqa: E402
+import unmatched  # noqa: E402
+
+
+def rejected(row):
+    try:
+        bench_repo.check_entry(row)
+    except ValueError:
+        return True
+    return False
+
+
+def main():
+    good = dict(name="a-b.c", url="https://github.com/o/r", sha="a" * 40, sparse=["src/x"], split="held-out")
+    assert not rejected(good)
+    for key, value in (("name", ".."), ("name", "a/b"), ("url", "ext::sh -c id"), ("url", "file:///etc"),
+                       ("sha", "main"), ("sparse", ["--help"]), ("sparse", ["a/../.."]), ("sparse", ["/etc"]),
+                       ("alias", "../x"), ("split", "test")):
+        assert rejected({**good, key: value}), (key, value)
+
+    sites = [["f.java", n, "producer", "kafka", "t", False, "p"] for n in range(1, 41)]
+    sites += [["f.java", 99, "binding", "kafka", "t", False, "p"], ["T.java", 1, "producer", "kafka", "t", True, "p"]]
+    drawn, total = sample.pick(sites, 25)
+    assert total == 40 and len(drawn) == 25
+    assert drawn == sample.pick(list(reversed(sites)), 25)[0], "the draw must not depend on input order"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = os.path.join(tmp, "repo")
+        os.makedirs(os.path.join(root, "src"))
+        outside = os.path.join(tmp, "outside.java")
+        Path(outside).write_text("bus.publish(outsideMarker);\n")
+        os.symlink(outside, os.path.join(root, "src", "Link.java"))
+        Path(root, "src", "A.java").write_text(
+            "import org.apache.pulsar.client.api.Producer;\n"
+            "bus.publishOrder(evt);\n"
+            + "\n" * 6 +
+            "@PulsarListener(topics = x)\n"
+            "// bus.publish(commented)\n"
+            "list.add(x);\n")
+        Path(root, "src", "w.py").write_text("PRODUCER.produce(topic, value=v)\n")
+        assert ("call", "produce") in unmatched.collect(root, {}), "every language the scanner reads must be netted"
+        os.remove(os.path.join(root, "src", "w.py"))
+        assert sample.read_lines(root, "src/Link.java") == [], "a link out of the clone must not be read"
+        clusters = unmatched.collect(root, {})
+        assert ("call", "publishorder") in clusters
+        assert ("annotation", "PulsarListener") in clusters
+        assert any(k[0] == "import" and "pulsar" in k[1] for k in clusters)
+        assert ("call", "publish") not in clusters, "comment and linked file must give no call row"
+        assert not any(k[1].startswith("add") for k in clusters)
+        covered = unmatched.collect(root, {"src/A.java": [2]})
+        assert ("call", "publishorder") not in covered, "a truth site nearby covers the line"
+        assert ("annotation", "PulsarListener") in covered, "a site 7 lines away does not"
+        assert "CUT: " in unmatched.render("x", clusters, 0)
+        found = {s[0] for s in scan_truth.scan_repo(root)[0]}
+        assert "src/Link.java" not in found, "the truth scan must not read through a link"
+    print("ok")
+
+
+if __name__ == "__main__":
+    main()

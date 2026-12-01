@@ -113,7 +113,7 @@ def scan_repo(root):
         rel = os.path.relpath(path, root).replace(os.sep, "/")
         ext = os.path.splitext(path)[1].lower()
         lang = EXT_LANG.get(ext)
-        if lang is None or is_vendored(rel):
+        if lang is None or is_vendored(rel) or os.path.islink(path):  # untrusted clone
             continue
         depth = rel.count("/") + 1  # directories below the root + the file itself
         langs[lang] = langs.get(lang, 0) + 1

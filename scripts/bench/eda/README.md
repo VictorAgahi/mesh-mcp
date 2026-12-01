@@ -13,3 +13,18 @@ Rules: dynamic names are stored as null, never guessed. The truth is a regex sca
 it was checked. A pattern change is a truth change: regenerate and commit `truth/` in the same PR.
 
     python3 scan_truth.py corpus.json [repo ...] [--root ~/bench-repos-eda]
+
+## Adding a repository
+
+Add its row to `corpus.json` (name, url, pinned sha, kind, optional `alias` and `sparse` directories, `split`: `dev` or
+`held-out`). Decide `split` before reading any of its code. Then:
+
+    python3 bench_repo.py <name> [--binary <mesh-mcp> --label <run>]
+
+It sparse-clones at the pinned SHA (no hooks, links or submodules; nothing in the clone is run), rescans the truth,
+writes `work/<name>.sample.md` (25 sites to judge yes/no) and `work/<name>.unmatched.md` (messaging-looking code that no
+truth pattern matched, clustered; wider than the patterns on purpose), and a `notes/<name>.md` skeleton. `work/` is not
+committed: the verdicts go in the notes. A held-out repository is validated (is the truth right?) but never read to fix
+mesh-mcp.
+
+`test_tools.py` is the self-check of these scripts.
