@@ -210,6 +210,9 @@ def main():
                 m = re.search(r"(\d+) hop\(s\), (\d+) distinct", first)
                 hops, seqs = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
                 shown = len(re.findall(r"^S\d+ \(level", first, re.M))
+                for x in pages:
+                    if re.search(r"^  -> .*CUT", x, re.M) and "WALK CUT" not in x:
+                        fails.append((4, key, "a CUT line without WALK CUT in the limits"))
                 if shown < seqs and "PARTIAL" not in first:
                     fails.append((4, key, "sequences left out without PARTIAL"))
                 # trace_flow prints "Depth limit reached: 0" when nothing is left: no bound.

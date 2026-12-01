@@ -128,15 +128,18 @@ type Place = (usize, usize);
 
 /// Says nothing of its own: every counterpart of the topic was met earlier. `DepthLimit(0)` is
 /// that too (the engine reports it past `event_depth` when nothing is left to expand).
-fn repeats(o: &FlowOutcome) -> bool {
+/// `HopLimit` without a capped trace is the same: the engine leaves an empty continuation when
+/// every counterpart was already met, and reads it as the hop cap only afterwards.
+fn repeats(o: &FlowOutcome, capped: bool) -> bool {
     matches!(o, FlowOutcome::AlreadyTraced | FlowOutcome::DepthLimit(0))
+        || (!capped && matches!(o, FlowOutcome::HopLimit))
 }
 
 /// What a topic led to where it was first expanded; repeating hops share it.
 fn first_outcomes<'a>(trace: &'a FlowTrace) -> BTreeMap<&'a str, &'a FlowOutcome> {
     let mut out = BTreeMap::new();
     for next in trace.hops.iter().flat_map(|h| &h.next) {
-        if !repeats(&next.outcome) {
+        if !repeats(&next.outcome, trace.capped) {
             out.entry(next.topic.as_str()).or_insert(&next.outcome);
         }
     }
@@ -144,12 +147,16 @@ fn first_outcomes<'a>(trace: &'a FlowTrace) -> BTreeMap<&'a str, &'a FlowOutcome
 }
 
 /// The outcome a hop shows: its own, or for a repeat the one first seen for the topic.
-fn shared<'a>(first: &BTreeMap<&str, &'a FlowOutcome>, next: &'a FlowNext) -> &'a FlowOutcome {
-    if repeats(&next.outcome) {
+fn shared<'a>(
+    first: &BTreeMap<&str, &'a FlowOutcome>,
+    next: &'a FlowNext,
+    capped: bool,
+) -> &'a FlowOutcome {
+    if repeats(&next.outcome, capped) {
         first
             .get(next.topic.as_str())
             .copied()
-            .unwrap_or(&next.outcome)
+            .unwrap_or(&FlowOutcome::AlreadyTraced)
     } else {
         &next.outcome
     }
@@ -247,7 +254,7 @@ impl<'a, 'g> Renderer<'a, 'g> {
                     // The same topic is expanded once: which copy carried it is no difference.
                     (
                         n.topic.as_str(),
-                        outcome_class(shared(&first, n)),
+                        outcome_class(shared(&first, n, trace.capped)),
                         n.more > 0,
                     )
                 })
@@ -463,7 +470,7 @@ impl<'a, 'g> Renderer<'a, 'g> {
         }
         let first = first_outcomes(self.trace);
         for next in &hop.next {
-            let what = match shared(&first, next) {
+            let what = match shared(&first, next, self.trace.capped) {
                 FlowOutcome::Followed(_)
                 | FlowOutcome::AlreadyTraced
                 | FlowOutcome::DepthLimit(0) => match self.by_topic.get(next.topic.as_str()) {
@@ -587,6 +594,18 @@ impl<'a, 'g> Renderer<'a, 'g> {
                 _ => None,
             })
             .sum();
+        // Counterparts left out past fan_out, once per topic (copies of a hop repeat it).
+        let past_fan_out: usize = trace
+            .hops
+            .iter()
+            .flat_map(|h| &h.next)
+            .filter(|n| n.more > 0)
+            .map(|n| (n.topic.as_str(), n.more))
+            .collect::<BTreeSet<_>>()
+            .iter()
+            .map(|(_, more)| more)
+            .sum();
+        let wide = wide + past_fan_out;
         if wide + trace.entries_more > 0 {
             cuts.push(format!(
                 "fan_out left {} branch(es) not followed",
