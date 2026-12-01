@@ -4,7 +4,7 @@
 "kind":"control",
 "name":"spring-petclinic-microservices",
 "notes":"notes/spring-petclinic-microservices.md",
-"scanner_patterns":"637564544f8c",
+"scanner_patterns":"663124af7a0c",
 "schema":1,
 "sha":"e20f0ec1d4d9073ce08001c2abb98b6c53fcfda0",
 "sites":[],

@@ -17,6 +17,11 @@
     {"name": "digital-restaurant", "url": "https://github.com/idugalic/digital-restaurant", "sha": "920248e62c5b7d9b8d3c365b2f911355aa19c7db", "kind": "eda", "stacks": ["java", "kotlin"]},
     {"name": "sample-spring-kafka-microservices", "url": "https://github.com/piomin/sample-spring-kafka-microservices", "sha": "ca888d18cfb14a2792e829023fa466a2e027fda1", "kind": "eda", "stacks": ["java"]},
     {"name": "samples", "url": "https://github.com/dapr/samples", "sha": "013a4a4d1d0e556e163e0e1db5a84b3e1c1ec810", "kind": "eda", "stacks": ["csharp", "go", "py", "ts", "java"], "alias": "dapr-samples"},
-    {"name": "spring-petclinic-microservices", "url": "https://github.com/spring-petclinic/spring-petclinic-microservices", "sha": "e20f0ec1d4d9073ce08001c2abb98b6c53fcfda0", "kind": "control", "stacks": ["java"]}
+    {"name": "spring-petclinic-microservices", "url": "https://github.com/spring-petclinic/spring-petclinic-microservices", "sha": "e20f0ec1d4d9073ce08001c2abb98b6c53fcfda0", "kind": "control", "stacks": ["java"]},
+    {"name": "booking-microservices-nestjs", "url": "https://github.com/meysamhadeli/booking-microservices-nestjs", "sha": "1eeeb941e1bd95b375337e2e1e53a0abd77c7f62", "kind": "eda", "stacks": ["ts"], "split": "held-out"},
+    {"name": "python-kafka-microservices", "url": "https://github.com/ifnesi/python-kafka-microservices", "sha": "506301a8437d1a5df7e1e1346bfdde7a9d59d144", "kind": "eda", "stacks": ["py"], "split": "held-out"},
+    {"name": "Go-CQRS-EventSourcing-Microservice", "url": "https://github.com/AleksK1NG/Go-CQRS-EventSourcing-Microservice", "sha": "5d78a3f886163d0d4e388c8f73a6f885aff458be", "kind": "eda", "stacks": ["go"], "split": "dev"},
+    {"name": "booking-microservices", "url": "https://github.com/meysamhadeli/booking-microservices", "sha": "1182f4defd8c36704600c65a380b161e70bb018e", "kind": "eda", "stacks": ["csharp"], "split": "dev"},
+    {"name": "kafka-for-developers-using-spring-boot", "url": "https://github.com/dilipsundarraj1/kafka-for-developers-using-spring-boot", "sha": "c617a03d377f72fa63f191be2517dee22099c141", "kind": "eda", "stacks": ["java"], "split": "dev"}
   ]
 }

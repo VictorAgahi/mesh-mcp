@@ -60,6 +60,14 @@ def is_vendored(rel):
     return bool(VENDORED.search("/" + rel))
 
 
+COMMENT_PREFIX = {"python": ("#",), "ruby": ("#",), "yaml": ("#",), "props": ("#",)}
+
+
+def is_comment(lang, line):
+    """A line that is only a comment: a commented-out call is not a site. Trailing and block-body comments stay."""
+    return line.lstrip().startswith(COMMENT_PREFIX.get(lang, ("//", "/*")))
+
+
 def walk(root):
     for d, dirs, files in os.walk(root):
         dirs[:] = sorted(x for x in dirs if x not in SKIP_DIRS and not x.startswith(".git"))
@@ -87,7 +95,7 @@ def scan_file(path, rel, lang, plist, out):
         if p["requires"] and not any(r in text for r in p["requires"]):
             continue
         for i, line in enumerate(lines):
-            if len(line) > MAX_LINE:
+            if len(line) > MAX_LINE or is_comment(lang, line):
                 continue
             m = p["call"].search(line)
             if not m:

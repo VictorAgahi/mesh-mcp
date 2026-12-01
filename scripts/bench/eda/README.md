@@ -9,6 +9,9 @@ Frozen reference data for comparing mesh-mcp versions on real event-driven repos
 - `notes/<repo>.md`: what a human verified (sample precision, independent recall check, known blind spots).
 - `compare.py`: runs a mesh-mcp binary on each repo and diffs it against `truth/` (recall, precision, lost and gained sites).
 
+The 16 repositories added before 2026-12-01 have no `split` and count as `dev`: fixes have been made while reading them.
+Split rule for a new batch, fixed before cloning: order its repository URLs by SHA-256, the first third (rounded up) is `held-out`.
+
 Rules: dynamic names are stored as null, never guessed. The truth is a regex scan, not an oracle: `notes/` says how far
 it was checked. A pattern change is a truth change: regenerate and commit `truth/` in the same PR.
 

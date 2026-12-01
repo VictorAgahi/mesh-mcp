@@ -35,7 +35,7 @@
 "kind":"eda",
 "name":"food-delivery-microservices",
 "notes":"notes/food-delivery-microservices.md",
-"scanner_patterns":"637564544f8c",
+"scanner_patterns":"663124af7a0c",
 "schema":1,
 "sha":"a5750a994acfb64c8d939a3b622bbd0504ce1796",
 "sites":[
