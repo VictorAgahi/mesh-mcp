@@ -179,6 +179,9 @@ jobs:
       - name: "Validate NPM Runner Syntax (bin/mesh-mcp.js)"
         run: node -c bin/mesh-mcp.js
 
+      - name: "Self-check the EDA corpus tooling"
+        run: python3 scripts/bench/eda/test_tools.py
+
       - name: "Validate Systemd Service Unit Syntax"
         run: |
           test -f deploy/systemd/mesh-mcp.service
