@@ -10,7 +10,9 @@ whoever wrote it knows the tool. T6's repository was held out of development.
 
 **Limits.** Lookup questions only: no bug fix, no code change. The index is cold at each B run (the runner isolates
 `HOME`). No routing text (`CLAUDE.md` / `AGENTS.md`) tells the agent to use MeshMCP, unlike the pilot protocol's
-`init --write-ide-config`: this measures the MCP server as connected. Neither arm gets `Bash`.
+`init --write-ide-config`: this measures the MCP server as connected. Both arms can run `Bash` (observed in the
+trial, although `--allowedTools` does not name it), so an agent could in principle read files outside its copy,
+this checker included: look for such paths in the session transcripts before trusting a success.
 
 ## Run
 
@@ -30,3 +32,10 @@ That is a dry run. A paid run also needs `--execute` and `MESH_AB_APPROVED_RUNS=
 - `--setting-sources project,local` and `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` keep the operator's hooks, plugins and
   instruction files out of both arms.
 - `--reset-worktree` is destructive: it is only safe on the throwaway copies `prepare` makes.
+
+## Trial (2026-12-01, T1, one run per arm, Claude Code 2.1.333, claude-sonnet-5-5)
+
+Both arms succeeded; reported cost $0.079 (A) and $0.072 (B). In B the server was connected (its tools in the
+deferred list, its instructions delivered, one indexing pass in the audit database) and **no MeshMCP tool was
+called**, so `--allowedTools mcp__mesh-mcp` is still untested. Neither transcript names a path outside the copy.
+One run per arm: no comparison can be drawn.
