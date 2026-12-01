@@ -1034,7 +1034,7 @@ impl SmartSearchTool {
     /// the separator, dropped the `const`/`let` lines entirely (a key with a
     /// space was "not a key"), and masked non-secrets (Volontariapp report):
     /// see [`Self::is_not_a_secret`].
-    fn redact_sensitive_line(line: &str, is_code: bool) -> String {
+    pub(crate) fn redact_sensitive_line(line: &str, is_code: bool) -> String {
         // A credential written as a `${key:default}` placeholder default (a connection string,
         // a token) is shown as `${key}`: the same rule the graph applies to topic names.
         let masked = mesh_core::config_values::mask_placeholder_defaults(line);

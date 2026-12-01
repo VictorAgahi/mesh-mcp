@@ -20,6 +20,8 @@ harness = false
 # Test-only instrumentation (e.g. a deliberately slow MCP tool used by
 # mesh-daemon's concurrency tests). Never enabled for the release binary.
 test-util = []
+# Prototype of the `ask_mesh` tool (9.0 POC): off until an agent benchmark proves it.
+ask-mesh = []
 
 [dependencies]
 mesh-core.workspace = true

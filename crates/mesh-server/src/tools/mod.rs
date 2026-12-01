@@ -1,5 +1,7 @@
 pub mod analyze_grpc;
 pub mod analyze_impact;
+#[cfg(feature = "ask-mesh")]
+pub mod ask_mesh;
 pub mod diff_mesh;
 pub mod event_anomalies;
 pub mod export_asyncapi;
@@ -14,6 +16,8 @@ pub mod visualize_mesh;
 use crate::protocol::RequestMeta;
 use analyze_grpc::AnalyzeGrpcTool;
 use analyze_impact::AnalyzeImpactTool;
+#[cfg(feature = "ask-mesh")]
+use ask_mesh::AskMeshTool;
 use diff_mesh::DiffMeshTool;
 use event_anomalies::EventAnomaliesTool;
 use export_asyncapi::ExportAsyncApiTool;
@@ -107,7 +111,8 @@ impl ToolRegistry {
     /// called by every client on connect.
     pub fn list_tools() -> Value {
         static TOOLS: LazyLock<Value> = LazyLock::new(|| {
-            json!([
+            #[cfg_attr(not(feature = "ask-mesh"), allow(unused_mut))]
+            let mut tools = json!([
                 ToolRegistry::describe::<SmartSearchTool>(),
                 ToolRegistry::describe::<FindDependentsTool>(),
                 ToolRegistry::describe::<AnalyzeGrpcTool>(),
@@ -118,7 +123,12 @@ impl ToolRegistry {
                 ToolRegistry::describe::<TraceFlowTool>(),
                 ToolRegistry::describe::<EventAnomaliesTool>(),
                 ToolRegistry::describe::<ExportAsyncApiTool>(),
-            ])
+            ]);
+            #[cfg(feature = "ask-mesh")]
+            if let Some(list) = tools.as_array_mut() {
+                list.push(ToolRegistry::describe::<AskMeshTool>());
+            }
+            tools
         });
         TOOLS.clone()
     }
@@ -149,6 +159,10 @@ impl ToolRegistry {
                 | EventAnomaliesTool::NAME
                 | ExportAsyncApiTool::NAME
         ) || {
+            #[cfg(feature = "ask-mesh")]
+            if name == AskMeshTool::NAME {
+                return true;
+            }
             #[cfg(feature = "test-util")]
             {
                 name == TestSlowOpTool::NAME
@@ -218,6 +232,8 @@ impl ToolRegistry {
             ExportAsyncApiTool::NAME => {
                 Self::invoke::<ExportAsyncApiTool>(arguments, state, session).await?
             }
+            #[cfg(feature = "ask-mesh")]
+            AskMeshTool::NAME => Self::invoke::<AskMeshTool>(arguments, state, session).await?,
             #[cfg(feature = "test-util")]
             TestSlowOpTool::NAME => {
                 Self::invoke::<TestSlowOpTool>(arguments, state, session).await?

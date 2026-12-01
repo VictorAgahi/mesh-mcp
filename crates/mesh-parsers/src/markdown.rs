@@ -1685,7 +1685,7 @@ impl MarkdownFormatter {
     const NOTE_NAME_CHARS: usize = 80;
     const NOTE_LOC_CHARS: usize = 100;
 
-    pub(crate) fn clamp_chars(text: &str, max: usize) -> String {
+    pub fn clamp_chars(text: &str, max: usize) -> String {
         if text.chars().count() <= max {
             return text.to_string();
         }
@@ -1761,7 +1761,7 @@ impl MarkdownFormatter {
     /// The root label of `repo` followed by a space when the workspace has several roots (so a
     /// `main.ts:261` that four services share names its service), else empty. The label is the one
     /// the `analyze_impact` Root column shows.
-    fn root_prefix(repo: RepoId, roots: &[PathBuf]) -> String {
+    pub fn root_prefix(repo: RepoId, roots: &[PathBuf]) -> String {
         if roots.len() < 2 {
             return String::new();
         }
@@ -1793,7 +1793,7 @@ impl MarkdownFormatter {
 
     /// A relative path with `/` separators on every platform, so a matrix
     /// reads (and compares) the same on Windows.
-    pub(crate) fn slash_path(rel: &Path) -> String {
+    pub fn slash_path(rel: &Path) -> String {
         rel.components()
             .map(|c| c.as_os_str().to_string_lossy())
             .collect::<Vec<_>>()
