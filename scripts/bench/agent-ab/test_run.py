@@ -28,7 +28,7 @@ print(json.dumps({{"type": "result", "is_error": False, "num_turns": 2, "total_c
 def args(claude, **kw):
     d = dict(claude=claude, output_format="stream-json", permission_mode="plan", model=None, max_budget_usd=1.0,
              timeout=30, reset_worktree=False, claude_arg=None, results="/tmp/unused.jsonl", mesh_binary="/x/mesh-mcp",
-             mesh_config="/x/c.toml")
+             mesh_config="/x/c.toml", routing_file=None, exclude_claude_md=None)
     d.update(kw)
     return argparse.Namespace(**d)
 
@@ -85,6 +85,55 @@ class Execute(unittest.TestCase):
         slow.chmod(0o755)
         row = run.execute(self.RUN, self.task(), args(str(slow), timeout=1))
         self.assertEqual(row["status"], "timeout")
+
+
+    def test_arm_c_sees_the_routing_text_and_leaves_no_file(self):
+        routing = Path(self.tmp.name) / "routing.md"
+        routing.write_text("ROUTE-ME")
+        seen = Path(self.tmp.name) / "seen"
+        spy = Path(self.tmp.name) / "spy"
+        spy.write_text(f"#!{sys.executable}\nfrom pathlib import Path\np = Path('CLAUDE.md')\n"
+                       f"Path({str(seen)!r}).write_text(p.read_text() if p.exists() else 'none')\n")
+        spy.chmod(0o755)
+        # ignored by git, so `git clean` alone would not remove it
+        (self.repo / ".git" / "info" / "exclude").write_text("CLAUDE.md\n")
+        run.execute(dict(self.RUN, arm="C"), self.task(), args(str(spy), routing_file=str(routing)))
+        self.assertEqual(seen.read_text(), "ROUTE-ME")
+        self.assertFalse((self.repo / "CLAUDE.md").exists())
+        run.execute(self.RUN, self.task(), args(str(spy), routing_file=str(routing)))
+        self.assertEqual(seen.read_text(), "none")
+
+    def test_arm_c_never_overwrites_a_repository_file(self):
+        routing = Path(self.tmp.name) / "routing.md"
+        routing.write_text("ROUTE-ME")
+        (self.repo / ".git" / "info" / "exclude").write_text("CLAUDE.md\n")
+        (self.repo / "CLAUDE.md").write_text("theirs")
+        row = run.execute(dict(self.RUN, arm="C"), self.task(), args(str(self.claude), routing_file=str(routing)))
+        self.assertIn("routing file", row["error"])
+        self.assertNotIn("input_tokens", row)
+        self.assertEqual((self.repo / "CLAUDE.md").read_text(), "theirs")
+
+
+class Isolation(unittest.TestCase):
+    def test_paths_leaving_the_repository_are_reported(self):
+        def event(command):
+            return json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "input": {"command": command}}]}})
+        inside = event("grep -rn '/publish/orders' /tmp/x/repo/src && cat /tmp/x/repo/a.py")
+        self.assertEqual(run.outside_paths(inside, "/tmp/x/repo"), [])
+        out = "\n".join([event("cat /Users/me/tasks.py"), event("ls ../other"), event("cat ~/secret /tmp/x/repo-2/a")])
+        self.assertEqual(run.outside_paths(out, "/tmp/x/repo"),
+                         ["../other", "/Users/me/tasks.py", "/tmp/x/repo-2/a", "~/secret"])
+
+    def test_the_runner_builds_its_own_exclusion_setting(self):
+        with tempfile.TemporaryDirectory() as w:
+            for arm in "ABC":
+                cmd = run.claude_cmd(arm, args("claude", exclude_claude_md=["/h/CLAUDE.md"]), {"prompt": "p"}, w)
+                self.assertEqual(json.loads(cmd[cmd.index("--settings") + 1]), {"claudeMdExcludes": ["/h/CLAUDE.md"]})
+            self.assertNotIn("--settings", run.claude_cmd("A", args("claude"), {"prompt": "p"}, w))
+
+    def test_three_arms_rotate(self):
+        runs = run.plan_runs([{"id": "T1"}], ["A", "B", "C"], 3)
+        self.assertEqual("".join(r["arm"] for r in runs), "ABCBCACAB")
 
 
 class Config(unittest.TestCase):
