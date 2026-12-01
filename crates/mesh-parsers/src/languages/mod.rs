@@ -289,6 +289,10 @@ pub struct FileIndex {
     /// [`Self::link_mediatr`].
     #[serde(default, skip_serializing_if = "mesh_core::MediatrSource::is_empty")]
     pub mediatr: mesh_core::MediatrSource,
+    /// The Celery apps this Python file defines, and its sites waiting on an imported one
+    /// (9.0 T33): registered by [`Self::link_celery`].
+    #[serde(default, skip_serializing_if = "mesh_core::CelerySource::is_empty")]
+    pub celery: mesh_core::CelerySource,
     /// The per-file cap on declared producer calls cut sites of this file: counted in
     /// `IndexHealth::files_declared_capped`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -419,6 +423,37 @@ impl FileIndex {
                     s.owner = s.owner.map(|o| o + offset as u32);
                     s
                 }));
+        }
+        if !other.celery.is_empty() {
+            self.celery.repo_id = other.celery.repo_id;
+            self.celery.apps.extend(other.celery.apps);
+            self.celery
+                .sites
+                .extend(other.celery.sites.into_iter().map(|mut s| {
+                    s.node += offset as u32;
+                    s
+                }));
+        }
+    }
+
+    /// Registers the waiting Celery sites whose imported app the workspace defines: the task
+    /// becomes a queue consumer, a `.delay()` on it a producer. The sites are consumed: a second
+    /// call adds nothing.
+    pub fn link_celery(&mut self, table: &mesh_core::CeleryTable, path: &std::path::Path) {
+        for site in std::mem::take(&mut self.celery.sites) {
+            if !table.defines(path, &site.module, &site.app) {
+                continue;
+            }
+            let at = site.node as usize;
+            let Some(node) = self.nodes.get_mut(at) else {
+                continue;
+            };
+            if site.producer {
+                self.producers.push((at, site.topic));
+            } else {
+                node.kind = NodeKind::Queue;
+                self.consumers.push((at, site.topic));
+            }
         }
     }
 
@@ -571,6 +606,11 @@ impl FileIndex {
                 *topic = CompactStr::new(m);
             }
         }
+        for site in &mut self.celery.sites {
+            if let Some(m) = masked(&site.topic) {
+                site.topic = CompactStr::new(m);
+            }
+        }
         for node in &mut self.nodes {
             if let Some(m) = masked(&node.name) {
                 node.name = CompactStr::new(m);
@@ -606,6 +646,16 @@ impl FileIndex {
     pub(crate) fn refuse_credential_topics(&mut self) {
         use mesh_core::member_consts::literal_is_credential;
         let mut refused: Vec<CompactStr> = Vec::new();
+        // A waiting Celery site is a topic too: refused here, before the parse cache.
+        let waiting = self.celery.sites.len();
+        self.celery.sites.retain(|site| {
+            let keep = !literal_is_credential(&site.topic);
+            if !keep {
+                refused.push(site.topic.clone());
+            }
+            keep
+        });
+        self.credential_topics_refused += (waiting - self.celery.sites.len()) as u32;
         for producer in [true, false] {
             let (pairs, brokers) = if producer {
                 (&mut self.producers, &mut self.producer_brokers)
@@ -1762,6 +1812,8 @@ impl PolyglotIndexer {
                     // of the shape-based reader do not (9.0 T8c).
                     out.producer_brokers = relations.producer_brokers;
                     out.consumer_brokers = relations.consumer_brokers;
+                    out.celery = relations.celery;
+                    out.celery.repo_id = repo_id;
                     // RabbitMQ, Redis, NATS, SQS / SNS, Pub/Sub and the Kafka gaps, each under
                     // its own broker.
                     py_brokers::apply(relations.brokers, &mut out);
@@ -2529,6 +2581,7 @@ mod tests {
             payload: mesh_core::PayloadFacts::default(),
             scs: mesh_core::ScsSource::default(),
             mediatr: mesh_core::MediatrSource::default(),
+            celery: mesh_core::CelerySource::default(),
         };
         let before = format!("{index:?}");
         let anchored = index.relativize(&root_a).expect("all under root");

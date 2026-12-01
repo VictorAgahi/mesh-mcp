@@ -542,6 +542,119 @@ def go():
     assert_eq!(consumers(code), none());
 }
 
+// ---- an app another file defines (9.0 T33) ----------------------------------------------
+
+/// Extracts `files`, builds the workspace app table and links `tasks`, as the indexer does.
+fn linked(files: &[(&str, &str)], tasks: &str) -> (Vec<String>, Vec<String>) {
+    let mut table = mesh_core::CeleryTable::default();
+    let mut indexes: Vec<(&str, FileIndex)> = files
+        .iter()
+        .map(|(path, code)| (*path, PolyglotIndexer::extract(Path::new(path), code, 0)))
+        .collect();
+    for (path, index) in &indexes {
+        table.set_file(
+            Path::new(path),
+            mesh_core::CeleryFile::from_source(&index.celery),
+        );
+    }
+    let (path, index) = indexes
+        .iter_mut()
+        .find(|(path, _)| *path == tasks)
+        .expect("tasks file");
+    index.link_celery(&table, Path::new(path));
+    let topics = |pairs: &[(usize, compact_str::CompactString)]| {
+        let mut v: Vec<String> = pairs.iter().map(|(_, t)| t.to_string()).collect();
+        v.sort();
+        v
+    };
+    for (i, _) in &index.consumers {
+        assert_eq!(index.nodes[*i].kind, NodeKind::Queue);
+    }
+    (topics(&index.consumers), topics(&index.producers))
+}
+
+const CELERY_APP: &str = "from celery import Celery\napp = Celery(\"shop\")\n";
+
+#[test]
+fn an_app_proven_by_its_defining_file_makes_tasks_and_same_file_producers() {
+    // saleor: `celeryconf` holds neither word; the second decorator is stacked under it
+    let tasks = "from ..celeryconf import app\n\n@app.task\n@allow_writer()\ndef a():\n    pass\n\n@app.task(name=\"b.v2\")\ndef b():\n    a.delay()\n";
+    let found = linked(
+        &[
+            ("w/shop/celeryconf.py", CELERY_APP),
+            ("w/shop/mail/tasks.py", tasks),
+        ],
+        "w/shop/mail/tasks.py",
+    );
+    assert_eq!(found, (names(&["a", "b.v2"]), names(&["a"])));
+    // celery's own examples: an absolute sibling module, the app imported under an alias
+    let tasks = "from config import app as queue\n\n@queue.task\ndef xsum():\n    pass\n";
+    let found = linked(
+        &[("w/ex/config.py", CELERY_APP), ("w/ex/tasks.py", tasks)],
+        "w/ex/tasks.py",
+    );
+    assert_eq!(found, (names(&["xsum"]), none()));
+}
+
+#[test]
+fn an_app_reached_through_an_imported_module() {
+    for (import, task) in [
+        ("from .. import celeryconf", "celeryconf.app.task"),
+        ("from shop import celeryconf as conf", "conf.app.task"),
+        ("import celeryconf", "celeryconf.app.task"),
+    ] {
+        let tasks = format!("{import}\n\n@{task}\ndef a():\n    pass\n");
+        let path = if import == "import celeryconf" {
+            "w/shop/tasks.py"
+        } else {
+            "w/shop/app/tasks.py"
+        };
+        let found = linked(
+            &[("w/shop/celeryconf.py", CELERY_APP), (path, &tasks)],
+            path,
+        );
+        assert_eq!(found, (names(&["a"]), none()), "{import}");
+    }
+}
+
+#[test]
+fn an_imported_app_without_that_proof_is_no_task() {
+    let tasks =
+        "from config import app\n\n@app.task\ndef a():\n    pass\n\ndef go():\n    a.delay()\n";
+    for (path, code) in [
+        // another library's object of the same shape
+        (
+            "w/ex/config.py",
+            "from huey import SqliteHuey\napp = SqliteHuey()\n",
+        ),
+        // a Celery app under another name, and one rebound to something else
+        (
+            "w/ex/config.py",
+            "from celery import Celery\nworker = Celery()\n",
+        ),
+        (
+            "w/ex/config.py",
+            "from celery import Celery\napp = Celery()\napp = Flask(__name__)\n",
+        ),
+        // a Celery module that is not the one imported
+        ("w/other/config.py", CELERY_APP),
+        ("w/ex/settings.py", CELERY_APP),
+    ] {
+        let found = linked(&[(path, code), ("w/ex/tasks.py", tasks)], "w/ex/tasks.py");
+        assert_eq!(found, (none(), none()), "{path} {code}");
+    }
+}
+
+#[test]
+fn a_waiting_task_name_passes_the_secret_rules_before_the_cache() {
+    let secret = ["postgres://admin:", "hunter2pw", "@db/prod"].concat();
+    let code =
+        format!("from config import app\n\n@app.task(name=\"{secret}\")\ndef a():\n    pass\n");
+    let index = extract(&code);
+    assert!(index.celery.sites.is_empty(), "{:?}", index.celery.sites);
+    assert_eq!(index.credential_topics_refused, 1);
+}
+
 // ---- known limits (documented, pinned) ---------------------------------------------------
 
 #[test]

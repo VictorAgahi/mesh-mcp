@@ -1,5 +1,6 @@
 use super::py_brokers::{self, Claim};
 use super::py_celery::CeleryGate;
+use mesh_core::CelerySite;
 use mesh_core::{Broker, CompactStr, ContractNode, FilePath, NodeKind, RepoId};
 use std::collections::HashSet;
 use std::path::Path;
@@ -49,6 +50,8 @@ pub struct PythonRelations {
     /// RabbitMQ, Redis, NATS, SQS / SNS, Pub/Sub and the Kafka gaps (9.0 T8c), registered by
     /// `py_brokers::apply` once the nodes are in the file index.
     pub(crate) brokers: py_brokers::Scan,
+    /// The Celery apps this file defines and its sites waiting on an imported one (9.0 T33).
+    pub celery: mesh_core::CelerySource,
 }
 
 /// The broker of the producers / consumers the shape-based reader registered on a claimed call.
@@ -118,11 +121,13 @@ impl PythonExtractor {
             &brokers,
             &celery,
             &mut tags,
+            &mut relations.celery.sites,
             0,
         );
         relations.producer_brokers = tags.producers;
         relations.consumer_brokers = tags.consumers;
         relations.brokers = brokers;
+        relations.celery.apps = celery.apps().into_iter().map(CompactStr::new).collect();
 
         if nodes.is_empty() && !content.trim().is_empty() {
             let stem = file_path
@@ -166,6 +171,7 @@ impl PythonExtractor {
         brokers: &py_brokers::Scan,
         celery: &CeleryGate,
         tags: &mut BrokerTags,
+        waiting: &mut Vec<CelerySite>,
         depth: usize,
     ) {
         if depth > crate::guard::AstGuard::MAX_NESTING_DEPTH {
@@ -242,6 +248,7 @@ impl PythonExtractor {
 
                 let mut kind = NodeKind::ServiceClass;
                 let mut celery_task_name: Option<String> = None;
+                let mut pending_task = None;
                 let mut route: Option<(String, String)> = None;
                 // Check decorators (supporting multiple stacked decorators, e.g. @app.get + @login_required)
                 let mut check_decorator = |dec_node: Node| {
@@ -250,6 +257,10 @@ impl PythonExtractor {
                             kind = NodeKind::Queue;
                             celery_task_name = Self::celery_task_name_override(dec_text)
                                 .or_else(|| Some(func_name.to_string()));
+                        } else if let Some(app) = celery.pending_app(dec_node, source) {
+                            let task = Self::celery_task_name_override(dec_text)
+                                .unwrap_or_else(|| func_name.to_string());
+                            pending_task = Some((app, task));
                         } else if (dec_text.contains("@app.")
                             || dec_text.contains("@router.")
                             || dec_text.contains("@api_router."))
@@ -289,6 +300,14 @@ impl PythonExtractor {
                 let idx = nodes.len();
                 if let Some(task_name) = celery_task_name {
                     consumers.push((idx, CompactStr::new(task_name)));
+                } else if let Some((app, task)) = pending_task {
+                    waiting.push(CelerySite {
+                        producer: false,
+                        module: CompactStr::new(app.module),
+                        app: CompactStr::new(app.app),
+                        node: idx as u32,
+                        topic: CompactStr::new(task),
+                    });
                 }
 
                 // A route decorator's actual path/method (`@app.route('/users',
@@ -325,7 +344,7 @@ impl PythonExtractor {
                     // class of this file) is not the shape-based Kafka reader's.
                     if matches!(claim, None | Some(Claim::Broker(Broker::Kafka))) {
                         Self::detect_event_call(
-                            node, source, idx, producers, consumers, root, celery,
+                            node, source, idx, producers, consumers, root, celery, waiting,
                         );
                     }
                     if let Some(Claim::Broker(b)) = claim {
@@ -373,6 +392,7 @@ impl PythonExtractor {
                 brokers,
                 celery,
                 tags,
+                waiting,
                 depth + 1,
             );
         }
@@ -566,6 +586,7 @@ impl PythonExtractor {
 
     // Native event producer/consumer detection
 
+    #[allow(clippy::too_many_arguments)]
     fn detect_event_call(
         node: Node,
         source: &[u8],
@@ -574,6 +595,7 @@ impl PythonExtractor {
         consumers: &mut Vec<(usize, CompactStr)>,
         root: Node,
         celery: &CeleryGate,
+        waiting: &mut Vec<CelerySite>,
     ) {
         let Some(func) = node.child_by_field_name("function") else {
             return;
@@ -593,11 +615,21 @@ impl PythonExtractor {
 
                 match method {
                     "delay" | "apply_async" => {
-                        if let Some(task) = func
+                        match func
                             .child_by_field_name("object")
                             .and_then(|o| celery.producer_task(o, source))
                         {
-                            producers.push((enclosing, CompactStr::new(task)));
+                            Some((task, None)) => {
+                                producers.push((enclosing, CompactStr::new(task)));
+                            }
+                            Some((task, Some(app))) => waiting.push(CelerySite {
+                                producer: true,
+                                module: CompactStr::new(&app.module),
+                                app: CompactStr::new(&app.app),
+                                node: enclosing as u32,
+                                topic: CompactStr::new(task),
+                            }),
+                            None => {}
                         }
                     }
                     "produce" | "send" | "send_and_wait" | "publish" => {

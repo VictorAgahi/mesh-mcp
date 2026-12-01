@@ -1290,6 +1290,8 @@ impl WorkspaceIndexer {
         snapshot.scs_table.remove_files(&stale_files);
         let projects_before = snapshot.mediatr_table.digest();
         snapshot.mediatr_table.remove_files(&stale_files);
+        let apps_before = snapshot.celery_table.digest();
+        snapshot.celery_table.remove_files(&stale_files);
         drop(stale_files);
         let changed_count = changed.len();
         let mut changed = changed;
@@ -1331,6 +1333,19 @@ impl WorkspaceIndexer {
         if snapshot.mediatr_table.digest() != projects_before {
             let moved: Vec<(RepoId, PathBuf)> = snapshot
                 .mediatr_table
+                .source_files()
+                .filter(|p| !changed_paths.contains(*p))
+                .filter(|p| !const_refresh.iter().any(|(_, q)| q == p))
+                .filter_map(|p| {
+                    Self::most_specific_root(p, roots).map(|(r, _)| (r, p.to_path_buf()))
+                })
+                .collect();
+            const_refresh.extend(moved);
+        }
+        // And for the Python files whose tasks wait on an app another file defines.
+        if snapshot.celery_table.digest() != apps_before {
+            let moved: Vec<(RepoId, PathBuf)> = snapshot
+                .celery_table
                 .source_files()
                 .filter(|p| !changed_paths.contains(*p))
                 .filter(|p| !const_refresh.iter().any(|(_, q)| q == p))
@@ -2111,6 +2126,10 @@ impl WorkspaceIndexer {
                 .take()
                 .or_else(|| mesh_core::MediatrFile::from_source(&frag.code.mediatr));
             snapshot.mediatr_table.set_file(&frag.path, mediatr);
+            snapshot.celery_table.set_file(
+                &frag.path,
+                mesh_core::CeleryFile::from_source(&frag.code.celery),
+            );
         }
         snapshot.mediatr_table.rebuild();
         snapshot.scs_table.rebuild();
@@ -2130,6 +2149,7 @@ impl WorkspaceIndexer {
         }
         frag.code.link_scs(&snapshot.scs_table, &frag.path);
         frag.code.link_mediatr(&snapshot.mediatr_table, &frag.path);
+        frag.code.link_celery(&snapshot.celery_table, &frag.path);
         snapshot
             .config_values
             .note_ref_file(&frag.path, frag.code.has_config_topic());
@@ -2444,6 +2464,53 @@ mod tests {
         assert_eq!(view.contract_graph.node_count(), 3);
         assert!(view.contract_graph.search_symbols("B", None).is_empty());
         assert_eq!(state.vfs.lock().expect("vfs").len(), 2);
+    }
+
+    /// A task on an app another file defines follows that file: created, turned into something
+    /// else and restored by incremental reloads that never touch the task's own file.
+    #[test]
+    fn a_task_on_an_imported_app_follows_the_file_that_defines_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = dunce::canonicalize(tmp.path()).expect("canon");
+        std::fs::create_dir_all(root.join("shop/mail")).expect("mkdir");
+        std::fs::write(
+            root.join("shop/mail/tasks.py"),
+            "from ..conf import app\n\n@app.task\ndef send_mail():\n    pass\n\ndef go():\n    send_mail.delay()\n",
+        )
+        .expect("tasks");
+        let conf = |text: &str| {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            std::fs::write(root.join("shop/conf.py"), text).expect("conf");
+        };
+        conf("from celery import Celery\napp = Celery()\n");
+        let state = make_state(&root);
+        let snap = {
+            let mut vfs = state.vfs.lock().expect("vfs");
+            WorkspaceIndexer::build_snapshot(
+                &state.config,
+                &state.allowed_roots,
+                Some(&state.rescan),
+                Some(&mut vfs),
+                None,
+            )
+        };
+        state.install_snapshot(snap);
+        let edges = || {
+            let graph = state.snapshot();
+            let lines = graph.contract_graph.canonical_lines_rooted(&graph.roots);
+            let count = |kind: &str| lines.iter().filter(|l| l.starts_with(kind)).count();
+            (count("consumes "), count("produces "))
+        };
+        let linked = edges();
+        assert_eq!(linked, (1, 1));
+
+        conf("from huey import SqliteHuey\napp = SqliteHuey()\n");
+        WorkspaceIndexer::reload(&state);
+        assert_eq!(edges(), (0, 0));
+
+        conf("from celery import Celery\napp = Celery()\n");
+        WorkspaceIndexer::reload(&state);
+        assert_eq!(edges(), linked);
     }
 
     /// A cache-hit `build_snapshot` must produce byte-identical results to a cache-miss one:
