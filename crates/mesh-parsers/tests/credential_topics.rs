@@ -1,7 +1,7 @@
 //! A credential-looking literal never becomes a topic name, whatever reads it (9.0 T31).
 //! Every secret here is fake and assembled at run time.
 
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used, clippy::type_complexity)]
 
 use std::path::Path;
 
