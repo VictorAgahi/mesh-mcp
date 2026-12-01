@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use mesh_core::{Broker, MediatrFile, MediatrTable};
-use mesh_parsers::languages::PolyglotIndexer;
+use mesh_parsers::languages::{PolyglotIndexer, MAX_CS_BROKER_SITES_PER_FILE};
 use mesh_parsers::FileIndex;
 use std::path::Path;
 
@@ -300,4 +300,15 @@ fn a_global_using_file_is_recorded() {
     ] {
         assert!(!extract(code).mediatr.global_using, "{code}");
     }
+}
+
+#[test]
+fn sites_past_the_per_file_cap_are_dropped_and_flagged() {
+    let calls =
+        "        AddDomainEvent(new OrderPlaced());\n".repeat(MAX_CS_BROKER_SITES_PER_FILE + 5);
+    let code =
+        format!("using MediatR;\npublic class A\n{{\n    void M()\n    {{\n{calls}    }}\n}}\n");
+    let fi = extract(&code);
+    assert!(fi.cs_brokers_capped);
+    assert_eq!(fi.producers.len(), MAX_CS_BROKER_SITES_PER_FILE);
 }

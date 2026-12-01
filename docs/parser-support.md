@@ -1174,10 +1174,13 @@ files that wait on it. `diff_mesh` resolves both versions of a file against the 
 `BaseEvent`, `DomainEvent` or `Object` (so a publishing loop over domain events registers nothing, and nothing counts
 it: absence of a producer is not evidence); a handler of such a type, of a generic event (`Wrapper<E>`) or of a type
 parameter; a handler declared through an interface or base class of the project that extends `INotificationHandler<T>`;
-a publisher inherited from a base class of another file or obtained from the service provider into a `var`; other
+a publisher inherited from a base class of another file or obtained from the service provider into a `var`; an
+`AddDomainEvent` in a project that gets MediatR only through a `ProjectReference` or another package (even when other
+files of that project import it); other
 collection names (`DomainEvents.Add(..)`, `RaiseDomainEvent`); other mediator libraries (`Mediator` source generator,
 `MassTransit.Mediator`). `ProjectReference` is not followed, MSBuild conditions are ignored, and a props file above
-every workspace root is not read. Two event classes of one name are one channel.
+every workspace root is not read; a `.csproj` the indexer refuses (size, long line: listed with the rejected files) marks
+no project, so its files fall to the one above it. Two event classes of one name are one channel.
 
 **Bounds**: shared with the C# brokers ([3.12](#312-c-brokers)): the per-file site cap, counted in
 `IndexHealth::files_cs_brokers_capped`.

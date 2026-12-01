@@ -844,7 +844,7 @@ impl IndexHealth {
         if self.files_cs_brokers_capped > 0 {
             let _ = writeln!(
                 out,
-                "    {} file(s) cut by the C# broker site cap (MassTransit / NServiceBus / Azure Service \
+                "    {} file(s) cut by the C# broker site cap (MassTransit / NServiceBus / MediatR / Azure Service \
                  Bus; docs/parser-support.md, section 3.12): the sites past the cap are not \
                  registered",
                 self.files_cs_brokers_capped
