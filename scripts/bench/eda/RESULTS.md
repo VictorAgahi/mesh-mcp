@@ -65,3 +65,22 @@ come from one NestJS CQRS repository (the three other held-out repositories: 0/1
 project" reaches 51 %: it depends on the library (NestJS CQRS 100 % and 71 %, Spring AMQP 79 %, aiokafka 62 %, Python Kafka with variable topics 0 %).
 
 Recipes cover only two repositories: ftgo (62 lines of TOML, 48 without comments and blanks) and eventuate (78, 60). The configuration curve (step E) is not measured further.
+
+## After the three reader tickets, p9/base `11d57ab` (run `night-11d57ab`, 2026-12-01)
+
+| Run | Sites found / truth | Topics linked by mesh-mcp / linked in truth |
+| :-- | --: | --: |
+| `35d33bc` (`D-35d33bc`) | 159/1016 (15.6 %) | 17/67 |
+| + T27 Axon (#150) | 396/1016 | not measured |
+| + T28 Spring Cloud Stream (#151) | 514/1016 | not measured |
+| + T29 MediatR (#152) | 535/1016 (52.7 %) | 26/67 |
+
+Read with care:
+- Each of Axon (237 sites) and Spring Cloud Stream (118 found) comes from ONE repository, which was also the one the worker could
+  read, and no held-out repository uses either. These figures do not show that another Axon or Spring Cloud Stream project does
+  as well. Both readers follow framework annotations, imports and configuration keys, but that is an argument, not a measure.
+- digital-restaurant repeats the same services in several application variants, so its 237 sites are far fewer distinct events.
+- MediatR is the one ticket with a held-out check: 2/3 on CleanArchitecture (3 sites only), 19/56 on the dev repositories.
+- Held-out total: 97/229 -> 99/229. Apart from those 2 sites, the night's readers changed nothing on held-out code.
+- Sites grew much more than linked topics: Axon sites have no literal name in the truth, so they count in no topic figure.
+- No recipe was written for the added repositories. The recipe run only differs for ftgo and eventuate.
