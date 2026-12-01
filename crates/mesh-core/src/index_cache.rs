@@ -157,7 +157,9 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// v31: one rule for the default of a `${KEY:default}` topic (9.0 T23, after T21's 30): every
 /// broker and language strips it (Kafka kept a plain-shaped one), `[engines.contracts]
 /// placeholder_defaults = "keep"` opts in; the key is part of the config fingerprint.
-const SCHEMA_VERSION: u8 = 31;
+/// v32: Axon Framework (9.0 T27, after T23's 31): Java and Kotlin command and event handlers,
+/// `apply(..)` and gateway / event-bus sends, in-process channels named by the message class.
+const SCHEMA_VERSION: u8 = 32;
 
 /// How long a cache statement waits for another connection's lock (other processes of the
 /// same workspace share the database) before failing with `SQLITE_BUSY`.

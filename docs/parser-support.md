@@ -45,6 +45,7 @@ type checker behind any of them.
 | In-process buses and schedules (NestJS EventEmitter2 / CQRS / `@nestjs/schedule`, Spring application events / `@Scheduled`) | events and chain entries | [3.5](#35-in-process-buses-and-schedules) |
 | Go brokers (RabbitMQ, NATS, Redis, SQS / SNS, Pub/Sub) | events and chain entries | [3.9](#39-go-brokers) |
 | C# brokers (MassTransit, NServiceBus, Azure Service Bus) | events and chain entries | [3.12](#312-c-brokers) |
+| Axon Framework (Java, Kotlin) | commands and events | [3.14](#314-axon-framework-java-and-kotlin) |
 
 ---
 
@@ -121,7 +122,7 @@ a convention, and a convention the table lacks is invisible.
 | gRPC | `*ImplBase` servers, `@GrpcService`, `newBlockingStub` / `newStub` / `newFutureStub` clients |
 | Events | `@KafkaListener` (consumers), `send` on a Kafka producer (below); a topic written `"${a.b}"` / `"${a.b:default}"`, or a field or parameter injected with `@Value("${a.b}")` and passed to `send`, is resolved against `application*.yml` / `.properties` and the other configuration files of section 3.6 |
 | Other brokers | RabbitMQ, JMS, SQS / SNS, Redis, NATS and Google Pub/Sub, each under its own broker key: [3.7](#37-jvm-brokers-in-java) |
-| In-process events | `@EventListener`, `@TransactionalEventListener`, `ApplicationListener<E>`, `publishEvent(new E(...))`, `@Scheduled`: [3.5](#35-in-process-buses-and-schedules) |
+| In-process events | `@EventListener`, `@TransactionalEventListener`, `ApplicationListener<E>`, `publishEvent(new E(...))`, `@Scheduled`: [3.5](#35-in-process-buses-and-schedules); Axon commands and events: [3.14](#314-axon-framework-java-and-kotlin) |
 | HTTP | Spring MVC mappings, JAX-RS annotations |
 
 Kafka producers are found by the TYPE of the receiver, not its name (9.0 T21). A call `x.send(...)` is
@@ -247,7 +248,7 @@ no import resolution through build systems (CMake, Bazel).
 | :--- | :--- | :--- |
 | Declarations | classes, objects, interfaces, functions | classes, interfaces, methods |
 | Imports | not extracted | not extracted |
-| Events | Spring `@KafkaListener`; `kafka-clients` `.subscribe` / `.send` / `.produce`; string defaults resolved | Confluent.Kafka producers and consumers, **string literal topics only** (a variable argument records nothing rather than the variable's name); MassTransit, NServiceBus and Azure Service Bus ([3.12](#312-c-brokers)) |
+| Events | Spring `@KafkaListener`; `kafka-clients` `.subscribe` / `.send` / `.produce`; string defaults resolved; Axon commands and events ([3.14](#314-axon-framework-java-and-kotlin)) | Confluent.Kafka producers and consumers, **string literal topics only** (a variable argument records nothing rather than the variable's name); MassTransit, NServiceBus and Azure Service Bus ([3.12](#312-c-brokers)) |
 | HTTP | Spring annotations | ASP.NET attributes (`[ApiController]`, `[HttpGet("/x")]`) |
 | gRPC | `@GrpcService` classes are tagged; no clients | none |
 
@@ -1013,6 +1014,40 @@ Known limits: version 3 channel nodes are still indexed under their channel id, 
 (3.2), so a declared channel id also shows as a topic name in `event_anomalies`; the export is
 read from the observed graph only, so what the extractors do not see (3.4 runtime-built names) is
 absent from it, and the document says so in its description and counts.
+
+### 3.14 Axon Framework (Java and Kotlin)
+
+9.0 (ticket T27). As for Spring application events (3.5), the channel is the message class, by its simple name, under
+the broker `inproc` (also when the application routes it through AMQP: that wiring is configuration, not a call site).
+Commands and events are both channels. Only a file that imports from `org.axonframework` (or writes the qualified name)
+is read.
+
+| Idiom | Role | Key |
+| :--- | :--- | :--- |
+| `@CommandHandler`, `@EventHandler`, `@EventSourcingHandler`, `@SagaEventHandler` on a function or constructor | consumer | `payloadType = X`, else the class of the first parameter (`EventMessage<X>` reads as `X`) |
+| `apply(X(..))` / `apply(new X(..))` imported from `AggregateLifecycle` or `org.axonframework.extensions.kotlin` (alias included), `AggregateLifecycle.apply(..)` | producer | `X` |
+| `send`, `sendAndWait`, `publish` on a name declared as an Axon type ending in `Gateway` or `EventBus` (not a query gateway) | producer | the class of the first argument; `asEventMessage(..)`, `asCommandMessage(..)`, `GenericEventMessage(..)`, `GenericCommandMessage(..)` are looked through |
+
+- Resolution of an annotation: a single import from `org.axonframework` (alias included), the qualified name, or a
+  wildcard import of the package that declares it. Another library's `EventHandler`, Spring's `@EventListener`,
+  Kotlin's scope function `apply { }`, a file's own function named like the imported `apply` and a home-made
+  `CommandGateway` register nothing.
+- A variable argument is read only through a binding of the same function: the constructed class, else the declared
+  type. A field or property, a factory or builder result, a lambda's `it`, a reassigned variable and a catch-all type
+  (`Any`, `Object`, `String`, `Message`, `EventMessage` with no class) register nothing: such a send is not statically
+  resolved, which is not absence.
+- Not read: `@QueryHandler` and `queryGateway`; handlers routed by `commandName` / `eventName`; `@DeadlineHandler`,
+  `@ResetHandler`, `@MessageHandlerInterceptor`; custom meta-annotations and custom gateway interfaces; a gateway the
+  file does not declare (inherited from a base class); a bus name the file also declares with another type; the second
+  and later payloads of a varargs `publish(a, b)`; `CommandBus.dispatch`; `applyEvent`-style helpers that are not an
+  import of `apply`; Scala.
+- A class name is not qualified by package (3.5): two classes of one name are one channel. An `@EventSourcingHandler`
+  (an aggregate replaying its own events) is a consumer like the others.
+- Chains: Kotlin has no call facts, so from a handler `trace_flow` falls back to every publish of the same file,
+  marked `heuristic`; the same fallback applies to a Java handler that publishes nothing through a call. An aggregate
+  holds commands, `apply` calls and sourcing handlers in one file, so such `heuristic` hops (and cycles made of them)
+  are not evidence that a handler publishes that event.
+- Bounds: the in-process cap of 3.5 (2,000 sites per file), counted in `IndexHealth::files_inproc_capped`.
 
 ## 4. What every level shares
 
