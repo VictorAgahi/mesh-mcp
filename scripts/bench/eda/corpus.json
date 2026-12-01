@@ -31,6 +31,17 @@
     {"name": "event-driven-microservices-docker-example", "url": "https://github.com/rithinch/event-driven-microservices-docker-example", "sha": "27d3723acea268f387f019c79f91b685fd1abefc", "kind": "eda", "stacks": ["js"], "split": "dev"},
     {"name": "aiokafka", "url": "https://github.com/aio-libs/aiokafka", "sha": "b0dcd9eb37f47397afeaf163596c6b417e880b92", "kind": "eda", "stacks": ["py"], "split": "dev"},
     {"name": "spring-amqp-samples", "url": "https://github.com/spring-projects/spring-amqp-samples", "sha": "eee2e80577d2e22415ace5ad6a69dfd0ec2e6789", "kind": "eda", "stacks": ["java"], "split": "dev"},
-    {"name": "gs-messaging-jms", "url": "https://github.com/spring-guides/gs-messaging-jms", "sha": "a773b2ce163bcd6b0f41350e5b132a5b160baea3", "kind": "eda", "stacks": ["java"], "split": "dev"}
+    {"name": "gs-messaging-jms", "url": "https://github.com/spring-guides/gs-messaging-jms", "sha": "a773b2ce163bcd6b0f41350e5b132a5b160baea3", "kind": "eda", "stacks": ["java"], "split": "dev"},
+    {"name": "OtterJet", "url": "https://github.com/softwaremill/OtterJet", "sha": "04e6daed67311569df5cf3c1c79c2b7c965a9292", "kind": "eda", "stacks": ["java"], "split": "held-out", "batch": "fresh-1"},
+    {"name": "nest-nats-sample", "url": "https://github.com/johnbiundo/nest-nats-sample", "sha": "b2174e61012fa10c59afe1456c35cf7201906237", "kind": "eda", "stacks": ["ts"], "split": "dev", "batch": "fresh-1"},
+    {"name": "modular-monolith-with-ddd", "url": "https://github.com/kgrzybek/modular-monolith-with-ddd", "sha": "91c8ef24b4cb6ef558c95d8267fa07d68c7059f8", "kind": "eda", "stacks": ["csharp"], "split": "held-out", "batch": "fresh-1"},
+    {"name": "saleor", "url": "https://github.com/saleor/saleor", "sha": "d2f08adcb5a3ab90d29ca2b7a4ea35bcadcc2947", "kind": "eda", "stacks": ["python"], "split": "held-out", "batch": "fresh-1", "sparse": ["saleor"]},
+    {"name": "all-our-aggregates-are-wrong-demos", "url": "https://github.com/mauroservienti/all-our-aggregates-are-wrong-demos", "sha": "54909879da326213130a282396959d81c49677af", "kind": "eda", "stacks": ["csharp"], "split": "dev", "batch": "fresh-1"},
+    {"name": "nestjs-cqrs-starter", "url": "https://github.com/hardyscc/nestjs-cqrs-starter", "sha": "a014ad126e3693a4526fbf5c77b02ced48aaeca3", "kind": "eda", "stacks": ["ts"], "split": "dev", "batch": "fresh-1"},
+    {"name": "Practical.CleanArchitecture", "url": "https://github.com/phongnguyend/Practical.CleanArchitecture", "sha": "075bf01479eec805c0ab0144f8fbf6823a95de6e", "kind": "eda", "stacks": ["csharp"], "split": "dev", "batch": "fresh-1"},
+    {"name": "MyRecipeBook", "url": "https://github.com/welissonArley/MyRecipeBook", "sha": "cc78a0349b167cec58747e68a8c5b42a7394ca66", "kind": "eda", "stacks": ["csharp"], "split": "dev", "batch": "fresh-1"},
+    {"name": "EventSourcing.NetCore", "url": "https://github.com/oskardudycz/EventSourcing.NetCore", "sha": "e48b5156643b5e4848bd16f66c0557385b360daa", "kind": "eda", "stacks": ["csharp"], "split": "dev", "batch": "fresh-1"},
+    {"name": "vendure", "url": "https://github.com/vendurehq/vendure", "sha": "eecc0c62a97d575d59ecce3884b4f7f350d9c90e", "kind": "eda", "stacks": ["ts"], "split": "held-out", "batch": "fresh-1", "sparse": ["packages/core/src", "packages/job-queue-plugin"]},
+    {"name": "novu", "url": "https://github.com/novuhq/novu", "sha": "8f4994ac734fcb1ffa70ba7c34df8117fac1aaa4", "kind": "eda", "stacks": ["ts"], "split": "dev", "batch": "fresh-1", "sparse": ["apps/api", "apps/worker", "libs/application-generic"]}
   ]
 }
