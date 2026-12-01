@@ -2515,6 +2515,7 @@ mod tests {
             member_imports: Vec::new(),
             member_sites: Vec::new(),
             declared_unread: 0,
+            credential_topics_refused: 0,
             declared_capped: false,
             jvm_brokers_capped: false,
             py_brokers_capped: false,

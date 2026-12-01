@@ -993,8 +993,12 @@ export class ReportListener {
         assert!(!text.contains(&default), "{text}");
         // The listener is seen, its placeholder shown without its default.
         assert!(text.contains("consumes topic `${orders.topic}`"), "{text}");
+        // The token literal is never registered (9.0 T31): the section says so.
         let ev = events(&text);
-        assert!(ev.contains(super::REDACTED), "{ev}");
+        assert!(
+            ev.contains("*Not compared: 0 base and 1 working-tree site(s) of the changed files name their topic with a literal that looks like a credential."),
+            "{ev}"
+        );
     }
 
     /// Hostile input, on a 2 MB stack: a 380 KB file of thousands of distinct topics and a cyclic
@@ -1204,9 +1208,10 @@ export class ReportListener {
     /// name, is a change.
     #[test]
     fn two_redacted_topics_stay_two_facts() {
-        let a: String = ["tok", "_", "1a2b3c4d5e6f7a8b9c"].concat();
-        let b: String = ["tok", "_", "9c8b7a6f5e4d3c2b1a"].concat();
-        let c: String = ["tok", "_", "5e5e5e1a1a1a2b2b2b"].concat();
+        // Random-looking names the extraction gate keeps and the report still redacts.
+        let a: String = ["a3f9", "c1e7", "b2d4"].concat();
+        let b: String = ["9c8b", "7a6f", "5e4d"].concat();
+        let c: String = ["5e5e", "5e1a", "1a2b"].concat();
         let listener = |topics: &[&str]| {
             let mut s = String::from("import { Injectable } from '@nestjs/common';\nimport { OnEvent } from '@nestjs/event-emitter';\n\n@Injectable()\nexport class Secrets {\n");
             for (k, t) in topics.iter().enumerate() {
