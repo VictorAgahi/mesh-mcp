@@ -136,6 +136,43 @@ class Isolation(unittest.TestCase):
         self.assertEqual("".join(r["arm"] for r in runs), "ABCBCACAB")
 
 
+class ForcedArmsAndCeiling(Execute):
+    def test_suffix_only_goes_to_its_arm(self):
+        f = Path(self.tmp.name) / "d.txt"
+        f.write_text("Call the tool X first.\n")
+        a = args("claude", arm_suffix=[f"D={f}"])
+        with tempfile.TemporaryDirectory() as w:
+            self.assertEqual(run.claude_cmd("D", a, {"prompt": "p"}, w)[2], "p Call the tool X first.")
+            self.assertEqual(run.claude_cmd("B", a, {"prompt": "p"}, w)[2], "p")
+            self.assertEqual(run.claude_cmd("A", a, {"prompt": "p"}, w)[2], "p")
+
+    def test_ceiling_stops_the_campaign_and_a_rerun_resumes(self):
+        d = Path(self.tmp.name)
+        (d / "t.json").write_text(json.dumps({"tasks": [self.task()]}))
+        base = ["run.py", "--tasks", str(d / "t.json"), "--results", str(d / "r.jsonl"), "--arms", "A", "--reps", "4",
+                "--claude", str(self.claude), "--max-budget-usd", "1", "--execute"]
+
+        def go(ceiling):
+            old, olde = sys.argv, dict(os.environ)
+            sys.argv = base + ["--max-total-usd", ceiling]
+            os.environ["MESH_AB_APPROVED_RUNS"] = "99"
+            try:
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    return run.main()
+            finally:
+                sys.argv = old
+                os.environ.clear()
+                os.environ.update(olde)
+
+        rows = lambda: len((d / "r.jsonl").read_text().splitlines())
+        self.assertEqual(go("0.15"), 4)  # each fake run reports $0.1: the second one ends past the ceiling
+        self.assertEqual(rows(), 2)
+        self.assertEqual(go("0.25"), 4)  # resumes: $0.2 already spent, one more run fits, then it stops
+        self.assertEqual(rows(), 3)
+        self.assertEqual(go("0.5"), 0)  # the last one fits
+        self.assertEqual(rows(), 4)
+
+
 class Config(unittest.TestCase):
     def test_arm_b_gets_an_isolated_home(self):
         with tempfile.TemporaryDirectory() as w:
@@ -183,7 +220,10 @@ class Main(unittest.TestCase):
 
     def test_execute_needs_approval(self):
         os.environ.pop("MESH_AB_APPROVED_RUNS", None)
-        self.assertEqual(self.main(["--execute", "--max-budget-usd", "1"]), 3)
+        self.assertEqual(self.main(["--execute", "--max-budget-usd", "1", "--max-total-usd", "5"]), 3)
+
+    def test_execute_needs_a_campaign_ceiling(self):
+        self.assertEqual(self.main(["--execute", "--max-budget-usd", "1"], {"MESH_AB_APPROVED_RUNS": "99"}), 3)
 
     def test_unsafe_claude_arg_refused(self):
         self.assertEqual(self.main(["--claude-arg=--dangerously-skip-permissions"]), 3)

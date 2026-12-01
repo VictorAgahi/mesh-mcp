@@ -1,0 +1,1 @@
+Before anything else, call the `ask_mesh` tool of the MCP server `mesh-mcp` on the event this question is about (load its schema with ToolSearch if needed). After that, use whatever tools you need to check or complete the answer.

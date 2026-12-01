@@ -108,8 +108,17 @@ def mcp_config(arm, args, task, workdir):
     return path
 
 
+def arm_suffix(arm, args):
+    """Text appended to the prompt of `arm` (`--arm-suffix ARM=FILE`): the forced-use arms D and E."""
+    for spec in getattr(args, "arm_suffix", None) or []:
+        name, _, path = spec.partition("=")
+        if name == arm:
+            return " " + Path(path).read_text().strip()
+    return ""
+
+
 def claude_cmd(arm, args, task, workdir):
-    cmd = [args.claude, "-p", task["prompt"], "--output-format", args.output_format,
+    cmd = [args.claude, "-p", task["prompt"] + arm_suffix(arm, args), "--output-format", args.output_format,
            "--mcp-config", str(mcp_config(arm, args, task, workdir)), "--strict-mcp-config",
            "--permission-mode", args.permission_mode]
     if args.output_format == "stream-json":
@@ -294,7 +303,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tasks")
     ap.add_argument("--results", default="ab-results.jsonl")
-    ap.add_argument("--arms", nargs="+", default=["A", "B"], choices=["A", "B", "C"])
+    ap.add_argument("--arms", nargs="+", default=["A", "B"], choices=["A", "B", "C", "D", "E"])
+    ap.add_argument("--arm-suffix", action="append", metavar="ARM=FILE",
+                    help="text file appended to every prompt of ARM (D and E are B plus a forced-use sentence)")
+    ap.add_argument("--max-total-usd", type=float,
+                    help="campaign ceiling: no run starts once the reported cost in --results reaches it")
     ap.add_argument("--routing-file", help="text of arm C's CLAUDE.md")
     ap.add_argument("--exclude-claude-md", action="append", metavar="PATH",
                     help="an instruction file kept out of every arm (claudeMdExcludes), e.g. the operator's own")
@@ -318,8 +331,8 @@ def main():
         return selftest()
     if not args.tasks:
         ap.error("--tasks is required")
-    if set(args.arms) & {"B", "C"} and not (args.mesh_binary and args.mesh_config):
-        ap.error("arms B and C need --mesh-binary and --mesh-config")
+    if set(args.arms) - {"A"} and not (args.mesh_binary and args.mesh_config):
+        ap.error("every arm but A needs --mesh-binary and --mesh-config")
     if "C" in args.arms and not (args.routing_file and Path(args.routing_file).is_file()):
         ap.error("arm C needs --routing-file")
 
@@ -336,6 +349,8 @@ def main():
 
     print(f"plan: {len(tasks)} tasks x {len(args.arms)} arms x {args.reps} reps = {len(planned)} runs; "
           f"{len(planned) - len(todo)} already in {args.results}; {len(todo)} to execute")
+    if args.max_total_usd:
+        print(f"campaign ceiling: ${args.max_total_usd} (reported cost; checked before each run)")
     if args.max_budget_usd is not None:
         print(f"upper bound: {len(todo)} x ${args.max_budget_usd} = ${len(todo) * args.max_budget_usd:.2f}")
     for r in todo[:12]:
@@ -349,15 +364,23 @@ def main():
     if not args.execute:
         print("dry run: nothing executed (pass --execute and set MESH_AB_APPROVED_RUNS to run)")
         return 0
-    if args.max_budget_usd is None:
-        print("refused: --execute requires --max-budget-usd > 0", file=sys.stderr)
+    if args.max_budget_usd is None or not args.max_total_usd or args.max_total_usd <= 0:
+        print("refused: --execute requires --max-budget-usd > 0 and --max-total-usd > 0", file=sys.stderr)
         return 3
     approved = os.environ.get("MESH_AB_APPROVED_RUNS", "")
     if not approved.isdigit() or int(approved) < len(todo):
         print(f"refused: set MESH_AB_APPROVED_RUNS=<N> with N >= {len(todo)} (got {approved or 'unset'})", file=sys.stderr)
         return 3
+    def spent():
+        rows = [json.loads(l) for l in Path(args.results).read_text().splitlines() if l.strip()]
+        return sum(r.get("cost_usd") or 0 for r in rows)
+
     with open(args.results, "a") as out:
         for i, run in enumerate(todo, 1):
+            if spent() >= args.max_total_usd:
+                print(f"stopped: reported cost ${spent():.2f} reached --max-total-usd {args.max_total_usd}; "
+                      f"{len(todo) - i + 1} runs not started (rerun resumes)", file=sys.stderr)
+                return 4
             row = execute(run, tasks[run["task"]], args)
             out.write(json.dumps(row) + "\n")
             out.flush()
