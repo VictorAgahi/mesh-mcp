@@ -291,6 +291,21 @@ impl CeleryGate {
             || self.names.get(&segs[0]).is_some_and(Import::celery_like)
     }
 
+    /// The stricter proof an app another file imports needs: `Celery(..)` under any alias, or a
+    /// callee named after Celery (`make_celery`). Not every import of `celery.*`, or
+    /// `logger = get_task_logger(..)` would be an app.
+    fn builds_an_app(&self, segs: &[String]) -> bool {
+        let Some(last) = segs.last() else {
+            return false;
+        };
+        has_celery_token(last)
+            || self.names.get(&segs[0]).is_some_and(|i| {
+                i.celery_like()
+                    && (last == "Celery"
+                        || (segs.len() == 1 && i.name.as_deref() == Some("Celery")))
+            })
+    }
+
     /// May `<base>.task` be a Celery task decorator?
     fn base_is_celery(&self, base: &str) -> bool {
         if self.defined.contains(base) || self.ambiguous.contains(base) {
@@ -363,7 +378,7 @@ impl CeleryGate {
             .filter(|(_, values)| {
                 values
                     .iter()
-                    .all(|c| c.as_ref().is_some_and(|s| self.celery_callee(s)))
+                    .all(|c| c.as_ref().is_some_and(|s| self.builds_an_app(s)))
             })
             .map(|(name, _)| name.clone())
             .collect();

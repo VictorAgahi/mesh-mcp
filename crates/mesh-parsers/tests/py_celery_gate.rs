@@ -597,6 +597,23 @@ fn an_app_proven_by_its_defining_file_makes_tasks_and_same_file_producers() {
 }
 
 #[test]
+fn every_way_of_building_an_app_proves_it() {
+    let tasks = "from config import app\n\n@app.task\ndef a():\n    pass\n";
+    for code in [
+        CELERY_APP,
+        "import celery\napp = celery.Celery()\n",
+        "from celery import Celery as C\napp = C()\n",
+        "from flask_setup import make_celery\napp = make_celery(flask)\n",
+    ] {
+        let found = linked(
+            &[("w/ex/config.py", code), ("w/ex/tasks.py", tasks)],
+            "w/ex/tasks.py",
+        );
+        assert_eq!(found, (names(&["a"]), none()), "{code}");
+    }
+}
+
+#[test]
 fn an_app_reached_through_an_imported_module() {
     for (import, task) in [
         ("from .. import celeryconf", "celeryconf.app.task"),
@@ -636,6 +653,12 @@ fn an_imported_app_without_that_proof_is_no_task() {
             "w/ex/config.py",
             "from celery import Celery\napp = Celery()\napp = Flask(__name__)\n",
         ),
+        // something else taken from the celery package
+        (
+            "w/ex/config.py",
+            "from celery.utils.log import get_task_logger\napp = get_task_logger(__name__)\n",
+        ),
+        ("w/ex/config.py", "import celery\napp = celery.group()\n"),
         // a Celery module that is not the one imported
         ("w/other/config.py", CELERY_APP),
         ("w/ex/settings.py", CELERY_APP),

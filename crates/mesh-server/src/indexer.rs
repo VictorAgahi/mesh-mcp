@@ -2147,9 +2147,7 @@ impl WorkspaceIndexer {
         if let Some(props) = frag.props {
             snapshot.property_registry.merge(props, &frag.path);
         }
-        frag.code.link_scs(&snapshot.scs_table, &frag.path);
-        frag.code.link_mediatr(&snapshot.mediatr_table, &frag.path);
-        frag.code.link_celery(&snapshot.celery_table, &frag.path);
+        frag.code.link_workspace(snapshot, &frag.path);
         snapshot
             .config_values
             .note_ref_file(&frag.path, frag.code.has_config_topic());

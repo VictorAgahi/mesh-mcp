@@ -457,6 +457,14 @@ impl FileIndex {
         }
     }
 
+    /// Every link that needs the other files of the workspace. The indexer's fold and the
+    /// `diff_mesh` base comparison both go through here, so neither can miss one.
+    pub fn link_workspace(&mut self, snapshot: &mesh_core::MeshSnapshot, path: &std::path::Path) {
+        self.link_scs(&snapshot.scs_table, path);
+        self.link_mediatr(&snapshot.mediatr_table, path);
+        self.link_celery(&snapshot.celery_table, path);
+    }
+
     /// Registers the waiting MediatR sites the project of `path` binds: a MediatR name needs
     /// its global using, the `AddDomainEvent` convention a project that uses MediatR. The sites
     /// are consumed: a second call adds nothing.

@@ -1166,8 +1166,7 @@ fn run_with(
                 &c.display,
                 base_index,
                 current_index.as_ref(),
-                &snapshot.member_table,
-                (&snapshot.scs_table, &snapshot.mediatr_table),
+                &snapshot,
             );
             diff_facts(&before, &after)
         };
@@ -3178,6 +3177,29 @@ export class UserAdminController extends BaseUserGrpcController {
         repo.write("users/user.grpc-controller.ts", NEST_HANDLER);
         repo.commit("base");
         repo
+    }
+
+    /// A task on an app another file defines is linked on both sides of the comparison: an
+    /// unrelated edit of its file adds no consumer.
+    #[test]
+    fn a_task_on_an_imported_celery_app_is_no_event_change_when_its_file_moves() {
+        const TASKS: &str = "from .conf import app\n\n@app.task\ndef send_mail():\n    pass\n";
+        let repo = TempRepo::new();
+        repo.write(
+            "shop/conf.py",
+            "from celery import Celery\napp = Celery()\n",
+        );
+        repo.write("shop/tasks.py", TASKS);
+        repo.commit("base");
+        repo.write(
+            "shop/tasks.py",
+            &format!("{TASKS}\n\ndef helper():\n    pass\n"),
+        );
+        let state = indexed_state(&repo.root);
+        let out =
+            run_with(&args(Some("main"), None), &state, &repo.runner(), files(20)).expect("diff");
+        assert!(out.text.contains("shop/tasks.py"), "{}", out.text);
+        assert!(!out.text.contains("send_mail"), "{}", out.text);
     }
 
     /// Removing `GetPublicUser`: the subclass call through the inherited
