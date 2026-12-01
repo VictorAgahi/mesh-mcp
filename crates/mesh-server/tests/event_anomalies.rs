@@ -508,11 +508,11 @@ export async function leak(): Promise<void> {{\n\
     ] {
         assert!(!text.contains(secret.as_str()), "{secret} leaked:\n{text}");
     }
-    // The legitimate topic next to them is reported, and a literal topic that is a token is shown
-    // as the redaction marker (the graph keeps it; the report must not print it).
+    // The legitimate topic next to them is reported. The two literal tokens are never
+    // registered (9.0 T31), and the report says so instead of leaving a silent gap.
     assert!(text.contains("`orders.created` [kafka]"), "{text}");
     assert!(
-        text.contains("[REDACTED_SECRET: USE_ENV_OR_LOCAL_FALLBACK]"),
+        text.contains("2 producer / consumer site(s) name their topic with a literal that looks like a credential"),
         "{text}"
     );
 }

@@ -52,6 +52,9 @@ pub(super) struct EventInput {
     /// A changed file declares string constants that differ between the sides while some
     /// indexed site names its topic through a constant.
     pub(super) constants_changed: bool,
+    /// Sites of the changed files (base, working tree) whose topic literal was refused as
+    /// credential-looking: absent from both sides of the comparison.
+    pub(super) refused: (u32, u32),
 }
 
 impl EventInput {
@@ -75,6 +78,8 @@ impl EventInput {
         let base = base.map(linked);
         let current = current.cloned().map(linked);
         let current = current.as_ref();
+        self.refused.0 += base.as_ref().map_or(0, |i| i.credential_topics_refused);
+        self.refused.1 += current.map_or(0, |i| i.credential_topics_refused);
         let has_sites = |i: &FileIndex| !(i.producers.is_empty() && i.consumers.is_empty());
         let capped = |i: &FileIndex| {
             i.inproc_capped
@@ -124,6 +129,14 @@ pub(super) struct EventSection {
     pub(super) notes: Vec<String>,
 }
 
+fn refused_note((base, head): (u32, u32)) -> Option<String> {
+    (base + head > 0).then(|| {
+        format!(
+            "\n*Not compared: {base} base and {head} working-tree site(s) of the changed files name their topic with a literal that looks like a credential. A producer or consumer shown as added or removed may be one of them.*\n"
+        )
+    })
+}
+
 /// The live graph with every file of `input` at its base version, reconciled like a reload.
 fn base_graph(
     live: &ContractGraph,
@@ -159,6 +172,7 @@ pub(super) fn event_report(
         if input.constants_changed {
             head.push_str(CONSTANTS_NOTE);
         }
+        head.extend(refused_note(input.refused));
         return (!head.is_empty()).then(|| EventSection {
             head: format!("\n### Event changes (broker-qualified channels)\n{head}"),
             items: Vec::new(),
@@ -167,6 +181,7 @@ pub(super) fn event_report(
     }
     let (skipped, capped, constants_changed) =
         (input.skipped, input.capped.clone(), input.constants_changed);
+    let refused = refused_note(input.refused);
     if Instant::now() >= deadline {
         return Some(EventSection {
             head: "\n### Event changes\n\n*Not compared: the time budget of this call is spent; narrow `scope`.*\n".into(),
@@ -512,6 +527,7 @@ pub(super) fn event_report(
     if constants_changed {
         notes.push(CONSTANTS_NOTE.to_string());
     }
+    notes.extend(refused);
     if missing > 0 {
         notes.push(format!(
             "\n*{missing} file(s) the live index pruned of call sites lie on a chain at the base: a hop cut through them may be missed.*\n"
@@ -977,8 +993,12 @@ export class ReportListener {
         assert!(!text.contains(&default), "{text}");
         // The listener is seen, its placeholder shown without its default.
         assert!(text.contains("consumes topic `${orders.topic}`"), "{text}");
+        // The token literal is never registered (9.0 T31): the section says so.
         let ev = events(&text);
-        assert!(ev.contains(super::REDACTED), "{ev}");
+        assert!(
+            ev.contains("*Not compared: 0 base and 1 working-tree site(s) of the changed files name their topic with a literal that looks like a credential."),
+            "{ev}"
+        );
     }
 
     /// Hostile input, on a 2 MB stack: a 380 KB file of thousands of distinct topics and a cyclic
@@ -1188,9 +1208,10 @@ export class ReportListener {
     /// name, is a change.
     #[test]
     fn two_redacted_topics_stay_two_facts() {
-        let a: String = ["tok", "_", "1a2b3c4d5e6f7a8b9c"].concat();
-        let b: String = ["tok", "_", "9c8b7a6f5e4d3c2b1a"].concat();
-        let c: String = ["tok", "_", "5e5e5e1a1a1a2b2b2b"].concat();
+        // Random-looking names the extraction gate keeps and the report still redacts.
+        let a: String = ["a3f9", "c1e7", "b2d4"].concat();
+        let b: String = ["9c8b", "7a6f", "5e4d"].concat();
+        let c: String = ["5e5e", "5e1a", "1a2b"].concat();
         let listener = |topics: &[&str]| {
             let mut s = String::from("import { Injectable } from '@nestjs/common';\nimport { OnEvent } from '@nestjs/event-emitter';\n\n@Injectable()\nexport class Secrets {\n");
             for (k, t) in topics.iter().enumerate() {

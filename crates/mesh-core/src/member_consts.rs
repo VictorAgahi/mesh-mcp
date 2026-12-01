@@ -221,6 +221,121 @@ pub fn name_is_printable(value: &str) -> bool {
             })
 }
 
+/// Query or connection-string parameters whose non-empty value is a credential, on top of the
+/// pairs `config_values::connection_secret_spans` knows.
+const SECRET_PARAMS: [&str; 9] = [
+    "token=",
+    "secret=",
+    "apikey=",
+    "api_key=",
+    "api-key=",
+    "sig=",
+    "signature=",
+    "x-amz-credential=",
+    "?key=",
+];
+
+/// Whether a literal written where a topic, queue or subject goes looks like a credential, so it
+/// may never be stored or printed as a name (commandment 5): a URL or DSN with userinfo, a
+/// `password=` / `token=` pair, a vendor token, `Bearer ...`, a weak password, or a value that is
+/// one long random run. It is a deny list, unlike [`name_is_printable`]: a literal is a name
+/// unless it shows a secret, so wildcards (`orders.>`), ARNs, queue URLs without credentials,
+/// `persistent://tenant/ns/topic` and UUID or version suffixes stay. `${KEY}` is a key, not a
+/// value, and is left out of the test.
+///
+/// shortcut: a random key glued to a word (`jobs-<32 hex>`) or shorter than 32 characters with
+/// no vendor prefix stays a name; tighten only with a measured miss.
+pub fn literal_is_credential(literal: &str) -> bool {
+    let value = match crate::config_values::placeholder_spans(literal) {
+        Some(spans) => {
+            let mut out = String::with_capacity(literal.len());
+            let mut last = 0;
+            for (start, end) in spans {
+                out.push_str(&literal[last..start]);
+                last = end;
+            }
+            out.push_str(&literal[last..]);
+            out
+        }
+        None => literal.to_string(),
+    };
+    let lower = value.to_ascii_lowercase();
+    let has_alnum = |s: &str| s.bytes().any(|b| b.is_ascii_alphanumeric());
+
+    url_has_userinfo(&value)
+        || !crate::config_values::connection_secret_spans(&value).is_empty()
+        || SECRET_PARAMS.iter().any(|p| {
+            lower.match_indices(p).any(|(at, _)| {
+                let rest = lower[at + p.len()..].split(['&', ';', ' ']).next();
+                rest.is_some_and(has_alnum)
+            })
+        })
+        || value.contains("-----BEGIN")
+        || value
+            .split(|c: char| c.is_whitespace() || "/:=?&;,@\"'".contains(c))
+            .any(|part| {
+                crate::config_values::has_token_prefix(part)
+                    || (part.len() >= 20
+                        && (part.starts_with("sk-") || part.starts_with("glpat-"))
+                        && part.bytes().any(|b| b.is_ascii_digit()))
+            })
+        || ["bearer ", "bearer_", "basic ", "tok_"].iter().any(|p| {
+            lower
+                .trim_start()
+                .strip_prefix(p)
+                .is_some_and(|rest| rest.len() >= 8 && rest.bytes().any(|b| b.is_ascii_digit()))
+        })
+        || lower
+            .split(['-', '_', '.', ':', '/', '@', ' '])
+            .any(|word| WEAK_SECRET_TOKENS.contains(&word))
+        || is_random_run(&value)
+}
+
+/// `scheme://user:password@host`, `scheme://token@host`, or the scheme-less DSN form
+/// `user:password@host`. An `@` alone (`stock@made.com`) is not one.
+fn url_has_userinfo(value: &str) -> bool {
+    let has_alnum = |s: &str| s.bytes().any(|b| b.is_ascii_alphanumeric());
+    if !value.contains("://") {
+        return value.split_once('@').is_some_and(|(left, host)| {
+            !host.is_empty()
+                && left
+                    .rsplit_once(':')
+                    .is_some_and(|(_, password)| has_alnum(password))
+        });
+    }
+    value.split("://").skip(1).any(|rest| {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if let Some((user, _)) = authority.rsplit_once('@') {
+            return has_alnum(user);
+        }
+        // An unencoded `/` in a password ends the "authority" early: its "port" is then no number.
+        authority.split_once(':').is_some_and(|(_, port)| {
+            !authority.starts_with('[')
+                && !port.bytes().all(|b| b.is_ascii_digit())
+                && rest.contains('@')
+        })
+    })
+}
+
+/// A whole value that is one run of 32+ letters and digits switching between the two six times
+/// or more (a hex or base62 key). `OrderPlacedIntegrationEventV2Handler` and a dashed UUID are
+/// not.
+fn is_random_run(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 32
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'='))
+        && bytes
+            .windows(2)
+            .filter(|w| {
+                w[0].is_ascii_digit() != w[1].is_ascii_digit()
+                    && w.iter().all(u8::is_ascii_alphanumeric)
+            })
+            .count()
+            >= 6
+}
+
 /// Whether an identifier (a type or field name: `SecretsPayload`, `api_key`, `dbPassword`) holds a
 /// credential word once split on case changes, digits and `_` / `-` (9.0 T11). The bare word
 /// `key` alone is not one (`routingKey`, `orderKey` are names); `api` + `key` is.
@@ -595,6 +710,86 @@ impl MemberTable {
 
 #[cfg(test)]
 mod tests {
+    /// Assembled at run time so that no key-shaped literal sits in the repository.
+    fn join(parts: &[&str]) -> String {
+        parts.concat()
+    }
+
+    #[test]
+    fn a_literal_that_shows_a_secret_is_a_credential() {
+        let hex = "9f3a1c7e".repeat(4);
+        let bad = [
+            join(&["postgres", "://", "svc:pw1", "@db/orders"]),
+            join(&["postgres", "://", "svc:p/w", "@db/orders"]),
+            join(&["amqp", "://", "token123", "@broker"]),
+            join(&["queue.", "postgres", "://", "u:p", "@h"]),
+            join(&["svc:pw1", "@db.internal:5432/orders"]),
+            join(&["svc:pw1", "@tcp(db:3306)/orders"]),
+            join(&["jdbc:oracle:thin:scott/tiger", "@//db:1521/x"]),
+            join(&["Server=db;User=a;Pass", "word=pw1"]),
+            join(&["Endpoint=sb://h/;SharedAccess", "Key=abc="]),
+            join(&["https://h/q?to", "ken=abc123"]),
+            join(&["https://h/q?x=1&si", "g=abc123"]),
+            join(&["sk", "_live_", "abcdefgh1234"]),
+            join(&["https://h/hooks/gh", "p_abcdefgh1234"]),
+            join(&["sk-", "proj-abcdefgh12345678"]),
+            join(&["eyJ", "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"]),
+            join(&["Bear", "er abc123def456"]),
+            join(&["Bear", "er_abc123def456"]),
+            join(&["to", "k_abc123def456"]),
+            join(&["hunter", "2-prod"]),
+            join(&["PROD.HUNTER", "2.jobs"]),
+            join(&["-----BEG", "IN PRIVATE KEY"]),
+            hex.clone(),
+            join(&["${HOST}", "postgres", "://", "u:p", "@h"]),
+        ];
+        for value in bad {
+            assert!(super::literal_is_credential(&value), "{value}");
+        }
+    }
+
+    #[test]
+    fn a_legitimate_topic_literal_is_not_a_credential() {
+        let uuid = "orders-3f2a9c1e-7b4d-4a8e-9c1f-2d6b8a0e5f13";
+        let glued = format!("reply-{}", "9f3a1c7e".repeat(4));
+        for value in [
+            "orders.created",
+            "orders.v2",
+            "orders.shard00123",
+            "orders.>",
+            ">",
+            "user.#",
+            "library-event s",
+            "stock@made.com",
+            uuid,
+            "3f2a9c1e-7b4d-4a8e-9c1f-2d6b8a0e5f13",
+            glued.as_str(),
+            "OrderPlacedIntegrationEventV2Handler",
+            "ordersServiceV2ProcessingQueue",
+            "arn:aws:sns:us-east-1:123456789012:orders.fifo",
+            "https://sqs.us-east-1.amazonaws.com/123456789012/orders",
+            "http://localhost:4566/000000000000/orders",
+            "persistent://public/default/orders",
+            "redis://localhost:6379",
+            "nats://[::1]:4222",
+            "password-reset-jobs",
+            "secretary-jobs",
+            "token",
+            "token-refreshed",
+            "bearer_token_events",
+            "tok_created",
+            "risk-assessment-events",
+            "sk-orders",
+            "${DB_PASSWORD}",
+            "${kafka.topic.password}",
+            "amqp://${USER}:${PASS}@${HOST}",
+            "https://h/q?token=${TOKEN}",
+            "user:{id}",
+            "",
+        ] {
+            assert!(!super::literal_is_credential(value), "{value}");
+        }
+    }
 
     /// 9.0 T8d: a credential word inside a separator-less key is refused; a plain key and an
     /// ordinary word that holds one are not.

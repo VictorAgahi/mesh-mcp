@@ -164,7 +164,7 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// v35: collection-typed Axon arguments and C# `using` aliases no longer name an event (review of v32 and v34).
 /// v36: Kafka Streams sources and sinks (9.0 T30): `StreamsBuilder.stream` / `table` /
 /// `globalTable` and `KStream.to` / `through` in Java and Kotlin.
-const SCHEMA_VERSION: u8 = 36;
+const SCHEMA_VERSION: u8 = 37;
 
 /// How long a cache statement waits for another connection's lock (other processes of the
 /// same workspace share the database) before failing with `SQLITE_BUSY`.

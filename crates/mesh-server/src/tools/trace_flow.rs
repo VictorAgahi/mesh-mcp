@@ -204,7 +204,10 @@ impl McpTool for TraceFlowTool {
         let mut trace = graph.trace_flow(entry, direction, bounds, &hide);
         trace.target = CompactStr::new(target);
         let offset = args.offset.unwrap_or(0) as usize;
-        let text = MarkdownFormatter::format_flow_trace(&trace, &state.allowed_roots, offset);
+        let mut text = MarkdownFormatter::format_flow_trace(&trace, &state.allowed_roots, offset);
+        if let Some(note) = snapshot.health.credential_gap_note() {
+            text.push_str(&format!("\n*{note}.*\n"));
+        }
         let text = if kind == EntryKind::Topic || kind == EntryKind::Auto {
             crate::tools::analyze_impact::with_literal_clash_note(text, graph, target)
         } else {

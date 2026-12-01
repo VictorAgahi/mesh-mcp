@@ -243,23 +243,6 @@ pub(crate) fn scan(tree: &Tree, content: &str, java: bool) -> Scan {
     found
 }
 
-/// `name` with every `${KEY}` replaced by a plain letter: a configuration key is not a value, so
-/// the secret check reads only the text written around it.
-fn outside_placeholders(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    let mut rest = name;
-    while let Some(start) = rest.find("${") {
-        let Some(end) = rest[start..].find('}') else {
-            break;
-        };
-        out.push_str(&rest[..start]);
-        out.push('k');
-        rest = &rest[start + end + 1..];
-    }
-    out.push_str(rest);
-    out
-}
-
 impl<'s> Reader<'s> {
     fn text(&self, node: Node) -> &'s str {
         node.utf8_text(self.source).unwrap_or("")
@@ -721,11 +704,10 @@ impl<'s> Reader<'s> {
         }?;
         // Usable is judged without a placeholder's default, which may be anything.
         let bare = mesh_core::config_values::strip_placeholder_defaults(&name);
-        // A connection string or a token written where a topic goes never reaches the graph.
-        let usable = !bare.is_empty()
-            && !bare.contains("#{")
-            && !bare.chars().any(char::is_whitespace)
-            && mesh_core::member_consts::name_is_printable(&outside_placeholders(&bare));
+        // A connection string or a token is dropped and counted by the shared gate
+        // (`FileIndex::refuse_credential_topics`).
+        let usable =
+            !bare.is_empty() && !bare.contains("#{") && !bare.chars().any(char::is_whitespace);
         usable.then_some(name)
     }
 

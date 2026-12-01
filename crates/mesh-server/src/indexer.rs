@@ -746,6 +746,7 @@ impl WorkspaceIndexer {
             health.record_inproc(frag.code.inproc_capped);
             health.record_const(frag.code.const_capped);
             health.record_declared(frag.code.declared_capped, frag.code.declared_unread);
+            health.credential_topics_refused += frag.code.credential_topics_refused as usize;
             health.record_jvm_brokers(frag.code.jvm_brokers_capped);
             health.record_py_brokers(frag.code.py_brokers_capped);
             health.record_go_brokers(frag.code.go_brokers_capped);
