@@ -331,3 +331,16 @@ class Outer2 {
 "#;
     assert_eq!(sites(&index("A.kt", kotlin)), vec![]);
 }
+
+/// A single-type import of the owner's name: outside the type that nests the local one, the name
+/// means the imported class, whose constants this file does not hold (9.0 T32).
+#[test]
+fn an_imported_owner_name_resolves_no_local_constant() {
+    let java = r#"package x;
+import com.lib.Topics;
+import org.apache.kafka.streams.StreamsBuilder;
+class A { static class Topics { static final String ORDERS = "a-orders"; } }
+class B { void f(StreamsBuilder b) { b.stream(Topics.ORDERS); } }
+"#;
+    assert_eq!(sites(&index("A.java", java)), vec![]);
+}

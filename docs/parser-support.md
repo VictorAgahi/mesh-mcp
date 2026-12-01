@@ -1206,8 +1206,8 @@ calls that visibly starts from one, or from a `KTable` or a grouped stream. A ca
 **Names**: a plain string literal, a same-file string constant (Java `final String` field, Kotlin top-level, `object`,
 companion or class `val`) that passes the shared constant-name rule, or a Java `@Value("${key}")` field or parameter
 declared `String` (its default follows [3.6](#36-config-driven-topics)). A collection or future never names a topic.
-`Owner.NAME` is read by the owner's simple name, so when two types of a file share it, neither
-resolves (9.0 T32).
+`Owner.NAME` is read by the owner's simple name, so it does not resolve when two types of the file
+share that name, or when the file also imports a class of that name (9.0 T32).
 Anything else registers nothing and is not counted, so **absence of a site is not evidence**: this includes
 MicroProfile / Quarkus `@ConfigProperty`, Kotlin `@Value`, local variables, method parameters, concatenations and
 `Pattern` subscriptions.

@@ -702,6 +702,7 @@ impl<'s> Reader<'s> {
                 } else if owner.kind() == "identifier"
                     && self.lookup(self.text(owner)).is_none()
                     && !self.repeated_types.contains(self.text(owner))
+                    && !self.imports.contains_key(self.text(owner))
                 {
                     let key = format!("{}.{member}", self.text(owner));
                     self.qualified.get(&key)?.clone()
