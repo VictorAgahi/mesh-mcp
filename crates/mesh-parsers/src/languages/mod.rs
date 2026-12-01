@@ -1,3 +1,4 @@
+mod axon;
 mod call_support;
 pub mod cpp;
 mod cs_brokers;
@@ -1421,7 +1422,7 @@ impl PolyglotIndexer {
                 out.calls_skipped_path = !with_calls;
                 if let Some((
                     (((nodes, dependencies, producers, rpc_calls), calls), payload),
-                    (inproc, brokers),
+                    (inproc, brokers, axon_facts),
                 )) = parsed!(|tree| {
                     (
                         (
@@ -1440,6 +1441,7 @@ impl PolyglotIndexer {
                         (
                             inproc_java::scan(tree, content),
                             jvm_brokers::scan(tree, content),
+                            axon::scan(tree, content, true),
                         ),
                     )
                 }) {
@@ -1458,6 +1460,8 @@ impl PolyglotIndexer {
                     // Spring application events and schedules, tagged `InProc` before the
                     // Kafka default below reaches them.
                     inproc_java::apply(inproc, &mut out);
+                    // Axon commands and events, `InProc` too.
+                    axon::apply(axon_facts, &mut out, &Arc::from(file_path), repo_id);
                     // RabbitMQ, JMS, SQS / SNS, Redis, NATS and Pub/Sub (9.0 T8a), each under its
                     // own broker.
                     jvm_brokers::apply(brokers, &mut out);
@@ -1736,9 +1740,12 @@ impl PolyglotIndexer {
                 }
             }
             LanguageKind::Kotlin => {
-                if let Some((nodes, relations)) = parsed!(|tree| {
-                    kotlin::KotlinExtractor::extract_with_relations(
-                        file_path, content, repo_id, tree,
+                if let Some(((nodes, relations), axon_facts)) = parsed!(|tree| {
+                    (
+                        kotlin::KotlinExtractor::extract_with_relations(
+                            file_path, content, repo_id, tree,
+                        ),
+                        axon::scan(tree, content, false),
                     )
                 }) {
                     for (i, node) in nodes.iter().enumerate() {
@@ -1753,6 +1760,7 @@ impl PolyglotIndexer {
                         out.consumers.push((i, topic));
                     }
                     out.nodes = nodes;
+                    axon::apply(axon_facts, &mut out, &Arc::from(file_path), repo_id);
                     out.tag_brokers(Broker::Kafka);
                 }
             }
