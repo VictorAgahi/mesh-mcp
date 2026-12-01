@@ -1,0 +1,2 @@
+### Added
+- Spring Cloud Stream (Java and Kotlin): functional `@Bean` functions, `StreamBridge.send` and `@StreamListener` / `@SendTo` are joined to the binding `destination` of their own module (`application*` / `bootstrap*` files), with the broker from the binder. Beans are gated on the module's Spring Cloud Stream dependency or configuration; profile overrides never win silently; unbound beans and runtime-built names are counted in `doctor` and `event_anomalies`. A change to a `pom.xml` or `build.gradle` now triggers a reload. Cache schema 33.

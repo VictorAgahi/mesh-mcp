@@ -340,3 +340,17 @@ async fn no_configuration_secret_reaches_the_graph_a_tool_or_the_cache() {
     }
     assert!(!seen.contains("broker.internal") && !stored.contains("broker.internal"));
 }
+
+#[test]
+fn the_per_file_cap_is_counted() {
+    let sends: String = (0..257)
+        .map(|i| format!("    bridge.send(\"b{i}-out-0\", o);\n"))
+        .collect();
+    let source = format!(
+        "import org.springframework.cloud.stream.function.StreamBridge;\nclass Send {{\n  StreamBridge bridge;\n  void go(Object o) {{\n{sends}  }}\n}}\n"
+    );
+    let index =
+        mesh_parsers::PolyglotIndexer::extract(Path::new("src/main/java/Send.java"), &source, 0);
+    assert_eq!(index.scs.sites.len(), 256);
+    assert!(index.scs.capped);
+}

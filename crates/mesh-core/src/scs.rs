@@ -1009,4 +1009,26 @@ mod tests {
             .collect();
         assert_eq!(topics, ["${scs.unreadable.up-in-0}", "${OUT}"]);
     }
+
+    #[test]
+    fn the_module_cap_is_counted_and_build_files_reload() {
+        let text: String = (0..1025)
+            .map(|i| format!("spring.cloud.stream.bindings.b{i}-in-0.destination=t\n"))
+            .collect();
+        let t = table(vec![
+            ("/w/m/pom.xml", Some(ScsFile::Build(ScsBuild::default()))),
+            (
+                "/w/m/src/main/resources/application.properties",
+                config("application.properties", &text),
+            ),
+        ]);
+        assert_eq!(t.stats().modules_capped, 1);
+        for name in ["pom.xml", "build.gradle", "build.gradle.kts"] {
+            let path = Path::new("/w/m").join(name);
+            assert!(crate::FileWatcherService::is_relevant_path(&path), "{name}");
+        }
+        assert!(!crate::FileWatcherService::is_relevant_path(Path::new(
+            "/w/m/other.xml"
+        )));
+    }
 }

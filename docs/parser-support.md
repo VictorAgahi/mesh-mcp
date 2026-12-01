@@ -46,6 +46,7 @@ type checker behind any of them.
 | Go brokers (RabbitMQ, NATS, Redis, SQS / SNS, Pub/Sub) | events and chain entries | [3.9](#39-go-brokers) |
 | C# brokers (MassTransit, NServiceBus, Azure Service Bus) | events and chain entries | [3.12](#312-c-brokers) |
 | Axon Framework (Java, Kotlin) | commands and events | [3.14](#314-axon-framework-java-and-kotlin) |
+| Spring Cloud Stream (Java, Kotlin) | bindings joined to their destination per module | [3.15](#315-spring-cloud-stream-java-and-kotlin) |
 
 ---
 
@@ -122,7 +123,7 @@ a convention, and a convention the table lacks is invisible.
 | gRPC | `*ImplBase` servers, `@GrpcService`, `newBlockingStub` / `newStub` / `newFutureStub` clients |
 | Events | `@KafkaListener` (consumers), `send` on a Kafka producer (below); a topic written `"${a.b}"` / `"${a.b:default}"`, or a field or parameter injected with `@Value("${a.b}")` and passed to `send`, is resolved against `application*.yml` / `.properties` and the other configuration files of section 3.6 |
 | Other brokers | RabbitMQ, JMS, SQS / SNS, Redis, NATS and Google Pub/Sub, each under its own broker key: [3.7](#37-jvm-brokers-in-java) |
-| In-process events | `@EventListener`, `@TransactionalEventListener`, `ApplicationListener<E>`, `publishEvent(new E(...))`, `@Scheduled`: [3.5](#35-in-process-buses-and-schedules); Axon commands and events: [3.14](#314-axon-framework-java-and-kotlin) |
+| In-process events | `@EventListener`, `@TransactionalEventListener`, `ApplicationListener<E>`, `publishEvent(new E(...))`, `@Scheduled`: [3.5](#35-in-process-buses-and-schedules); Axon commands and events: [3.14](#314-axon-framework-java-and-kotlin); Spring Cloud Stream bindings: [3.15](#315-spring-cloud-stream-java-and-kotlin) |
 | HTTP | Spring MVC mappings, JAX-RS annotations |
 
 Kafka producers are found by the TYPE of the receiver, not its name (9.0 T21). A call `x.send(...)` is
@@ -248,7 +249,7 @@ no import resolution through build systems (CMake, Bazel).
 | :--- | :--- | :--- |
 | Declarations | classes, objects, interfaces, functions | classes, interfaces, methods |
 | Imports | not extracted | not extracted |
-| Events | Spring `@KafkaListener`; `kafka-clients` `.subscribe` / `.send` / `.produce`; string defaults resolved; Axon commands and events ([3.14](#314-axon-framework-java-and-kotlin)) | Confluent.Kafka producers and consumers, **string literal topics only** (a variable argument records nothing rather than the variable's name); MassTransit, NServiceBus and Azure Service Bus ([3.12](#312-c-brokers)) |
+| Events | Spring `@KafkaListener`; `kafka-clients` `.subscribe` / `.send` / `.produce`; string defaults resolved; Axon commands and events ([3.14](#314-axon-framework-java-and-kotlin)); Spring Cloud Stream bindings ([3.15](#315-spring-cloud-stream-java-and-kotlin)) | Confluent.Kafka producers and consumers, **string literal topics only** (a variable argument records nothing rather than the variable's name); MassTransit, NServiceBus and Azure Service Bus ([3.12](#312-c-brokers)) |
 | HTTP | Spring annotations | ASP.NET attributes (`[ApiController]`, `[HttpGet("/x")]`) |
 | gRPC | `@GrpcService` classes are tagged; no clients | none |
 
@@ -1048,6 +1049,70 @@ is read.
   holds commands, `apply` calls and sourcing handlers in one file, so such `heuristic` hops (and cycles made of them)
   are not evidence that a handler publishes that event.
 - Bounds: the in-process cap of 3.5 (2,000 sites per file), counted in `IndexHealth::files_inproc_capped`.
+
+### 3.15 Spring Cloud Stream (Java and Kotlin)
+
+A functional bean names no topic: the framework binds it to `<name>-in-<n>` / `<name>-out-<n>`, and the binding's
+`destination` in the configuration is the topic. The source and the configuration are joined **per module**.
+
+**Module**: the nearest directory above a file that holds a `pom.xml`, `build.gradle` or `build.gradle.kts`; without
+one, the directory above `src/main`. Bindings never cross modules. Test source sets (`src/*test*`) emit nothing and
+their configuration is ignored.
+
+| Site | Role | Binding |
+| :--- | :--- | :--- |
+| `@Bean` returning `java.util.function.Consumer` / `BiConsumer` (imported or qualified) or a Kotlin `(T) -> Unit` | consumer | `<bean>-in-0` (`-in-1` for two inputs; curried functions add inputs) |
+| `@Bean` returning `Supplier` / `() -> T` | producer | `<bean>-out-0` |
+| `@Bean` returning `Function` / `BiFunction` / `(T) -> R` | both; a `Mono<Void>` or `Void` output is none | `<bean>-in-0`, `<bean>-out-0`; further `-in-N` / `-out-N` only when the configuration names them (`KStream[]` outputs) |
+| `StreamBridge.send("x", ..)` on a name every declaration of which in the file is a `StreamBridge` | producer | `x` |
+| `@StreamListener("x")` or its `@Input("x")` parameters; its `@SendTo("y")` | consumer; producer | `x`; `y` |
+
+`@Bean("name")` renames the bean. A name may be a literal, a `String` constant of the same file, or `Sink.INPUT` /
+`Source.OUTPUT` / `Processor.INPUT` / `Processor.OUTPUT`.
+
+**Gate** (functional beans): the module's own build file declares a Spring Cloud Stream artifact outside test scope
+(`dependencyManagement`, plugins, exclusions and test binders do not count), or its configuration sets
+`spring.cloud.stream.*`. A `StreamBridge` or `@StreamListener` site is gated by its import instead.
+
+**Which beans are bound** follows the framework: the beans `spring.cloud.function.definition` names (a composition
+`a|b` is one binding `ab`: its input is `a`'s, its output `b`'s; `spring.cloud.stream.function.bindings.*` renames
+apply). Without a definition, the module's only functional bean; with several, only those with a configured
+destination (`heuristic`). The others are not linked and are **counted** (`mesh-mcp doctor`, `event_anomalies`): the
+definition may be set outside the repository.
+
+**Destination**, from `application*` / `bootstrap*` `.yml`, `.yaml`, `.properties` of the module, with every document
+of a multi-document yaml:
+
+| Configuration says | Topic | Confidence |
+| :--- | :--- | :--- |
+| one value in a default document, no profile changes it | that value (a comma list is one topic each) | `exact` |
+| several values (a `-profile` file, a later or `on-profile` document, two default files) | **every** value | `heuristic` |
+| a value in a profile only | that value and the binding name | `heuristic` |
+| nothing | the binding name (the framework default; the environment may override it) | `heuristic` |
+| a value that is not a printable name (URL, token, credential-shaped) | `${scs.unreadable.<binding>}`, an unresolved topic | `heuristic` |
+
+A `${KEY}` destination goes through the rules of [3.6](#36-config-driven-topics), including the placeholder default
+policy; as there, `KEY` is looked up in the whole workspace's configuration, not only the module's.
+
+**Broker**: the binding's `binder` (or `default-binder`) and its `binders.<name>.type`; else the one binder
+dependency of the module; else unknown, and the site then joins every broker's channel of its topic, `heuristic`.
+
+**Secrets**: from these files only destinations that pass the printable-name rules, binding and function
+identifiers, and binder types are kept. No URL, password, JAAS entry or group name is read into the graph.
+
+**You will not get**: a class that implements `Function` or `Consumer`; a bean returning a custom subtype;
+`@Input` / `@Output` declarations of a binding interface (declarations, not sends); `source.output().send(..)`;
+`getStreamBridge().send(..)` and a bridge the file does not declare; the
+`spring.cloud.stream.sendto.destination` header; `spring.cloud.stream.function.routing`; a `functionRouter`;
+dependencies inherited from a parent POM or a Gradle `subprojects` block or version catalog (the module is then
+gated only by its configuration); configuration outside the module (config server, environment, a shared module).
+`diff_mesh` resolves both versions of a source file with the **working tree's** module configuration, so a changed
+destination alone does not show as an event change.
+
+**Bounds**: 256 sites per file and 1,024 binding entries per configuration file and per module; files and modules
+cut are counted, as are `send` names built at runtime. Also, uncounted: binding indices above `-in-15` / `-out-15`
+are not read, nor are functions curried more than 8 deep, binding names over 200 characters, or a later yaml document
+that does not parse. A destination listing more than 8 names is `${scs.unreadable.<binding>}`.
 
 ## 4. What every level shares
 
