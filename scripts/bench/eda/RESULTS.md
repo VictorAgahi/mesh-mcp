@@ -46,3 +46,22 @@ was not verified. The recall figure is low because most idioms of these reposito
 
 Volontariapp (own project, real config, `eda_unresolved_share.py`): 136 topics, no producer 82 (60.3 %), no consumer 31 (22.8 %): identical to
 the phase 5 measurement; T20 and T21 do not touch that TypeScript workspace.
+
+## 30 repositories, p9/base `35d33bc` (run `D-35d33bc`, 2026-12-01)
+
+The corpus grew from 16 to 30 repositories (pilot of 5, batch of 9; `split` fixed before cloning) and the truth scan was fixed
+(`notes/`). The production sites of the first 16 did not change.
+
+| Group | No recipes | With `recipes/` |
+| :-- | --: | --: |
+| First 16 (frameworks, in-house buses) | 22/704 (3.1 %) | 57/704 (8.1 %) |
+| 14 added | 137/312 (43.9 %) | 137/312 (no recipe written for them) |
+| 14 added without `nats.java` | 60/117 (51.3 %) | 60/117 |
+| All 30 | 159/1016 (15.6 %) | 194/1016 (19.1 %) |
+
+Per topic (`linked_topics.py D-35d33bc`): 182 literal topics, 67 with both ends in the truth; mesh-mcp sees 73 and reports both ends for 17
+(77 and 17 with recipes). Held-out is 97/229, but 195 of those 229 sites are the `nats.java` library: without it, 20/34, and those 20 all
+come from one NestJS CQRS repository (the three other held-out repositories: 0/14). The added repositories do not show that a "typical
+project" reaches 51 %: it depends on the library (NestJS CQRS 100 % and 71 %, Spring AMQP 79 %, aiokafka 62 %, Python Kafka with variable topics 0 %).
+
+Recipes cover only two repositories: ftgo (62 lines of TOML, 48 without comments and blanks) and eventuate (78, 60). The configuration curve (step E) is not measured further.
