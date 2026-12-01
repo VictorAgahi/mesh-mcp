@@ -352,5 +352,103 @@ fn the_per_file_cap_is_counted() {
     let index =
         mesh_parsers::PolyglotIndexer::extract(Path::new("src/main/java/Send.java"), &source, 0);
     assert_eq!(index.scs.sites.len(), 256);
-    assert!(index.scs.capped);
+    assert_eq!(index.scs.dropped, 1);
+}
+
+#[test]
+fn a_bean_name_is_resolved_or_counted_never_the_method_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    write(&root, "a/pom.xml", POM);
+    write(
+        &root,
+        "a/src/main/java/App.java",
+        &UPPER.replace(
+            "@Bean\n",
+            "static final String NAME = \"realname\";\n  @Bean(name = NAME)\n",
+        ),
+    );
+    write(
+        &root,
+        &format!("a/{RES}"),
+        "spring.cloud.stream:\n  bindings:\n    realname-in-0.destination: real-topic\n    upper-in-0.destination: wrong-topic\n",
+    );
+    let state = state_for(&root);
+    assert_eq!(
+        rows(&state),
+        [
+            row("a/App.java", "pub", "realname-out-0", "heuristic"),
+            row("a/App.java", "sub", "real-topic", "exact"),
+        ]
+    );
+
+    // Another file's constant, and a function type curried twelve levels deep.
+    let other = UPPER.replace("@Bean\n", "@Bean(name = Names.UPPER)\n");
+    write(&root, "a/src/main/java/App.java", &other);
+    let deep = format!("{}String{}", "Function<String, ".repeat(12), ">".repeat(12));
+    write(
+        &root,
+        "a/src/main/java/Deep.java",
+        &UPPER
+            .replace("Function<String, String>", &deep)
+            .replace("App", "Deep"),
+    );
+    let state = state_for(&root);
+    assert_eq!(rows(&state), []);
+    assert_eq!(state.snapshot().health.scs.beans_unread, 2);
+}
+
+#[tokio::test]
+async fn an_oversized_configuration_is_unknown_not_absent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    write(&root, "a/pom.xml", POM);
+    write(&root, "a/src/main/java/App.java", UPPER);
+    let small = destinations("real.in", "real.out");
+    write(&root, &format!("a/{RES}"), &small);
+    let state = state_for(&root);
+    WorkspaceIndexer::reload(&state);
+    let read = [
+        row("a/App.java", "pub", "real.out", "exact"),
+        row("a/App.java", "sub", "real.in", "exact"),
+    ];
+    assert_eq!(rows(&state), read);
+
+    let big = format!("{small}{}", "# padding padding padding\n".repeat(16_000));
+    write(&root, &format!("a/{RES}"), &big);
+    let unread = [
+        row(
+            "a/App.java",
+            "pub",
+            "${scs.unreadable.upper-out-0}",
+            "heuristic",
+        ),
+        row(
+            "a/App.java",
+            "sub",
+            "${scs.unreadable.upper-in-0}",
+            "heuristic",
+        ),
+    ];
+    for cold in [false, true] {
+        let state = if cold {
+            state_for(&root)
+        } else {
+            WorkspaceIndexer::reload_paths(&state, &[root.join("a").join(RES)]);
+            state.clone()
+        };
+        assert_eq!(rows(&state), unread, "cold={cold}");
+        assert_eq!(state.snapshot().health.scs.configs_unread, 1);
+        let answer = ToolRegistry::call_tool("event_anomalies", json!({}), state)
+            .await
+            .unwrap();
+        let text = answer["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("1 configuration file(s) not read"), "{text}");
+    }
+
+    // The very same small bytes come back: they count as a change again.
+    write(&root, &format!("a/{RES}"), &small);
+    WorkspaceIndexer::reload_paths(&state, &[root.join("a").join(RES)]);
+    assert_eq!(rows(&state), read);
+    assert_eq!(state.snapshot().health.scs.configs_unread, 0);
 }

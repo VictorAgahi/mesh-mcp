@@ -17,6 +17,9 @@
 //! - **Destination**: one value in the default documents that no profile changes is `exact`.
 //!   Otherwise every candidate is emitted `heuristic`: a profile never wins silently. With no
 //!   destination the topic is the binding name (the framework default), `heuristic`.
+//! - **Cut configuration**: when a cap dropped entries of a module, or one of its
+//!   configuration files was not read (size, binary, read error), a binding with no
+//!   destination left is unresolved, never the framework default, and nothing is `exact`.
 //! - **Broker**: the binding's binder, else the module's only binder dependency, else unknown.
 //!
 //! Secrets (commandment 5): of a configuration file only destinations that pass the printable
@@ -76,13 +79,16 @@ pub struct ScsSource {
     /// `StreamBridge.send` / `@StreamListener` / `@SendTo` names that are not a readable
     /// literal or same-file constant.
     pub unresolved: u32,
-    /// The per-file site cap dropped sites.
-    pub capped: bool,
+    /// Functional beans whose name is not statically readable, or whose curried type is
+    /// deeper than the reader goes.
+    pub beans_unread: u32,
+    /// Sites the per-file cap dropped.
+    pub dropped: u32,
 }
 
 impl ScsSource {
     pub fn is_empty(&self) -> bool {
-        self.sites.is_empty() && self.unresolved == 0 && !self.capped
+        self.sites.is_empty() && self.unresolved == 0 && self.beans_unread == 0 && self.dropped == 0
     }
 }
 
@@ -118,7 +124,8 @@ pub struct ScsConfig {
     /// `(from a profile, fact)`.
     facts: Vec<(bool, Fact)>,
     uses_stream: bool,
-    capped: bool,
+    /// Entries the cap dropped.
+    dropped: u32,
 }
 
 /// What one file contributes to its module.
@@ -126,10 +133,14 @@ pub struct ScsConfig {
 pub enum ScsFile {
     Build(ScsBuild),
     Config(ScsConfig),
+    /// A configuration file that was refused (size, binary, read error): whatever it binds
+    /// is unknown, which is not the same as nothing.
+    UnreadConfig,
     Source {
         beans: Vec<CompactStr>,
         unresolved: u32,
-        capped: bool,
+        beans_unread: u32,
+        dropped: u32,
     },
 }
 
@@ -145,7 +156,8 @@ impl ScsFile {
                 })
                 .collect(),
             unresolved: source.unresolved,
-            capped: source.capped,
+            beans_unread: source.beans_unread,
+            dropped: source.dropped,
         })
     }
 }
@@ -447,7 +459,7 @@ pub fn read_config(
             config.uses_stream |= key.starts_with("spring.cloud.stream.");
             for fact in config_fact(key, value, policy) {
                 if config.facts.len() >= MAX_BINDINGS_PER_MODULE {
-                    config.capped = true;
+                    config.dropped = config.dropped.saturating_add(1);
                 } else {
                     config.facts.push((profile, fact));
                 }
@@ -477,7 +489,12 @@ struct Module {
     binding_binders: BTreeMap<String, String>,
     binder_types: BTreeMap<String, Option<Broker>>,
     default_binder: Option<String>,
+    /// A cap dropped something of this module.
     capped: bool,
+    /// Configuration entries were dropped or not read: a destination may be missing.
+    cut: bool,
+    /// The module has functional beans that are not in `beans`.
+    hidden_beans: bool,
 }
 
 /// What the graph could not read, over the whole workspace.
@@ -487,8 +504,12 @@ pub struct ScsStats {
     /// no `spring.cloud.function.definition`, no configured destination.
     pub beans_unbound: usize,
     pub names_unresolved: usize,
+    pub beans_unread: usize,
     pub files_capped: usize,
+    pub sites_dropped: usize,
     pub modules_capped: usize,
+    pub entries_dropped: usize,
+    pub configs_unread: usize,
 }
 
 /// A site resolved to one topic.
@@ -607,13 +628,21 @@ impl ScsTable {
         let mut modules: BTreeMap<PathBuf, Module> = BTreeMap::new();
         let mut stats = ScsStats::default();
         for (path, file) in &self.files {
-            if let ScsFile::Source {
-                unresolved, capped, ..
-            } = file
-            {
-                if !self.in_test_source_set(path) {
-                    stats.names_unresolved += *unresolved as usize;
-                    stats.files_capped += usize::from(*capped);
+            if !self.in_test_source_set(path) {
+                match file {
+                    ScsFile::Source {
+                        unresolved,
+                        beans_unread,
+                        dropped,
+                        ..
+                    } => {
+                        stats.names_unresolved += *unresolved as usize;
+                        stats.beans_unread += *beans_unread as usize;
+                        stats.files_capped += usize::from(*dropped > 0);
+                        stats.sites_dropped += *dropped as usize;
+                    }
+                    ScsFile::UnreadConfig => stats.configs_unread += 1,
+                    _ => {}
                 }
             }
             let Some(dir) = self.module_dir(path) else {
@@ -622,8 +651,17 @@ impl ScsTable {
             let module = modules.entry(dir).or_default();
             match file {
                 ScsFile::Build(build) => module.build.merge(build),
-                ScsFile::Source { beans, .. } => module.beans.extend(beans.iter().cloned()),
-                ScsFile::Config(config) => module.add(config),
+                ScsFile::Source {
+                    beans,
+                    beans_unread,
+                    dropped,
+                    ..
+                } => {
+                    module.beans.extend(beans.iter().cloned());
+                    module.hidden_beans |= *beans_unread > 0 || *dropped > 0;
+                }
+                ScsFile::Config(config) => stats.entries_dropped += module.add(config),
+                ScsFile::UnreadConfig => module.cut = true,
             }
         }
         let declared: BTreeMap<PathBuf, ScsBuild> = modules
@@ -640,7 +678,7 @@ impl ScsTable {
         }
         for module in modules.values() {
             stats.modules_capped += usize::from(module.capped);
-            if module.gated() && module.definitions.is_empty() && module.beans.len() > 1 {
+            if module.gated() && module.definitions.is_empty() && !module.single_bean() {
                 stats.beans_unbound += module
                     .beans
                     .iter()
@@ -703,9 +741,10 @@ impl ScsTable {
 }
 
 impl Module {
-    fn add(&mut self, config: &ScsConfig) {
+    /// How many configuration entries were dropped, by the file's cap or the module's.
+    fn add(&mut self, config: &ScsConfig) -> usize {
         self.configured |= config.uses_stream;
-        self.capped |= config.capped;
+        let mut dropped = config.dropped as usize;
         let mut entries: usize = self
             .destinations
             .values()
@@ -715,7 +754,7 @@ impl Module {
             match fact {
                 Fact::Destination(binding, destination) => {
                     if entries >= MAX_BINDINGS_PER_MODULE {
-                        self.capped = true;
+                        dropped += 1;
                         continue;
                     }
                     entries += 1;
@@ -726,6 +765,7 @@ impl Module {
                         &mut values.base
                     };
                     if set.len() >= MAX_VALUES_PER_BINDING && !set.contains(destination) {
+                        // This binding keeps its other values: nothing else is unknown.
                         self.capped = true;
                     } else {
                         set.insert(destination.clone());
@@ -746,6 +786,13 @@ impl Module {
                 Fact::DefaultBinder(binder) => self.default_binder = Some(binder.clone()),
             }
         }
+        self.capped |= dropped > 0;
+        self.cut |= dropped > 0;
+        dropped
+    }
+
+    fn single_bean(&self) -> bool {
+        self.beans.len() == 1 && !self.hidden_beans
     }
 
     fn gated(&self) -> bool {
@@ -777,7 +824,7 @@ impl Module {
                     roles.push((parts.concat(), first, last, !in_base));
                 }
             }
-        } else if self.beans.len() == 1 {
+        } else if self.single_bean() {
             roles.push((name.to_string(), true, true, false));
         } else if self.configured_bean(name) {
             roles.push((name.to_string(), true, true, true));
@@ -823,27 +870,33 @@ impl Module {
 
     fn link(&self, at: usize, producer: bool, binding: &str, weak: bool, links: &mut Vec<ScsLink>) {
         let mut topics: Vec<(String, bool)> = Vec::new();
+        // A visible placeholder nothing sets: unresolved, never the binding name.
+        let unreadable = || format!("${{scs.unreadable.{binding}}}");
+        // The framework default. Not `exact`: a destination may come from outside the
+        // module (environment, command line, config server). In a cut module it may be
+        // in what was not read.
+        let default = || {
+            if self.cut {
+                unreadable()
+            } else {
+                binding.to_string()
+            }
+        };
         match self.destinations.get(binding) {
-            // The framework default. Not `exact`: a destination may come from outside the
-            // module (environment, command line, config server).
-            None => topics.push((binding.to_string(), true)),
+            None => topics.push((default(), true)),
             Some(values) => {
                 let all: BTreeSet<&Destination> =
                     values.base.iter().chain(&values.profile).collect();
-                let certain = values.base.len() == 1 && all.len() == 1;
+                let certain = !self.cut && values.base.len() == 1 && all.len() == 1;
                 for destination in &all {
                     match destination {
                         Destination::Names(names) => topics
                             .extend(names.split(',').map(|n| (n.to_string(), !certain || weak))),
-                        // A visible placeholder nothing sets: unresolved, never the
-                        // binding name.
-                        Destination::Withheld => {
-                            topics.push((format!("${{scs.unreadable.{binding}}}"), true))
-                        }
+                        Destination::Withheld => topics.push((unreadable(), true)),
                     }
                 }
                 if values.base.is_empty() {
-                    topics.push((binding.to_string(), true));
+                    topics.push((default(), true));
                 }
             }
         }
@@ -1130,6 +1183,93 @@ mod tests {
         ] {
             assert_eq!(links(&format!("src/{set}/java/A.java")), 0, "{set}");
         }
+    }
+
+    #[test]
+    fn a_cut_or_unread_configuration_never_falls_back_to_the_default_name() {
+        // Sorted keys: `b0000..b1023` fill the cap, `up-in-0` is cut.
+        let mut text: String = (0..1030)
+            .map(|i| format!("spring.cloud.stream.bindings.b{i:04}-in-0.destination=t\n"))
+            .collect();
+        text.push_str("spring.cloud.stream.bindings.up-in-0.destination=big-up\n");
+        let sites = [bean("up", 1, 0)];
+        let java = Path::new("/w/m/src/main/java/A.java");
+        let yml = "/w/m/src/main/resources/application.properties";
+        let topics = |t: &ScsTable| -> Vec<(String, bool)> {
+            t.resolve(java, &sites)
+                .into_iter()
+                .map(|l| (l.topic, l.heuristic))
+                .collect()
+        };
+        let source_file = || ("/w/m/src/main/java/A.java", source(&sites));
+        let t = table(vec![
+            source_file(),
+            (yml, config("application.properties", &text)),
+        ]);
+        let unresolved = [("${scs.unreadable.up-in-0}".to_string(), true)];
+        assert_eq!(topics(&t), unresolved);
+        assert_eq!(t.stats().entries_dropped, 7);
+        assert_eq!(t.stats().modules_capped, 1);
+        let gate = || {
+            Some(ScsFile::Build(read_build(
+                "build.gradle",
+                "implementation 'org.springframework.cloud:spring-cloud-stream'",
+            )))
+        };
+        let t = table(vec![
+            source_file(),
+            ("/w/m/build.gradle", gate()),
+            (yml, Some(ScsFile::UnreadConfig)),
+        ]);
+        assert_eq!(topics(&t), unresolved);
+        assert_eq!(t.stats().configs_unread, 1);
+        // A destination that was read stays, but is not certain.
+        let t = table(vec![
+            source_file(),
+            (yml, Some(ScsFile::UnreadConfig)),
+            (
+                "/w/m/src/main/resources/application.yml",
+                config(
+                    "application.yml",
+                    "spring.cloud.stream.bindings.up-in-0.destination: words\n",
+                ),
+            ),
+        ]);
+        assert_eq!(topics(&t), [("words".to_string(), true)]);
+    }
+
+    #[test]
+    fn a_hidden_bean_means_no_bean_is_the_only_one() {
+        let sites = [bean("up", 1, 0)];
+        let hidden = ScsFile::from_source(&ScsSource {
+            beans_unread: 2,
+            dropped: 3,
+            ..ScsSource::default()
+        });
+        let t = table(vec![
+            (
+                "/w/m/build.gradle",
+                Some(ScsFile::Build(read_build(
+                    "build.gradle",
+                    "implementation 'org.springframework.cloud:spring-cloud-stream'",
+                ))),
+            ),
+            ("/w/m/src/main/java/A.java", source(&sites)),
+            ("/w/m/src/main/java/B.java", hidden),
+        ]);
+        assert!(t
+            .resolve(Path::new("/w/m/src/main/java/A.java"), &sites)
+            .is_empty());
+        let s = t.stats();
+        assert_eq!(
+            (
+                s.beans_unbound,
+                s.beans_unread,
+                s.files_capped,
+                s.sites_dropped
+            ),
+            (1, 2, 1, 3)
+        );
     }
 
     #[test]

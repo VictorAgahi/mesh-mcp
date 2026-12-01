@@ -53,6 +53,13 @@ impl CrawlTally {
 /// A file the guards refused for a reason only its bytes decide, with the
 /// `(mtime_nanos, size)` it had before it was read.
 type StableReject = (PathBuf, (u128, u64));
+/// What one scan pass returns; the last list is the refused Spring configuration files.
+type ScanPass = (
+    Vec<FileFragment>,
+    IndexHealth,
+    Vec<StableReject>,
+    Vec<PathBuf>,
+);
 
 /// Why `process_file` never produced a fragment for a file — a deliberate,
 /// counted policy rejection (see `IndexHealth`), distinct from
@@ -530,7 +537,7 @@ impl WorkspaceIndexer {
             path_context: &path_context,
         };
 
-        let (fragments, health, stable_rejects) =
+        let (fragments, health, stable_rejects, unread_configs) =
             Self::run_scan_pass(files, roots, &scan_cfg, pool);
 
         let mut snapshot = MeshSnapshot {
@@ -541,10 +548,10 @@ impl WorkspaceIndexer {
         };
         let mut vfs = vfs;
         if let Some(vfs) = vfs.as_deref_mut() {
-            Self::note_stable_rejects(vfs, &stable_rejects);
+            Self::note_stable_rejects(vfs, &stable_rejects, &unread_configs);
         }
         let mut fragments = fragments;
-        Self::fold_config(&mut fragments, &mut snapshot);
+        Self::fold_config(&mut fragments, &unread_configs, &mut snapshot);
         for frag in fragments {
             if let Some(vfs) = vfs.as_deref_mut() {
                 vfs.upsert(&frag.path, frag.signature.clone());
@@ -621,7 +628,7 @@ impl WorkspaceIndexer {
         roots: &[PathBuf],
         scan_cfg: &ScanConfig,
         pool: Option<&BackgroundRescanEngine>,
-    ) -> (Vec<FileFragment>, IndexHealth, Vec<StableReject>) {
+    ) -> ScanPass {
         let work = |chunk: &[(RepoId, PathBuf)]| {
             chunk
                 .par_iter()
@@ -668,6 +675,7 @@ impl WorkspaceIndexer {
         let mut fragments = Vec::with_capacity(results.len());
         let mut needs_retry: Vec<(RepoId, PathBuf)> = Vec::new();
         let mut stable_rejects: Vec<StableReject> = Vec::new();
+        let mut unread_configs: Vec<PathBuf> = Vec::new();
         for (repo_id, path, outcome, stat) in results {
             match outcome {
                 Ok(frag) if frag.code.parse_failed => needs_retry.push((repo_id, path)),
@@ -680,6 +688,13 @@ impl WorkspaceIndexer {
                     // function of the file's bytes alone.
                     if let (false, Some(stat)) = (matches!(reason, RejectKind::ReadError), stat) {
                         stable_rejects.push((path.clone(), stat));
+                    }
+                    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    if scan_cfg.toggles.contracts_enabled
+                        && mesh_core::scs::is_spring_config(name)
+                        && scan_cfg.spring.is_property_source(&path)
+                    {
+                        unread_configs.push(path.clone());
                     }
                     Self::record_rejection(&mut health, reason, path);
                 }
@@ -752,7 +767,7 @@ impl WorkspaceIndexer {
         }
 
         health.normalize_rejected();
-        (fragments, health, stable_rejects)
+        (fragments, health, stable_rejects, unread_configs)
     }
 
     /// Counts a rejection and remembers the file by path (plan 4 step 4.1), so a
@@ -795,7 +810,17 @@ impl WorkspaceIndexer {
 
     /// Remembers the stat of every file the guards refused for a reason that only
     /// its bytes decide, so a later differential reload does not read it again.
-    fn note_stable_rejects(vfs: &mut DifferentialVfs, rejects: &[StableReject]) {
+    ///
+    /// A refused configuration file also loses its signature: its facts are replaced by an
+    /// "unread" mark, so the same bytes coming back must count as a change.
+    fn note_stable_rejects(
+        vfs: &mut DifferentialVfs,
+        rejects: &[StableReject],
+        unread_configs: &[PathBuf],
+    ) {
+        for path in unread_configs {
+            vfs.remove(path);
+        }
         for (path, stat) in rejects {
             vfs.note_rejected(path, *stat);
         }
@@ -1172,9 +1197,9 @@ impl WorkspaceIndexer {
             config_fingerprint: Self::config_fingerprint(&extract_cfg),
             path_context: &path_context,
         };
-        let (fragments, pass_health, stable_rejects) =
+        let (fragments, pass_health, stable_rejects, unread_configs) =
             Self::run_scan_pass(&candidates, roots, &scan_cfg, pool);
-        Self::note_stable_rejects(&mut vfs, &stable_rejects);
+        Self::note_stable_rejects(&mut vfs, &stable_rejects, &unread_configs);
 
         // A file whose parse still fails after `run_scan_pass`'s retry keeps its last
         // known-good facts: it is excluded here, *before* the VFS is touched, so its
@@ -1263,7 +1288,7 @@ impl WorkspaceIndexer {
         drop(stale_files);
         let changed_count = changed.len();
         let mut changed = changed;
-        Self::fold_config(&mut changed, &mut snapshot);
+        Self::fold_config(&mut changed, &unread_configs, &mut snapshot);
         let changed_paths: HashSet<PathBuf> = changed.iter().map(|f| f.path.clone()).collect();
         for frag in changed {
             Self::fold(frag, &mut snapshot);
@@ -2027,8 +2052,16 @@ impl WorkspaceIndexer {
     /// Takes every fragment's configuration into the snapshot, before any source file is
     /// folded: a `${key}` topic resolves against the whole workspace's configuration, not
     /// against the files folded so far.
-    fn fold_config(fragments: &mut [FileFragment], snapshot: &mut MeshSnapshot) {
+    fn fold_config(
+        fragments: &mut [FileFragment],
+        unread_configs: &[PathBuf],
+        snapshot: &mut MeshSnapshot,
+    ) {
         snapshot.scs_table.set_roots(&snapshot.roots);
+        for path in unread_configs {
+            let mark = Some(mesh_core::ScsFile::UnreadConfig);
+            snapshot.scs_table.set_file(path, mark);
+        }
         for frag in fragments.iter_mut() {
             let config = frag.config.take().unwrap_or_default();
             snapshot.config_values.set_file(&frag.path, config.entries);

@@ -11,7 +11,9 @@
 //!   `@Input` / `@Output` on a binding interface declare, they send nothing: not read.
 //!
 //! A name that is no literal, same-file constant or `Sink` / `Source` / `Processor` constant
-//! is counted, never guessed. The walk is iterative.
+//! is counted, never guessed: a `@Bean(name = X)` never falls back to the method name. So are
+//! a function type curried past [`MAX_CURRY`] and the sites past the per-file cap. The walk
+//! is iterative.
 
 use mesh_core::scs::{identifier, ScsSite, ScsSiteKind, ScsSource};
 use mesh_core::{member_consts::constant_is_a_name, CompactStr};
@@ -131,8 +133,9 @@ impl Types<'_> {
             .find(|f| *f == simple && self.imports.is(written, "java.util.function", f))
     }
 
-    /// `(inputs, outputs)` of a function type as written.
-    fn arity(&self, written: &str) -> Option<(u8, u8)> {
+    /// `(inputs, outputs)` of a function type as written. `None`: no function type;
+    /// `Some(None)`: one curried past [`MAX_CURRY`].
+    fn arity(&self, written: &str) -> Option<Option<(u8, u8)>> {
         let mut written = written.trim();
         let mut inputs = 0u8;
         for _ in 0..MAX_CURRY {
@@ -151,31 +154,31 @@ impl Types<'_> {
                     continue;
                 }
                 let outputs = output_count(result);
-                return (inputs > 0 || outputs > 0).then_some((inputs, outputs));
+                return (inputs > 0 || outputs > 0).then_some(Some((inputs, outputs)));
             }
             let (base, arguments) = match written.split_once('<') {
                 Some((base, rest)) => (base.trim(), split_top(rest.strip_suffix('>')?)),
                 None => (written, Vec::new()),
             };
             let (taken, result) = match self.function(base)? {
-                "Consumer" => return Some((inputs.saturating_add(1), 0)),
-                "BiConsumer" => return Some((inputs.saturating_add(2), 0)),
-                "Supplier" => return Some((inputs, 1)),
+                "Consumer" => return Some(Some((inputs.saturating_add(1), 0))),
+                "BiConsumer" => return Some(Some((inputs.saturating_add(2), 0))),
+                "Supplier" => return Some(Some((inputs, 1))),
                 "Function" => (1, arguments.get(1)),
                 _ => (2, arguments.get(2)),
             };
             inputs = inputs.saturating_add(taken);
             let Some(result) = result else {
-                return Some((inputs, 1));
+                return Some(Some((inputs, 1)));
             };
             let head = result.split('<').next().unwrap_or("").trim();
             if self.function(head).is_some() || (self.kotlin && result.starts_with('(')) {
                 written = result;
                 continue;
             }
-            return Some((inputs, output_count(result)));
+            return Some(Some((inputs, output_count(result))));
         }
-        None
+        Some(None)
     }
 }
 
@@ -201,6 +204,15 @@ enum Pending {
     Bridge(String),
 }
 
+/// A `@Bean` method, kept until the whole file's constants are known.
+struct BeanMethod {
+    at: (u32, u32),
+    /// The annotation's `name` / `value`, when it gives one.
+    explicit: Option<Name>,
+    method: String,
+    returned: String,
+}
+
 struct Reader<'s> {
     source: &'s [u8],
     java: bool,
@@ -210,8 +222,7 @@ struct Reader<'s> {
     bridges: HashMap<String, bool>,
     /// String constant -> its value, `None` when two differ.
     constants: HashMap<String, Option<String>>,
-    /// `(lines, bean name, return type)`.
-    beans: Vec<((u32, u32), String, String)>,
+    beans: Vec<BeanMethod>,
     named: Vec<((u32, u32), Pending, Name)>,
 }
 
@@ -309,12 +320,13 @@ impl<'s> Reader<'s> {
                     .find(|c| c.kind().ends_with("_type"))
             };
             if let (true, Some(returned)) = (spring, returned) {
-                let bean = match self.annotation_name(arguments, &["name", "value"]) {
-                    Some(Name::Literal(explicit)) => explicit,
-                    _ => self.text(name).to_string(),
+                let bean = BeanMethod {
+                    at,
+                    explicit: self.annotation_name(arguments, &["name", "value"]),
+                    method: self.text(name).to_string(),
+                    returned: self.text(returned).to_string(),
                 };
-                let returned = self.text(returned).to_string();
-                self.beans.push((at, bean, returned));
+                self.beans.push(bean);
             }
         }
         let streams = "org.springframework.cloud.stream.annotation";
@@ -495,20 +507,33 @@ impl<'s> Reader<'s> {
             local: &self.local_types,
             kotlin: !self.java,
         };
-        for ((line, line_end), name, returned) in &self.beans {
-            if let Some((inputs, outputs)) = types.arity(returned) {
-                if identifier(name) {
-                    out.sites.push(ScsSite {
-                        line: *line,
-                        line_end: *line_end,
-                        kind: ScsSiteKind::Bean {
-                            name: CompactStr::new(name),
-                            inputs,
-                            outputs,
-                        },
-                    });
+        for bean in &self.beans {
+            let Some(arity) = types.arity(&bean.returned) else {
+                continue;
+            };
+            let name = match &bean.explicit {
+                None => Some(bean.method.clone()),
+                Some(Name::Literal(literal)) => Some(literal.clone()),
+                // A constant's value is configuration-like: the stricter rule.
+                Some(Name::Reference(path)) => {
+                    self.reference(path).filter(|v| constant_is_a_name("", v))
                 }
-            }
+                Some(Name::Unreadable) => None,
+            };
+            let (Some((inputs, outputs)), Some(name)) = (arity, name.filter(|n| identifier(n)))
+            else {
+                out.beans_unread += 1;
+                continue;
+            };
+            out.sites.push(ScsSite {
+                line: bean.at.0,
+                line_end: bean.at.1,
+                kind: ScsSiteKind::Bean {
+                    name: CompactStr::new(name),
+                    inputs,
+                    outputs,
+                },
+            });
         }
         let bridge_imported = self
             .imports
@@ -548,7 +573,7 @@ impl<'s> Reader<'s> {
             });
         }
         out.sites.sort_by_key(|s| (s.line, s.line_end));
-        out.capped = out.sites.len() > MAX_SCS_SITES_PER_FILE;
+        out.dropped = out.sites.len().saturating_sub(MAX_SCS_SITES_PER_FILE) as u32;
         out.sites.truncate(MAX_SCS_SITES_PER_FILE);
         out
     }

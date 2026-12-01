@@ -395,7 +395,8 @@ impl FileIndex {
             self.scs.repo_id = other.scs.repo_id;
             self.scs.sites.extend(other.scs.sites);
             self.scs.unresolved += other.scs.unresolved;
-            self.scs.capped |= other.scs.capped;
+            self.scs.beans_unread += other.scs.beans_unread;
+            self.scs.dropped += other.scs.dropped;
         }
     }
 

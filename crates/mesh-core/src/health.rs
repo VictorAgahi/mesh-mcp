@@ -441,12 +441,17 @@ impl IndexHealth {
         if self.scs == crate::scs::ScsStats::default() {
             return None;
         }
+        let s = &self.scs;
         Some(format!(
-            "Spring Cloud Stream: {} functional bean(s) with no readable binding (several beans, no spring.cloud.function.definition, no destination), {} binding name(s) built at runtime, {} file(s) and {} module(s) cut by a cap: a missing producer or consumer may be one of them",
-            self.scs.beans_unbound,
-            self.scs.names_unresolved,
-            self.scs.files_capped,
-            self.scs.modules_capped
+            "Spring Cloud Stream: {} functional bean(s) with no readable binding (several beans, no spring.cloud.function.definition, no destination), {} binding name(s) built at runtime, {} bean(s) with an unreadable name or a too deeply curried type, {} file(s) cut by the per-file cap ({} site(s) dropped, not compared), {} module(s) cut by a cap ({} configuration entr(ies) dropped), {} configuration file(s) not read (size, binary or read error); where entries were dropped or a file not read, bindings with no destination left are unresolved: a missing producer or consumer may be one of them",
+            s.beans_unbound,
+            s.names_unresolved,
+            s.beans_unread,
+            s.files_capped,
+            s.sites_dropped,
+            s.modules_capped,
+            s.entries_dropped,
+            s.configs_unread
         ))
     }
 
