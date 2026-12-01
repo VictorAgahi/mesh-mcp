@@ -58,5 +58,10 @@ That is a dry run. A paid run also needs `--execute` and `MESH_AB_APPROVED_RUNS=
 
 In B the server was connected (tools in the deferred list, instructions delivered, one indexing pass audited). In C
 the transcript shows the routing text loaded from the copy's `CLAUDE.md` and none of the operator's instruction
-files; the file was removed afterwards. No path outside the copy was listed. **Whether a headless run may call the
-MCP tools with `--allowedTools mcp__mesh-mcp` is still untested: no run has called one.**
+files; the file was removed afterwards. No path outside the copy was listed.
+
+**Permission check** (arm B, a prompt that asks for one MeshMCP call, on a repository no longer in the set): with
+`--allowedTools mcp__mesh-mcp` the headless run loaded the schema with `ToolSearch`, called `analyze_impact`, got
+an answer (no tool error, one `SUCCESS` row in the audit database); reported cost $0.043. It was not run without
+the flag, so whether the flag is required is not established. It says nothing about whether an agent chooses to
+call the tools.
