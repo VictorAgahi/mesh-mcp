@@ -1230,7 +1230,8 @@ Refused: a URL or DSN with userinfo (`scheme://user:pw@host`, `user:pw@host`); a
 API key, JWT, `sk-` and `glpat-` of 20 characters or more); `Bearer `, `Basic ` or `tok_` followed by
 8 or more characters holding a digit; a weak password word (`hunter2`, `changeme`, ...); a PEM
 header; a whole value that is one run of 32 or more letters and digits switching between the two six
-times or more.
+times or more. A bare 32-character hex value (a UUID without dashes) is refused too: nothing tells
+it apart from a key.
 
 Kept: wildcards (`orders.>`), spaces, `stock@made.com`, ARNs, queue URLs without credentials,
 `persistent://tenant/ns/topic`, `redis://localhost:6379`, dashed UUID and version or shard suffixes,
@@ -1238,7 +1239,8 @@ and a `${KEY}` placeholder, whose key is not a value.
 
 A refused site is not a producer or consumer. It is counted, and `doctor`, `event_anomalies`,
 `export_asyncapi`, `analyze_impact`, `trace_flow` and `diff_mesh` say so, so that a missing end is
-not read as absent. A node named after the literal shows the redaction marker.
+not read as absent. A node named after the literal shows the redaction marker, and so does the copy of that name in
+its signature (AsyncAPI builds `channel <name>`).
 
 Limits: node signatures, docstrings, `smart_search` bodies and `diff_mesh` signature rows are source
 text and still show the literal, and the parse cache holds the signature. A random key glued to a

@@ -653,7 +653,12 @@ impl FileIndex {
             if (topic_node && literal_is_credential(&node.name))
                 || refused.iter().any(|t| node.name.contains(t.as_str()))
             {
-                node.name = CompactStr::new(mesh_core::PropertyRegistry::REDACTED_PLACEHOLDER);
+                let marker = mesh_core::PropertyRegistry::REDACTED_PLACEHOLDER;
+                // A signature may repeat the name: AsyncAPI builds `channel <name>` from it.
+                if let Some(signature) = &mut node.signature {
+                    *signature = CompactStr::new(signature.replace(node.name.as_str(), marker));
+                }
+                node.name = CompactStr::new(marker);
             }
         }
     }

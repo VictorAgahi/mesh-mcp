@@ -89,9 +89,11 @@ impl CSharpExtractor {
 
     /// Whether a topic literal may become a topic name (commandment 5): not a connection string,
     /// a URL, a token or a password-shaped value (`member_consts::constant_is_a_name`, the rule
-    /// of the C# broker pass). A refused literal registers nothing.
+    /// of the C# broker pass). A refused literal registers nothing. A credential-looking one goes
+    /// through so that `FileIndex::refuse_credential_topics` drops it and counts the site.
     fn topic_is_a_name(topic: &str) -> bool {
-        mesh_core::member_consts::constant_is_a_name("", topic)
+        use mesh_core::member_consts::{constant_is_a_name, literal_is_credential};
+        literal_is_credential(topic) || constant_is_a_name("", topic)
     }
 
     /// Only a genuine string literal (or a `TopicPartition("...")` wrapping

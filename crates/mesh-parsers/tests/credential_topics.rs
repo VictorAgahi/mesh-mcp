@@ -35,7 +35,7 @@ fn without_source_text(mut index: FileIndex) -> String {
 #[test]
 fn every_reader_drops_the_literal_and_keeps_its_neighbour() {
     // (file, source, refused sites, producers kept, consumers kept)
-    let cases: [(&str, &str, u32, &[&str], &[&str]); 6] = [
+    let cases: [(&str, &str, u32, &[&str], &[&str]); 7] = [
         (
             "svc/src/main/java/demo/A.java",
             "package demo;\nimport org.springframework.kafka.core.KafkaTemplate;\nimport org.springframework.kafka.annotation.KafkaListener;\nimport org.springframework.amqp.rabbit.annotation.RabbitListener;\nclass A {\n  KafkaTemplate<String,String> kafkaTemplate;\n  void a() {\n    kafkaTemplate.send(\"DSN\", \"x\");\n  }\n  void d() {\n    kafkaTemplate.send(\"orders.created\", \"x\");\n  }\n  @KafkaListener(topics = \"DSN\")\n  void b(String m) {}\n  @RabbitListener(queues = \"orders.paid\")\n  void c(String m) {}\n}\n",
@@ -67,6 +67,13 @@ fn every_reader_drops_the_literal_and_keeps_its_neighbour() {
         (
             "svc/main.go",
             "package main\nimport \"github.com/segmentio/kafka-go\"\nfunc a() {\n\t_ = &kafka.Writer{Topic: \"DSN\"}\n\t_ = &kafka.Writer{Topic: \"orders.created\"}\n}\n",
+            1,
+            &["orders.created"],
+            &[],
+        ),
+        (
+            "svc/cs/A.cs",
+            "using Confluent.Kafka;\nclass A {\n  async Task a(IProducer<string,string> producer) {\n    await producer.ProduceAsync(\"DSN\", new Message<string,string>());\n    await producer.ProduceAsync(\"orders.created\", new Message<string,string>());\n  }\n}\n",
             1,
             &["orders.created"],
             &[],
@@ -156,4 +163,18 @@ fn brokers_and_member_sites_move_with_their_pair() {
     assert_eq!(index.credential_topics_refused, 2);
     index.apply_placeholder_policy(mesh_core::PlaceholderDefaults::Keep);
     assert_eq!(index.credential_topics_refused, 2, "idempotent");
+}
+
+#[test]
+fn an_asyncapi_channel_leaves_no_copy_in_the_synthesized_signature() {
+    let index = extract(
+        "svc/asyncapi.yaml",
+        "asyncapi: 2.6.0\nchannels:\n  'DSN':\n    publish: {}\n  orders.created:\n    publish: {}\ntopics:\n  - 'DSN'\n",
+    );
+    assert_eq!(index.credential_topics_refused, 2);
+    assert_eq!(topics(&index.producers), ["orders.created"]);
+    // Signatures included: this one is built by the reader, it is not source text.
+    let stored = serde_json::to_string(&index).expect("serializable");
+    assert!(!stored.to_ascii_lowercase().contains(MARK), "{stored}");
+    assert!(stored.contains("channel orders.created"), "{stored}");
 }
