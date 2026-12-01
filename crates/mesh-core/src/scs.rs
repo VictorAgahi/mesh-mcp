@@ -36,6 +36,18 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
+/// Groups (and their sub-groups) whose `*-stream-binder` artifacts are Spring Cloud Stream
+/// binders. `spring-cloud-stream*` and `spring-cloud-starter-stream-*` need no group.
+const BINDER_GROUPS: [&str; 8] = [
+    "org.springframework",
+    "com.azure.spring",
+    "com.microsoft.azure",
+    "com.google.cloud",
+    "com.solace",
+    "com.alibaba.cloud",
+    "io.awspring.cloud",
+    "software.amazon",
+];
 /// Destination entries kept per module; more are dropped and the module is counted capped.
 pub const MAX_BINDINGS_PER_MODULE: usize = 1024;
 /// Distinct destination values one binding keeps from the default (or the profile) documents:
@@ -206,11 +218,16 @@ fn binder_of(artifact: &str) -> Option<Broker> {
 }
 
 impl ScsBuild {
-    fn add(&mut self, artifact: &str) {
+    fn add(&mut self, group: &str, artifact: &str) {
+        let known_group = BINDER_GROUPS.iter().any(|g| {
+            group
+                .strip_prefix(g)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        });
         let stream = artifact.starts_with("spring-cloud-stream")
             || artifact.starts_with("spring-cloud-starter-stream-")
-            || artifact.ends_with("-stream-binder")
-            || artifact.contains("-stream-binder-");
+            || (known_group
+                && (artifact.ends_with("-stream-binder") || artifact.contains("-stream-binder-")));
         // Test binders, schema and tooling artifacts bring no binding of their own.
         if !stream || artifact.contains("test") {
             return;
@@ -258,31 +275,85 @@ fn element<'a>(block: &'a str, tag: &str) -> Option<&'a str> {
     Some(rest.split_once(&format!("</{tag}>"))?.0.trim())
 }
 
+/// A Gradle script without its comments and its `buildscript {}` blocks (the build's own
+/// classpath, not the module's). Strings are kept whole: `'**/*.class'` opens no comment.
+fn gradle_code(content: &str) -> String {
+    let mut out = String::with_capacity(content.len());
+    let mut chars = content.chars().peekable();
+    // The open quote; brace depth; the depth a `buildscript {` was opened at.
+    let (mut quote, mut depth, mut skipped) = (None, 0usize, None::<usize>);
+    while let Some(c) = chars.next() {
+        let keep = skipped.is_none();
+        if let Some(open) = quote {
+            if c == '\\' {
+                let escaped = chars.next();
+                if keep {
+                    out.push(c);
+                    out.extend(escaped);
+                }
+                continue;
+            }
+            // An unterminated string ends with its line.
+            if c == open || c == '\n' {
+                quote = None;
+            }
+        } else if c == '/' && chars.peek() == Some(&'/') {
+            while chars.next_if(|n| *n != '\n').is_some() {}
+            continue;
+        } else if c == '/' && chars.next_if_eq(&'*').is_some() {
+            let mut previous = ' ';
+            for n in chars.by_ref() {
+                if previous == '*' && n == '/' {
+                    break;
+                }
+                previous = n;
+            }
+            out.push(' ');
+            continue;
+        } else if matches!(c, '\'' | '"') {
+            quote = Some(c);
+        } else if c == '{' {
+            if keep && out.trim_end().ends_with("buildscript") {
+                skipped = Some(depth);
+            }
+            depth += 1;
+        } else if c == '}' {
+            depth = depth.saturating_sub(1);
+            if skipped == Some(depth) {
+                skipped = None;
+                continue;
+            }
+        }
+        if skipped.is_none() {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// The Spring Cloud Stream dependencies of a `pom.xml` or Gradle build file. Only the file's
-/// own dependencies: not `dependencyManagement`, a plugin, an exclusion or a test scope.
+/// own dependencies: not `dependencyManagement`, a plugin, an exclusion, a test scope, a
+/// Maven profile (which may be inactive) or a Gradle `buildscript`.
 pub fn read_build(name: &str, content: &str) -> ScsBuild {
     let mut build = ScsBuild::default();
     if name == "pom.xml" {
         let mut text = without_regions(content, "<!--", "-->");
-        for region in ["dependencyManagement", "build", "exclusions"] {
+        for region in ["profiles", "dependencyManagement", "build", "exclusions"] {
             text = without_regions(&text, &format!("<{region}>"), &format!("</{region}>"));
         }
         for block in text.split("<dependency>").skip(1) {
             let block = block.split("</dependency>").next().unwrap_or("");
             if element(block, "scope") != Some("test") {
                 if let Some(artifact) = element(block, "artifactId") {
-                    build.add(artifact);
+                    build.add(element(block, "groupId").unwrap_or(""), artifact);
                 }
             }
         }
         return build;
     }
-    for line in content.lines() {
+    for line in gradle_code(content).lines() {
         let line = line.trim();
         if [
-            "//",
-            "*",
-            "/*",
             "test",
             "androidTest",
             "integrationTest",
@@ -298,7 +369,7 @@ pub fn read_build(name: &str, content: &str) -> ScsBuild {
             let mut parts = token.split(':');
             if let (Some(group), Some(artifact)) = (parts.next(), parts.next()) {
                 if group.contains('.') {
-                    build.add(artifact);
+                    build.add(group, artifact);
                 }
             }
         }
@@ -424,7 +495,8 @@ fn yaml_documents(content: &str) -> Vec<String> {
 }
 
 /// The Spring Cloud Stream settings of an `application*` / `bootstrap*` file. Every document of
-/// a multi-document yaml is read; all but the first, and a `-profile` file, are profile ones.
+/// a multi-document yaml is read. A document is a profile one when it carries a profile or
+/// `spring.config.activate.*` condition, or comes from a `-profile` file.
 pub fn read_config(
     file_name: &str,
     content: &str,
@@ -441,7 +513,7 @@ pub fn read_config(
         yaml_documents(content)
     };
     let mut config = ScsConfig::default();
-    for (index, document) in documents.iter().enumerate() {
+    for document in &documents {
         let mut registry = PropertyRegistry::new();
         if ext == "properties" {
             registry.ingest_properties_str(document);
@@ -451,9 +523,10 @@ pub fn read_config(
         let mut entries: Vec<(&str, &str)> = registry.raw_entries().collect();
         entries.sort_unstable();
         let profile = profile_file
-            || index > 0
             || entries.iter().any(|(k, _)| {
-                matches!(*k, "spring.profiles" | "spring.config.activate.on-profile")
+                *k == "spring.profiles"
+                    || k.starts_with("spring.profiles[")
+                    || k.starts_with("spring.config.activate.")
             });
         for (key, value) in entries {
             config.uses_stream |= key.starts_with("spring.cloud.stream.");
@@ -1273,6 +1346,86 @@ mod tests {
     }
 
     #[test]
+    fn only_a_real_binder_dependency_of_the_module_gates() {
+        let gate = |name: &str, text: &str| read_build(name, text).stream;
+        let dependency = "implementation 'org.springframework.cloud:spring-cloud-stream'";
+        let plugin = "buildscript {\n  dependencies {\n    classpath 'org.springframework.cloud:spring-cloud-stream-gradle-plugin:1'\n  }\n}\n";
+        assert!(!gate("build.gradle", plugin));
+        assert!(!gate(
+            "build.gradle",
+            &format!("/* old:\n  {dependency}\n*/\n")
+        ));
+        assert!(!gate("build.gradle", &format!("x() // {dependency}\n")));
+        // A glob or a URL in a string opens no comment, and the block ends where it ends.
+        assert!(gate(
+            "build.gradle",
+            &format!("{plugin}exclude('**/*.class')\nurl 'https://repo'\n{dependency}\n")
+        ));
+        assert!(!gate(
+            "pom.xml",
+            "<profiles><profile><dependencies><dependency><artifactId>spring-cloud-stream\
+             </artifactId></dependency></dependencies></profile></profiles>"
+        ));
+        let pom = |group: &str, artifact: &str| {
+            gate(
+                "pom.xml",
+                &format!(
+                    "<dependency><groupId>{group}</groupId><artifactId>{artifact}</artifactId></dependency>"
+                ),
+            )
+        };
+        assert!(!pom("com.acme", "acme-stream-binder"));
+        assert!(!pom("org.springframeworkx", "acme-stream-binder"));
+        assert!(!gate(
+            "build.gradle",
+            "implementation 'com.acme:x-stream-binder-y:1'"
+        ));
+        assert!(pom(
+            "com.azure.spring",
+            "spring-cloud-azure-stream-binder-eventhubs"
+        ));
+        assert!(pom(
+            "com.google.cloud",
+            "spring-cloud-gcp-pubsub-stream-binder"
+        ));
+        assert!(pom(
+            "org.springframework.pulsar",
+            "spring-pulsar-spring-cloud-stream-binder"
+        ));
+    }
+
+    #[test]
+    fn a_document_without_a_profile_condition_is_a_default_one() {
+        let text = "spring.cloud.stream.bindings.a-in-0.destination: first\n---\nspring.cloud.stream.bindings.up-in-0.destination: second\n";
+        let sites = [bean("up", 1, 0)];
+        let t = table(vec![(
+            "/w/m/src/main/resources/application.yml",
+            config("application.yml", text),
+        )]);
+        let links = t.resolve(Path::new("/w/m/src/main/java/A.java"), &sites);
+        let got: Vec<(&str, bool)> = links
+            .iter()
+            .map(|l| (l.topic.as_str(), l.heuristic))
+            .collect();
+        // No recorded bean: bound through its configured destination, hence heuristic; the
+        // default binding name is not added beside a default value.
+        assert_eq!(got, [("second", true)]);
+        let t = table(vec![
+            (
+                "/w/m/src/main/resources/application.yml",
+                config("application.yml", text),
+            ),
+            ("/w/m/src/main/java/A.java", source(&sites)),
+        ]);
+        let links = t.resolve(Path::new("/w/m/src/main/java/A.java"), &sites);
+        let got: Vec<(&str, bool)> = links
+            .iter()
+            .map(|l| (l.topic.as_str(), l.heuristic))
+            .collect();
+        assert_eq!(got, [("second", false)]);
+    }
+
+    #[test]
     fn the_module_cap_is_counted_and_build_files_reload() {
         let text: String = (0..1025)
             .map(|i| format!("spring.cloud.stream.bindings.b{i}-in-0.destination=t\n"))
@@ -1287,7 +1440,14 @@ mod tests {
         assert_eq!(t.stats().modules_capped, 1);
         // One default value and nine profile ones: the ninth profile value is dropped, counted.
         let many: String = (0..10)
-            .map(|i| format!("---\nspring.cloud.stream.bindings.up-in-0.destination: t{i}\n"))
+            .map(|i| {
+                let on = if i == 0 {
+                    String::new()
+                } else {
+                    format!("spring.config.activate.on-profile: p{i}\n")
+                };
+                format!("---\n{on}spring.cloud.stream.bindings.up-in-0.destination: t{i}\n")
+            })
             .collect();
         let sites = [bean("up", 1, 0)];
         let t = table(vec![(
