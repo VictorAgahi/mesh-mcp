@@ -500,3 +500,26 @@ fn a_file_past_the_site_cap_is_cut_and_flagged() {
     assert_eq!(fi.consumers.len(), MAX_INPROC_SITES_PER_FILE);
     assert!(fi.inproc_capped);
 }
+
+#[test]
+fn a_container_variable_names_no_message() {
+    let code = r#"package p;
+import org.axonframework.commandhandling.gateway.CommandGateway;
+class Batch {
+    CommandGateway gateway;
+    void go() {
+        java.util.List<PayOrder> batch = null;
+        gateway.send(batch);
+        gateway.send(new java.util.ArrayList<>());
+        Optional<PayOrder> maybe = null;
+        gateway.send(maybe);
+        PayOrder single = null;
+        gateway.send(single);
+    }
+}
+"#;
+    assert_eq!(
+        sites(&extract("Batch.java", code)),
+        vec![s(12, 'P', "PayOrder")]
+    );
+}
