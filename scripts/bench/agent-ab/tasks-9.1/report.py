@@ -57,38 +57,39 @@ def lower_separated(d, a, key):
     return st.median(dv) < st.median(av), max(dv) < min(av)
 
 
-def decide(rows, transcripts=None):
+def decide(rows, transcripts=None, tasks=TASKS, covered=COVERED):
+    """(verdict, lines); verdict None when a cell is incomplete (the rule then gives none)."""
     out, ok = [], True
     def check(name, passed, detail):
         nonlocal ok
         ok &= passed
         out.append(f"{'PASS' if passed else 'FAIL'}  {name}: {detail}")
-    need = {(t, a) for t in TASKS for a in "AD"}
+    need = {(t, a) for t in tasks for a in "AD"}
     missing = sorted(f"{t}/{a}" for t, a in need if len(cell(rows, t, a)) < 3)
     if missing:
-        return False, [f"INCOMPLETE: fewer than 3 ok runs in {', '.join(missing)}: no verdict"]
-    succ = {t: (sum(bool(r["success"]) for r in cell(rows, t, "D")), sum(bool(r["success"]) for r in cell(rows, t, "A"))) for t in TASKS}
+        return None, [f"INCOMPLETE: fewer than 3 ok runs in {', '.join(missing)}: no verdict"]
+    succ = {t: (sum(bool(r["success"]) for r in cell(rows, t, "D")), sum(bool(r["success"]) for r in cell(rows, t, "A"))) for t in tasks}
     check("(a) success of D not below A on every task", all(d >= a for d, a in succ.values()),
           ", ".join(f"{t} D {d}/3 A {a}/3" for t, (d, a) in succ.items()))
-    sd = sum(st.median(searches(r, transcripts, True) for r in cell(rows, t, "D")) for t in TASKS)
-    sa = sum(st.median(searches(r, transcripts, False) for r in cell(rows, t, "A")) for t in TASKS)
+    sd = sum(st.median(searches(r, transcripts, True) for r in cell(rows, t, "D")) for t in tasks)
+    sa = sum(st.median(searches(r, transcripts, False) for r in cell(rows, t, "A")) for t in tasks)
     check("(b) searches and reads left after the ask_mesh call (D) below those of A", sd < sa, f"D {sd} vs A {sa}")
     wins = []
-    for t in COVERED:
+    for t in covered:
         (c1, c2), (w1, w2) = (lower_separated(cell(rows, t, "D"), cell(rows, t, "A"), k) for k in ("cost_usd", "wall_s"))
         if c1 and w1 and c2 and w2:
             wins.append(t)
-    check("(c) cost AND wall time lower with separated ranges on at least 2 of K1, G1, C1", len(wins) >= 2,
+    check("(c) cost AND wall time lower with separated ranges on at least 2 of K1, G1, C1 (all of them when fewer are complete)", len(wins) >= min(2, len(covered)),
           f"won on {', '.join(wins) or 'none'}")
-    ratio = {t: st.median(r["cost_usd"] for r in cell(rows, t, "D")) / st.median(r["cost_usd"] for r in cell(rows, t, "A")) for t in TASKS}
+    ratio = {t: st.median(r["cost_usd"] for r in cell(rows, t, "D")) / st.median(r["cost_usd"] for r in cell(rows, t, "A")) for t in tasks}
     check("(d) the uncovered task E1 costs at most 1.5 x A in D", ratio[UNCOVERED] <= 1.5, f"{ratio[UNCOVERED]:.2f}")
     check("(e) no task costs more than 1.5 x A in D", max(ratio.values()) <= 1.5,
           ", ".join(f"{t} {v:.2f}" for t, v in ratio.items()))
     verdict = ok
     extra = []
-    if all(len(cell(rows, t, "E")) >= 3 for t in TASKS):
-        d = sum(st.median(r["cost_usd"] for r in cell(rows, t, "D")) for t in TASKS)
-        e = sum(st.median(r["cost_usd"] for r in cell(rows, t, "E")) for t in TASKS)
+    if all(len(cell(rows, t, "E")) >= 3 for t in tasks):
+        d = sum(st.median(r["cost_usd"] for r in cell(rows, t, "D")) for t in tasks)
+        e = sum(st.median(r["cost_usd"] for r in cell(rows, t, "E")) for t in tasks)
         extra.append(f"{'PASS' if d < e else 'FAIL'}  (f) ask_mesh forced (D) cheaper than trace_flow forced (E): D ${d:.3f} vs E ${e:.3f} (sum of medians)")
         verdict &= d < e
     else:
@@ -134,18 +135,45 @@ def selftest():
     print("selftest ok")
 
 
+def table(rows, transcripts):
+    lines = ["task arm  n  ok  cost median [min-max]      wall median [min-max]   calls  mesh  reads/searches after first mesh call"]
+    for t in TASKS:
+        for a in "ACDE":
+            c = cell(rows, t, a)
+            if not c:
+                continue
+            f = lambda k: (st.median(r[k] for r in c), min(r[k] for r in c), max(r[k] for r in c))
+            (cm, c0, c1), (wm, w0, w1) = f("cost_usd"), f("wall_s")
+            tc, mc = st.median(r["tool_calls"] for r in c), st.median(r["mesh_tool_calls"] for r in c)
+            s_ = st.median(searches(r, transcripts, a != "A") for r in c)
+            lines.append(f"{t}   {a}    {len(c)}  {sum(bool(r['success']) for r in c)}/{len(c)} ${cm:.3f} [{c0:.3f}-{c1:.3f}]   {wm:5.0f}s [{w0:.0f}-{w1:.0f}]   {tc:4.0f}   {mc:3.0f}   {s_:.0f}")
+    return lines
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("results", nargs="?")
     ap.add_argument("--transcripts")
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--partial", action="store_true",
+                    help="apply the criteria to the tasks whose A and D cells are complete: NOT the frozen verdict")
     a = ap.parse_args()
     if a.selftest:
         return selftest()
     rows = [json.loads(l) for l in Path(a.results).read_text().splitlines() if l.strip()]
+    print("\n".join(table(rows, a.transcripts)) + "\n")
     ok, lines = decide(rows, a.transcripts)
     print("\n".join(lines))
-    print("\nVERDICT:", "GO (integrate ask_mesh in 9.0.0)" if ok else "NO GO (do not expose; keep the size gains on trace_flow)")
+    if ok is None:
+        print("\nVERDICT: NONE (incomplete cells; the frozen rule gives no verdict)")
+    else:
+        print("\nVERDICT:", "GO (integrate ask_mesh in 9.0.0)" if ok else "NO GO (do not expose; keep the size gains on trace_flow)")
+    if a.partial:
+        done = tuple(t for t in TASKS if all(len(cell(rows, t, x)) >= 3 for x in "ADE"))
+        ok2, lines2 = decide(rows, a.transcripts, done, tuple(t for t in COVERED if t in done))
+        print(f"\nPARTIAL, tasks {', '.join(done)} only, NOT the frozen verdict (C1 and part of the cells are missing):")
+        print("\n".join(lines2))
+        print("partial reading:", {None: "none", True: "all criteria hold", False: "at least one criterion fails"}[ok2])
     return 0 if ok else 1
 
 
