@@ -74,7 +74,7 @@
 "kind":"eda",
 "name":"spring-cloud-stream-samples",
 "notes":"notes/spring-cloud-stream-samples.md",
-"scanner_patterns":"663124af7a0c",
+"scanner_patterns":"bb5d43d00a6d",
 "schema":1,
 "sha":"2ff1168833cfcab14d2251219dad15a8919c1672",
 "sites":[
@@ -1700,15 +1700,6 @@ true,
 ],
 [
 "kafka-streams-samples/kafka-streams-word-count/src/test/java/kafka/streams/word/count/WordCountProcessorApplicationTests.java",
-73,
-"consumer",
-"scs",
-null,
-true,
-"java.scs.streamlistener"
-],
-[
-"kafka-streams-samples/kafka-streams-word-count/src/test/java/kafka/streams/word/count/WordCountProcessorApplicationTests.java",
 87,
 "consumer",
 "kafka",
@@ -2914,7 +2905,6 @@ false,
 "kafka|producer|test":17,
 "scs|binding|prod":122,
 "scs|consumer|prod":73,
-"scs|consumer|test":1,
 "scs|producer|prod":70,
 "scs|producer|test":2
 },

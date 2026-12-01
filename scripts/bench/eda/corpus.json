@@ -22,6 +22,15 @@
     {"name": "python-kafka-microservices", "url": "https://github.com/ifnesi/python-kafka-microservices", "sha": "506301a8437d1a5df7e1e1346bfdde7a9d59d144", "kind": "eda", "stacks": ["py"], "split": "held-out"},
     {"name": "Go-CQRS-EventSourcing-Microservice", "url": "https://github.com/AleksK1NG/Go-CQRS-EventSourcing-Microservice", "sha": "5d78a3f886163d0d4e388c8f73a6f885aff458be", "kind": "eda", "stacks": ["go"], "split": "dev"},
     {"name": "booking-microservices", "url": "https://github.com/meysamhadeli/booking-microservices", "sha": "1182f4defd8c36704600c65a380b161e70bb018e", "kind": "eda", "stacks": ["csharp"], "split": "dev"},
-    {"name": "kafka-for-developers-using-spring-boot", "url": "https://github.com/dilipsundarraj1/kafka-for-developers-using-spring-boot", "sha": "c617a03d377f72fa63f191be2517dee22099c141", "kind": "eda", "stacks": ["java"], "split": "dev"}
+    {"name": "kafka-for-developers-using-spring-boot", "url": "https://github.com/dilipsundarraj1/kafka-for-developers-using-spring-boot", "sha": "c617a03d377f72fa63f191be2517dee22099c141", "kind": "eda", "stacks": ["java"], "split": "dev"},
+    {"name": "nats.java", "url": "https://github.com/nats-io/nats.java", "sha": "6d665af20a8e6fe25fbc987423ed5297e2ae19db", "kind": "eda", "stacks": ["java"], "split": "held-out"},
+    {"name": "CleanArchitecture", "url": "https://github.com/jasontaylordev/CleanArchitecture", "sha": "cee5565745f81fdb37208a1ed6c53464af51460c", "kind": "eda", "stacks": ["csharp"], "split": "held-out"},
+    {"name": "aio-pika", "url": "https://github.com/mosquito/aio-pika", "sha": "ff973dc76bb4e8fa62d37dcbaa4b8239babaaf51", "kind": "eda", "stacks": ["py"], "split": "held-out"},
+    {"name": "amqp091-go", "url": "https://github.com/rabbitmq/amqp091-go", "sha": "1ef0b46b290063d542b392e2c24925fb5d90940b", "kind": "eda", "stacks": ["go"], "split": "dev"},
+    {"name": "nestjs-boilerplate-microservice", "url": "https://github.com/0xb4lamx/nestjs-boilerplate-microservice", "sha": "bda7af7257575fa6ae2b6662af85e6bb855e19e5", "kind": "eda", "stacks": ["ts"], "split": "dev"},
+    {"name": "event-driven-microservices-docker-example", "url": "https://github.com/rithinch/event-driven-microservices-docker-example", "sha": "27d3723acea268f387f019c79f91b685fd1abefc", "kind": "eda", "stacks": ["js"], "split": "dev"},
+    {"name": "aiokafka", "url": "https://github.com/aio-libs/aiokafka", "sha": "b0dcd9eb37f47397afeaf163596c6b417e880b92", "kind": "eda", "stacks": ["py"], "split": "dev"},
+    {"name": "spring-amqp-samples", "url": "https://github.com/spring-projects/spring-amqp-samples", "sha": "eee2e80577d2e22415ace5ad6a69dfd0ec2e6789", "kind": "eda", "stacks": ["java"], "split": "dev"},
+    {"name": "gs-messaging-jms", "url": "https://github.com/spring-guides/gs-messaging-jms", "sha": "a773b2ce163bcd6b0f41350e5b132a5b160baea3", "kind": "eda", "stacks": ["java"], "split": "dev"}
   ]
 }

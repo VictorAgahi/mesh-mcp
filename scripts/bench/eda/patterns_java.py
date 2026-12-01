@@ -37,8 +37,11 @@ PATTERNS = [
     # thorntail / cdi kafka extension: @Consumer(topics = "...")
     P("java.kafka.cdi.consumer", "java", "consumer", "kafka", r"@Consumer\(\s*topics\s*=\s*(?:" + S + r"|\w)", None, ["KafkaConfig", "kafka"]),
     # ---- RabbitMQ / JMS ---------------------------------------------------------------------------------
+    # core NATS and JetStream client; `request` (request-reply) is not counted
+    P("java.nats.publish", "java", "producer", "nats", r"\.(?:publish|publishAsync)\(", r"^\.\w+" + ARG1, ["io.nats."]),
+    P("java.nats.subscribe", "java", "consumer", "nats", r"\.subscribe\(", r"^\.\w+" + ARG1, ["io.nats."]),
     P("java.rabbit.listener", "java", "consumer", "rabbit", r"@RabbitListener\b", r'queues(?:ToDeclare)?\s*=\s*(?:\{\s*)?' + S),
-    P("java.rabbit.send", "java", "producer", "rabbit", r"\b(?!kafka|jms|rest|jdbc|redis|mongo)\w*[tT]emplate\w*\.(?:convertAndSend|send|convertSendAndReceive)\(", r"^\w+\.(?:convertAndSend|send|convertSendAndReceive)" + ARG1, ["RabbitTemplate", "AmqpTemplate"]),
+    P("java.rabbit.send", "java", "producer", "rabbit", r"\b(?!kafka|jms|rest|jdbc|redis|mongo)\w*[tT]emplate\w*\.(?:convertAndSend|send|convertSendAndReceive)\(", r"^\w+\.(?:convertAndSend|send|convertSendAndReceive)" + ARG1 + r"\s*,", ["RabbitTemplate", "AmqpTemplate"]),
     P("java.jms.listener", "java", "consumer", "jms", r"@JmsListener\b", r'destination\s*=\s*' + S),
     P("java.jms.send", "java", "producer", "jms", r"jmsTemplate\w*\.(?:convertAndSend|send)\(", r"^\w+\.(?:convertAndSend|send)" + ARG1),
     # ---- Spring Cloud Stream: annotation model + StreamBridge -------------------------------------------

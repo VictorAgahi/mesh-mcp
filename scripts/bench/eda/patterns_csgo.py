@@ -47,7 +47,7 @@ PATTERNS = [
     P("go.nats.subscribe", "go", "consumer", "nats", r"\.(?:Subscribe|QueueSubscribe|ChanSubscribe|SubscribeSync)\(", LIT, ["nats-io", "nats.go"]),
     # (?<!Pub) leaves `somePub.Publish(...)` wrapper calls to go.pubwrapper.publish below (no double count).
     P("go.amqp.publish", "go", "producer", "rabbit", r"(?<!Pub)\.(?:Publish|PublishWithContext)\(", r"""\.Publish(?:WithContext)?\([^"\n]*"[^"\n]*"\s*,\s*"([^"]+)"|\.Publish(?:WithContext)?\(\s*"([^"]*)\"""", ["amqp", "rabbitmq"]),
-    P("go.amqp.consume", "go", "consumer", "rabbit", r"\.Consume\(\s*", LIT, ["amqp", "rabbitmq"]),
+    P("go.amqp.consume", "go", "consumer", "rabbit", r"\.Consume\(\s*", r'^\.Consume\(\s*(?:ctx\s*,\s*)?"([^"\n]+)"', ["amqp", "rabbitmq"]),
     P("go.amqp.queuedeclare", "go", "binding", "rabbit", r'\.QueueDeclare\(\s*"([^"]+)"', None, ["amqp", "rabbitmq"]),
     P("go.amqp.exchangedeclare", "go", "binding", "rabbit", r'\.ExchangeDeclare\(\s*"([^"]+)"', None, ["amqp", "rabbitmq"]),
     # go-coffeeshop: EventPublisher/EventConsumer wrappers over amqp. Callers hold the wrapper in a field named
