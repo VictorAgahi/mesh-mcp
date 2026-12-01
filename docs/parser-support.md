@@ -1227,7 +1227,8 @@ It runs after the per-reader gates of the sections above, which stay as they are
 Refused: a URL or DSN with userinfo (`scheme://user:pw@host`, `user:pw@host`); a non-empty
 `password=`, `pwd=`, `accountkey=`, `sharedaccesskey=`, `token=`, `secret=`, `apikey=`, `sig=`,
 `signature=` or `?key=` pair; a vendor token prefix (`sk_live_`, `ghp_`, `xoxb-`, AWS key id, Google
-API key, JWT, `sk-` and `glpat-` of 20 characters or more); `Bearer `, `Basic ` or `tok_` followed by
+API key, JWT, `sk-` and `glpat-` of 20 characters or more holding a digit, so one made of letters
+only stays a name); `Bearer `, `Basic ` or `tok_` followed by
 8 or more characters holding a digit; a weak password word (`hunter2`, `changeme`, ...); a PEM
 header; a whole value that is one run of 32 or more letters and digits switching between the two six
 times or more. A bare 32-character hex value (a UUID without dashes) is refused too: nothing tells
