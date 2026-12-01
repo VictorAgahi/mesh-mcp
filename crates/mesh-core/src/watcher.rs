@@ -666,7 +666,8 @@ impl FileWatcherService {
         // the scripts under it import, though it holds no declaration itself.
         let is_ts_config = (name.starts_with("tsconfig") || name.starts_with("jsconfig"))
             && name.ends_with(".json");
-        if is_ts_config || name == "package.json" {
+        // Build files decide which modules use Spring Cloud Stream (9.0 T28).
+        if is_ts_config || name == "package.json" || crate::scs::is_build_file(name) {
             return true;
         }
 

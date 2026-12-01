@@ -63,7 +63,17 @@ impl EventInput {
         base: Option<FileIndex>,
         current: Option<&FileIndex>,
         members: &MemberTable,
+        scs: &mesh_core::ScsTable,
     ) {
+        // Both versions resolve against the working tree's module configuration, as `${key}`
+        // topics do: the live graph this base is compared with was linked the same way.
+        let linked = |mut index: FileIndex| {
+            index.link_scs(scs, abs);
+            index
+        };
+        let base = base.map(linked);
+        let current = current.cloned().map(linked);
+        let current = current.as_ref();
         let has_sites = |i: &FileIndex| !(i.producers.is_empty() && i.consumers.is_empty());
         let capped = |i: &FileIndex| {
             i.inproc_capped

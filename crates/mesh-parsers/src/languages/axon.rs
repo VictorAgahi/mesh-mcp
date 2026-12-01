@@ -795,7 +795,10 @@ fn is_kotlin_type(node: Node) -> bool {
 
 /// `(callee, first value argument)` of a Kotlin call. The grammar reads a call with explicit
 /// type arguments, `f<T>(x)`, as the comparison `(f < T) > (x)`: that shape is a call too.
-fn kotlin_call<'t>(node: Node<'t>, source: &[u8]) -> Option<(Node<'t>, Option<Node<'t>>)> {
+pub(super) fn kotlin_call<'t>(
+    node: Node<'t>,
+    source: &[u8],
+) -> Option<(Node<'t>, Option<Node<'t>>)> {
     let operator = |n: Node| {
         n.child_by_field_name("operator")
             .map_or("", |o| text(o, source))

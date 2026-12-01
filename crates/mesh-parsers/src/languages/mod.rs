@@ -22,6 +22,7 @@ pub mod python;
 pub mod ruby;
 pub mod rust_lang;
 pub mod scala;
+mod scs;
 mod sfc;
 mod spec_shape;
 pub mod sql;
@@ -274,6 +275,10 @@ pub struct FileIndex {
     /// `IndexHealth::declared_call_sites_unread`, never an absence claim.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub declared_unread: u32,
+    /// Spring Cloud Stream binding sites (9.0 T28): turned into producers and consumers by
+    /// [`Self::link_scs`], which needs the module's configuration.
+    #[serde(default, skip_serializing_if = "mesh_core::ScsSource::is_empty")]
+    pub scs: mesh_core::ScsSource,
     /// The per-file cap on declared producer calls cut sites of this file: counted in
     /// `IndexHealth::files_declared_capped`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -386,6 +391,59 @@ impl FileIndex {
         self.go_brokers_capped |= other.go_brokers_capped;
         self.cs_brokers_capped |= other.cs_brokers_capped;
         self.payload.merge(other.payload);
+        if !other.scs.is_empty() {
+            self.scs.repo_id = other.scs.repo_id;
+            self.scs.sites.extend(other.scs.sites);
+            self.scs.unresolved += other.scs.unresolved;
+            self.scs.capped |= other.scs.capped;
+        }
+    }
+
+    /// Registers the producers and consumers this file's Spring Cloud Stream sites stand for
+    /// in the module of `path`. The sites are consumed: a second call adds nothing.
+    pub fn link_scs(&mut self, table: &mesh_core::ScsTable, path: &std::path::Path) {
+        let sites = std::mem::take(&mut self.scs.sites);
+        let links = table.resolve(path, &sites);
+        if links.is_empty() {
+            return;
+        }
+        let file_path: mesh_core::FilePath = std::sync::Arc::from(path);
+        let package = match self.nodes.first() {
+            Some(node) => node.package.clone(),
+            None => mesh_core::detect_service_package(path, None),
+        };
+        for link in links {
+            let Some(site) = sites.get(link.site) else {
+                continue;
+            };
+            let topic = CompactStr::new(&link.topic);
+            let index = self.nodes.len();
+            self.nodes.push(ContractNode {
+                id: 0,
+                name: topic.clone(),
+                kind: NodeKind::EventStream,
+                file_path: file_path.clone(),
+                line_start: site.line as usize,
+                line_end: site.line_end as usize,
+                package: package.clone(),
+                repo_id: self.scs.repo_id,
+                signature: Some(CompactStr::new(format!("scs binding {}", link.binding))),
+                docstring: None,
+            });
+            let (pairs, brokers) = if link.producer {
+                (&mut self.producers, &mut self.producer_brokers)
+            } else {
+                (&mut self.consumers, &mut self.consumer_brokers)
+            };
+            if let Some(broker) = link.broker {
+                brokers.push((pairs.len(), broker));
+                self.node_brokers.push((index, broker));
+            }
+            pairs.push((index, topic));
+            if link.heuristic {
+                self.heuristic_topic_nodes.push(index);
+            }
+        }
     }
 
     /// Inserts the extracted nodes and relations into `graph`. A `${key}` topic is resolved
@@ -1422,7 +1480,7 @@ impl PolyglotIndexer {
                 out.calls_skipped_path = !with_calls;
                 if let Some((
                     (((nodes, dependencies, producers, rpc_calls), calls), payload),
-                    (inproc, brokers, axon_facts),
+                    (inproc, brokers, axon_facts, scs_facts),
                 )) = parsed!(|tree| {
                     (
                         (
@@ -1442,6 +1500,7 @@ impl PolyglotIndexer {
                             inproc_java::scan(tree, content),
                             jvm_brokers::scan(tree, content),
                             axon::scan(tree, content, true),
+                            scs::scan(tree, content, true),
                         ),
                     )
                 }) {
@@ -1467,6 +1526,8 @@ impl PolyglotIndexer {
                     jvm_brokers::apply(brokers, &mut out);
                     // Whatever is left is Spring Kafka or `kafka-clients`.
                     out.tag_brokers(Broker::Kafka);
+                    out.scs = scs_facts;
+                    out.scs.repo_id = repo_id;
                 }
             }
             LanguageKind::Go => {
@@ -1740,12 +1801,13 @@ impl PolyglotIndexer {
                 }
             }
             LanguageKind::Kotlin => {
-                if let Some(((nodes, relations), axon_facts)) = parsed!(|tree| {
+                if let Some(((nodes, relations), axon_facts, scs_facts)) = parsed!(|tree| {
                     (
                         kotlin::KotlinExtractor::extract_with_relations(
                             file_path, content, repo_id, tree,
                         ),
                         axon::scan(tree, content, false),
+                        scs::scan(tree, content, false),
                     )
                 }) {
                     for (i, node) in nodes.iter().enumerate() {
@@ -1762,6 +1824,8 @@ impl PolyglotIndexer {
                     out.nodes = nodes;
                     axon::apply(axon_facts, &mut out, &Arc::from(file_path), repo_id);
                     out.tag_brokers(Broker::Kafka);
+                    out.scs = scs_facts;
+                    out.scs.repo_id = repo_id;
                 }
             }
             LanguageKind::CSharp => {
@@ -2293,6 +2357,7 @@ mod tests {
             go_brokers_capped: false,
             cs_brokers_capped: false,
             payload: mesh_core::PayloadFacts::default(),
+            scs: mesh_core::ScsSource::default(),
         };
         let before = format!("{index:?}");
         let anchored = index.relativize(&root_a).expect("all under root");

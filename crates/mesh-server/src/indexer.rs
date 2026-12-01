@@ -145,6 +145,9 @@ struct FileFragment {
     /// What this file says about `${key}` topics (ticket T6): taken into the snapshot's
     /// `config_values` before any source file is folded.
     config: Option<mesh_core::ConfigFile>,
+    /// What a build file or a Spring configuration file says to Spring Cloud Stream (T28).
+    /// A source file's part is derived from `code.scs`.
+    scs: Option<mesh_core::ScsFile>,
     /// Set when `code` came from a fresh tree-sitter parse (a persistent-cache miss) rather
     /// than a cache hit — the (key, serialized record) pairs `run_scan_pass` should write
     /// back once the whole parallel pass is done (two when the record depends on the
@@ -1255,6 +1258,8 @@ impl WorkspaceIndexer {
         let constants_before = snapshot.member_table.digest();
         snapshot.config_values.remove_files(&stale_files);
         snapshot.member_table.remove_files(&stale_files);
+        let bindings_before = snapshot.scs_table.digest();
+        snapshot.scs_table.remove_files(&stale_files);
         drop(stale_files);
         let changed_count = changed.len();
         let mut changed = changed;
@@ -1265,7 +1270,7 @@ impl WorkspaceIndexer {
         }
         // An enum or constant this batch added, removed or edited moves how the unchanged files
         // naming it as a topic resolve: they are folded again below, once.
-        let const_refresh: Vec<(RepoId, PathBuf)> =
+        let mut const_refresh: Vec<(RepoId, PathBuf)> =
             if snapshot.member_table.digest() == constants_before {
                 Vec::new()
             } else {
@@ -1278,6 +1283,20 @@ impl WorkspaceIndexer {
                     })
                     .collect()
             };
+        // Same for the Spring Cloud Stream bindings of a module (a destination, a build file or
+        // a sibling bean moved): its unchanged source files are folded again.
+        if snapshot.scs_table.digest() != bindings_before {
+            let moved: Vec<(RepoId, PathBuf)> = snapshot
+                .scs_table
+                .source_files()
+                .filter(|p| !changed_paths.contains(*p))
+                .filter(|p| !const_refresh.iter().any(|(_, q)| q == p))
+                .filter_map(|p| {
+                    Self::most_specific_root(p, roots).map(|(r, _)| (r, p.to_path_buf()))
+                })
+                .collect();
+            const_refresh.extend(moved);
+        }
         if spring.resolve_placeholders {
             snapshot.property_registry.resolve_all_placeholders();
         }
@@ -1761,12 +1780,25 @@ impl WorkspaceIndexer {
             docs: Vec::new(),
             props: None,
             config: None,
+            scs: None,
             cache_write: Vec::new(),
         };
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let template = config_values::is_template_name(file_name);
         if config_values::is_env_template_name(file_name) {
             frag.config = Some(config_values::from_dotenv(content, template));
+        }
+
+        if toggles.contracts_enabled {
+            if mesh_core::scs::is_build_file(file_name) {
+                let build = mesh_core::scs::read_build(file_name, content);
+                frag.scs = Some(mesh_core::ScsFile::Build(build));
+            } else if mesh_core::scs::is_spring_config(file_name) && spring.is_property_source(path)
+            {
+                let policy = cfg.extract_cfg.placeholder_defaults;
+                frag.scs = mesh_core::scs::read_config(file_name, content, policy)
+                    .map(mesh_core::ScsFile::Config);
+            }
         }
 
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -2015,7 +2047,14 @@ impl WorkspaceIndexer {
             if config.failed {
                 snapshot.config_values.mark_failed(&frag.path);
             }
+            let scs = frag
+                .scs
+                .take()
+                .or_else(|| mesh_core::ScsFile::from_source(&frag.code.scs));
+            snapshot.scs_table.set_file(&frag.path, scs);
         }
+        snapshot.scs_table.rebuild();
+        snapshot.health.set_scs_stats(snapshot.scs_table.stats());
         snapshot.config_values.rebuild();
         snapshot.member_table.rebuild();
         snapshot.health.config_entries_dropped = snapshot.config_values.dropped_total();
@@ -2029,6 +2068,7 @@ impl WorkspaceIndexer {
         if let Some(props) = frag.props {
             snapshot.property_registry.merge(props, &frag.path);
         }
+        frag.code.link_scs(&snapshot.scs_table, &frag.path);
         snapshot
             .config_values
             .note_ref_file(&frag.path, frag.code.has_config_topic());
