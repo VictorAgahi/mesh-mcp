@@ -8,7 +8,7 @@
 "kind":"eda",
 "name":"confluent-kafka-python",
 "notes":"notes/confluent-kafka-python.md",
-"scanner_patterns":"bb5d43d00a6d",
+"scanner_patterns":"9739715b5b5d",
 "schema":1,
 "sha":"21d5ad0e2edb55b0b26a8969bbc7ee0c2ca59653",
 "sites":[

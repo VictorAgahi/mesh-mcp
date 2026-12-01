@@ -4,7 +4,7 @@
 "kind":"eda",
 "name":"event-driven-microservices-docker-example",
 "notes":"notes/event-driven-microservices-docker-example.md",
-"scanner_patterns":"bb5d43d00a6d",
+"scanner_patterns":"9739715b5b5d",
 "schema":1,
 "sha":"27d3723acea268f387f019c79f91b685fd1abefc",
 "sites":[],

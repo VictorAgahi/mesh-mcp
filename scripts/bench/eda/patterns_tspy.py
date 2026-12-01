@@ -11,6 +11,8 @@ PATTERNS = [
     # ---- Python ----------------------------------------------------------------------------------------
     P("py.celery.task", "py", "consumer", "celery", r"@(?:shared_task|\w+\.task)\b", None, ["celery"]),
     P("py.celery.delay", "py", "producer", "celery", r"\.(?:delay|apply_async)\(", None, ["celery"]),
+    P("py.nats.publish", "py", "producer", "nats", r"\b(?:nc|js|nats|client|jetstream)\.(?:publish|publish_async|request)\(", r'\.\w+\(\s*(?:subject\s*=\s*)?["\']([^"\'\n]+)["\']', ["import nats", "from nats"]),
+    P("py.nats.subscribe", "py", "consumer", "nats", r"\b(?:nc|js|nats|client|jetstream)\.(?:subscribe|pull_subscribe)\(", r'\.\w+\(\s*(?:subject\s*=\s*)?["\']([^"\'\n]+)["\']', ["import nats", "from nats"]),
     P("py.celery.sendtask", "py", "producer", "celery", r'\.send_task\(\s*["\']([^"\']+)'),
     P("py.kafka.consumer", "py", "consumer", "kafka", r"\b(?:Kafka|AIOKafka)Consumer\(", r"^\w*Consumer\(\s*" + LIT),
     P("py.kafka.subscribe", "py", "consumer", "kafka", r"\.subscribe\(\s*\[?\s*" + LIT, None, ["kafka"]),

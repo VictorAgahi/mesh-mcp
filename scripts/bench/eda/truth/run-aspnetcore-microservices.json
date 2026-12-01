@@ -12,7 +12,7 @@
 "kind":"eda",
 "name":"run-aspnetcore-microservices",
 "notes":"notes/run-aspnetcore-microservices.md",
-"scanner_patterns":"bb5d43d00a6d",
+"scanner_patterns":"9739715b5b5d",
 "schema":1,
 "sha":"e3549abf009c71e8c2550f292f3a8edf110550a1",
 "sites":[

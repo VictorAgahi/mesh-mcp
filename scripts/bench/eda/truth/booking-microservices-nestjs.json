@@ -21,7 +21,7 @@
 "kind":"eda",
 "name":"booking-microservices-nestjs",
 "notes":"notes/booking-microservices-nestjs.md",
-"scanner_patterns":"bb5d43d00a6d",
+"scanner_patterns":"9739715b5b5d",
 "schema":1,
 "sha":"1eeeb941e1bd95b375337e2e1e53a0abd77c7f62",
 "sites":[

@@ -11,7 +11,7 @@
 "kind":"eda",
 "name":"confluent-kafka-dotnet",
 "notes":"notes/confluent-kafka-dotnet.md",
-"scanner_patterns":"bb5d43d00a6d",
+"scanner_patterns":"9739715b5b5d",
 "schema":1,
 "sha":"b5d6503960b5399fa122b6a623edc72e1fcc249c",
 "sites":[

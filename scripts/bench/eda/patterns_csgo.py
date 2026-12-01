@@ -24,11 +24,13 @@ PATTERNS = [
     P("cs.rabbit.queuedeclare", "cs", "binding", "rabbit", r'\.QueueDeclare(?:Async)?\(\s*(?:queue\s*:\s*)?"([^"]+)"'),
     P("cs.kafka.produce", "cs", "producer", "kafka", r'\.Produce(?:Async)?\(\s*"([^"]+)"', None, ["Confluent.Kafka"]),
     P("cs.kafka.subscribe", "cs", "consumer", "kafka", r'\.Subscribe\(\s*"([^"]+)"', None, ["Confluent.Kafka"]),
-    P("cs.servicebus.sender", "cs", "producer", "servicebus", r'\.CreateSender\(\s*"([^"]+)"'),
-    P("cs.servicebus.processor", "cs", "consumer", "servicebus", r'\.CreateProcessor\(\s*"([^"]+)"'),
+    P("cs.servicebus.sender", "cs", "producer", "servicebus", r'\.CreateSender\(', r'CreateSender\(\s*"([^"]+)"', ["ServiceBus"]),
+    P("cs.servicebus.processor", "cs", "consumer", "servicebus", r'\.CreateProcessor\(', r'CreateProcessor\(\s*"([^"]+)"', ["ServiceBus"]),
+    P("cs.nservicebus.handler", "cs", "consumer", "nservicebus", NC + r"(?<!interface )\bIHandleMessages<(\w+)>", None, ["NServiceBus"]),
+    P("cs.nservicebus.publish", "cs", "producer", "nservicebus", NC + r"\b\w*(?:[cC]ontext|[sS]ession)\.(?:Publish|Send)(?:<(\w+)>|\(\s*new\s+(\w+))", None, ["NServiceBus"]),
     # In-process buses: MediatR notifications (and the Mediator lib / Squirrel IDomainEventHandler<T> wrapper).
-    P("cs.mediatr.notification", "cs", "consumer", "mediatr", NC + r"\bINotificationHandler<(\w+)>"),
-    P("cs.mediatr.domainhandler", "cs", "consumer", "mediatr", NC + r"\bIDomainEventHandler<(\w+)>"),
+    P("cs.mediatr.notification", "cs", "consumer", "mediatr", NC + r"(?<!interface )\bINotificationHandler<(\w+)>"),
+    P("cs.mediatr.domainhandler", "cs", "consumer", "mediatr", NC + r"(?<!interface )\bIDomainEventHandler<(\w+)>"),
     P("cs.mediatr.publish", "cs", "producer", "mediatr", NC + r"\b\w*[mM]ediator\w*\.Publish\("),
     # Aggregates raise in-process domain events (eShop, run-aspnetcore, food-delivery). Name only when the arg is
     # `new X(...)` or `X.Of(...)`; a variable stays null. (?<!void ) skips the base-class definition.

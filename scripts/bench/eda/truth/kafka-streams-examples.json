@@ -25,7 +25,7 @@
 "kind":"eda",
 "name":"kafka-streams-examples",
 "notes":"notes/kafka-streams-examples.md",
-"scanner_patterns":"bb5d43d00a6d",
+"scanner_patterns":"9739715b5b5d",
 "schema":1,
 "sha":"aaeed4c95d10f769b002eeffb826c1deb95f8ca1",
 "sites":[

@@ -4,11 +4,11 @@
 "T"
 ]
 },
-"dynamic_sites_prod":21,
+"dynamic_sites_prod":17,
 "kind":"eda",
 "name":"EventSourcing.NetCore",
 "notes":"notes/EventSourcing.NetCore.md",
-"scanner_patterns":"bb5d43d00a6d",
+"scanner_patterns":"9739715b5b5d",
 "schema":1,
 "sha":"e48b5156643b5e4848bd16f66c0557385b360daa",
 "sites":[
@@ -90,7 +90,7 @@ false,
 "producer",
 "eventstore",
 null,
-false,
+true,
 "cs.marten.append"
 ],
 [
@@ -99,7 +99,7 @@ false,
 "producer",
 "eventstore",
 null,
-false,
+true,
 "cs.marten.append"
 ],
 [
@@ -108,7 +108,7 @@ false,
 "producer",
 "eventstore",
 null,
-false,
+true,
 "cs.marten.append"
 ],
 [
@@ -117,7 +117,7 @@ false,
 "producer",
 "eventstore",
 null,
-false,
+true,
 "cs.marten.append"
 ],
 [
@@ -752,8 +752,8 @@ true,
 ]
 ],
 "totals":{
-"eventstore|producer|prod":21,
-"eventstore|producer|test":60,
+"eventstore|producer|prod":17,
+"eventstore|producer|test":64,
 "mediatr|consumer|prod":1
 },
 "tree":{
