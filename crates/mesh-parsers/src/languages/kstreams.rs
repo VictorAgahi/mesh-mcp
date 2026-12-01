@@ -732,7 +732,6 @@ impl<'s> Reader<'s> {
         };
         named(arguments)
             .into_iter()
-            .take(MAX_CHAIN)
             .map(|a| match a.kind() {
                 "value_argument" => a.named_child(0).unwrap_or(a),
                 _ => a,

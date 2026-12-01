@@ -246,3 +246,28 @@ fn the_site_cap_is_counted() {
     assert_eq!(out.consumers.len(), 2_000);
     assert!(out.jvm_brokers_capped);
 }
+
+#[test]
+fn the_chain_and_declaration_caps_are_counted() {
+    let java = |body: &str| {
+        index(
+            "A.java",
+            &format!(
+                "import org.apache.kafka.streams.StreamsBuilder;\nclass A {{ void f(StreamsBuilder b) {{\n{body}}} }}\n"
+            ),
+        )
+    };
+    let chain = |filters: usize| {
+        let links = ".filter(p)\n".repeat(filters);
+        java(&format!("b.stream(\"in\")\n{links}.to(\"out\");\n"))
+    };
+    let short = chain(100);
+    assert_eq!(
+        (short.producers.len(), short.jvm_brokers_capped),
+        (1, false)
+    );
+    let long = chain(200);
+    assert_eq!((long.producers.len(), long.jvm_brokers_capped), (0, true));
+    let locals: String = (0..16_400).map(|i| format!("int v{i};\n")).collect();
+    assert!(java(&locals).jvm_brokers_capped);
+}
