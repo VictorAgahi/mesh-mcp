@@ -228,6 +228,10 @@ pub struct IndexHealth {
     /// is not a claim that none exists.
     #[serde(default)]
     pub declared_call_sites_unread: usize,
+    /// Producer and consumer sites whose topic literal looked like a credential and was not
+    /// registered (9.0 T31).
+    #[serde(default)]
+    pub credential_topics_refused: usize,
     /// Enum members a queue site cannot choose between, because the declarations its import can
     /// mean give different values: the site resolves to neither and keeps its qualified member key,
     /// `heuristic`. Distinct member paths, set after every fold.
@@ -416,6 +420,17 @@ impl IndexHealth {
     pub fn record_declared(&mut self, capped: bool, unread: u32) {
         self.files_declared_capped += usize::from(capped);
         self.declared_call_sites_unread += unread as usize;
+    }
+
+    /// What a report that says "no producer" / "no consumer" must add when topic literals were
+    /// refused: `None` when none was.
+    pub fn credential_gap_note(&self) -> Option<String> {
+        (self.credential_topics_refused > 0).then(|| {
+            format!(
+                "{} producer / consumer site(s) name their topic with a literal that looks like a credential (a URL with a user or password, a password or token pair, an access token): not registered, never printed, and not proof that a producer or consumer is missing",
+                self.credential_topics_refused
+            )
+        })
     }
 
     /// What a report that says "no producer" must add when declared producer calls could not be
@@ -868,6 +883,9 @@ impl IndexHealth {
                 self.declared_call_sites_unread
             );
         }
+        if let Some(note) = self.credential_gap_note() {
+            let _ = writeln!(out, "    ({note})");
+        }
         if self.sql_sites_unresolved > 0 {
             let _ = writeln!(
                 out,
@@ -963,6 +981,7 @@ impl IndexHealth {
         self.files_const_capped += other.files_const_capped;
         self.files_declared_capped += other.files_declared_capped;
         self.declared_call_sites_unread += other.declared_call_sites_unread;
+        self.credential_topics_refused += other.credential_topics_refused;
         self.files_jvm_brokers_capped += other.files_jvm_brokers_capped;
         self.files_py_brokers_capped += other.files_py_brokers_capped;
         self.files_go_brokers_capped += other.files_go_brokers_capped;

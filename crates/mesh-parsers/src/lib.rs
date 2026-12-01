@@ -26,8 +26,8 @@ pub use flow_view::{
 pub use graph::{GraphRenderer, WebEdge, WebGraphPayload, WebNode};
 pub use guard::{AstGuard, BoundedMatch, GuardRejection, ParserError};
 pub use languages::{
-    root_relative, CompiledPattern, ExtractConfig, FileIndex, PathContext, PolyglotIndexer,
-    RootRelativeIndex, TsAliasIndex,
+    root_relative, CompiledPattern, ExtractConfig, FileIndex, MemberSite, PathContext,
+    PolyglotIndexer, RootRelativeIndex, TsAliasIndex,
 };
 pub use markdown::{
     declaration_label, MarkdownFormatter, RouteImpactEntry, SearchPage, SearchResult,

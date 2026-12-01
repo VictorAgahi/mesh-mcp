@@ -414,7 +414,7 @@ pub fn plain_topic(value: &str) -> bool {
 
 /// The `(start, end)` of every outermost `${...}` of `text` (`end` is past the closing brace);
 /// `None` when one is unterminated.
-fn placeholder_spans(text: &str) -> Option<Vec<(usize, usize)>> {
+pub(crate) fn placeholder_spans(text: &str) -> Option<Vec<(usize, usize)>> {
     let mut spans = Vec::new();
     let mut from = 0;
     while let Some(rel) = text[from..].find("${") {
@@ -513,7 +513,7 @@ const CONNECTION_SECRET_KEYS: [&str; 8] = [
 /// Byte spans `(value_start, value_end)` of the credential values of `Key=Value` pairs in
 /// `text` (`Key = Value` too; a pair ends at `;` or `"`). A value that is empty or only a
 /// placeholder (`%s`, `?`, `$1`, `{0}`, `:name`, `@p1`) is no secret.
-fn connection_secret_spans(text: &str) -> Vec<(usize, usize)> {
+pub(crate) fn connection_secret_spans(text: &str) -> Vec<(usize, usize)> {
     let lower = text.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let mut spans = Vec::new();
@@ -649,6 +649,22 @@ fn rewrite_placeholder_defaults(
 /// Well-known credential prefixes, a long hex run, or a long mixed-case / digit run with no
 /// separator (a base64-ish key): never a topic name.
 fn looks_like_token(value: &str) -> bool {
+    if has_token_prefix(value) {
+        return true;
+    }
+    let compact = value.len() >= 24
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '=');
+    let hex = value.len() >= 32 && value.chars().all(|c| c.is_ascii_hexdigit());
+    hex || (compact
+        && value.chars().any(|c| c.is_ascii_digit())
+        && value.chars().any(|c| c.is_ascii_alphabetic()))
+}
+
+/// A value that starts like a well-known credential (vendor token prefixes, AWS key ids,
+/// Google API keys, JWTs).
+pub(crate) fn has_token_prefix(value: &str) -> bool {
     const PREFIXES: &[&str] = &[
         "sk_live_",
         "sk_test_",
@@ -675,20 +691,9 @@ fn looks_like_token(value: &str) -> bool {
                 .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
     };
     // AWS access key ids, Google API keys, JWTs.
-    if ((lower.starts_with("akia") || lower.starts_with("asia")) && upper_run(20))
+    ((lower.starts_with("akia") || lower.starts_with("asia")) && upper_run(20))
         || (value.starts_with("AIza") && value.len() >= 35)
         || (value.starts_with("eyJ") && value.len() >= 30)
-    {
-        return true;
-    }
-    let compact = value.len() >= 24
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '=');
-    let hex = value.len() >= 32 && value.chars().all(|c| c.is_ascii_hexdigit());
-    hex || (compact
-        && value.chars().any(|c| c.is_ascii_digit())
-        && value.chars().any(|c| c.is_ascii_alphabetic()))
 }
 
 /// A key that names a credential, a connection string or a secret: never kept, whatever the

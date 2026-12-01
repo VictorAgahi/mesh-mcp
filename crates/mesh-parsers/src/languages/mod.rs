@@ -276,6 +276,11 @@ pub struct FileIndex {
     /// `IndexHealth::declared_call_sites_unread`, never an absence claim.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub declared_unread: u32,
+    /// Producer and consumer sites whose topic literal looked like a credential
+    /// (`member_consts::literal_is_credential`) and was not registered: counted in
+    /// `IndexHealth::credential_topics_refused`, never an absence claim.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub credential_topics_refused: u32,
     /// Spring Cloud Stream binding sites (9.0 T28): turned into producers and consumers by
     /// [`Self::link_scs`], which needs the module's configuration.
     #[serde(default, skip_serializing_if = "mesh_core::ScsSource::is_empty")]
@@ -391,6 +396,7 @@ impl FileIndex {
         self.inproc_capped |= other.inproc_capped;
         self.const_capped |= other.const_capped;
         self.declared_unread += other.declared_unread;
+        self.credential_topics_refused += other.credential_topics_refused;
         self.declared_capped |= other.declared_capped;
         self.jvm_brokers_capped |= other.jvm_brokers_capped;
         self.py_brokers_capped |= other.py_brokers_capped;
@@ -588,6 +594,67 @@ impl FileIndex {
                 .collect();
             site.topic = (probe.is_empty() || mesh_core::member_consts::name_is_printable(&probe))
                 .then(|| CompactStr::new(topic));
+        }
+        self.refuse_credential_topics();
+    }
+
+    /// The one gate every producer and consumer topic of every reader passes (9.0 T31): a
+    /// literal that looks like a credential is dropped from `producers` / `consumers` and
+    /// counted, and a node named after it shows the redaction marker, so it reaches neither the
+    /// graph, an answer nor the parse cache. Idempotent. Node signatures and docstrings are
+    /// source text and are not rewritten.
+    pub(crate) fn refuse_credential_topics(&mut self) {
+        use mesh_core::member_consts::literal_is_credential;
+        let mut refused: Vec<CompactStr> = Vec::new();
+        for producer in [true, false] {
+            let (pairs, brokers) = if producer {
+                (&mut self.producers, &mut self.producer_brokers)
+            } else {
+                (&mut self.consumers, &mut self.consumer_brokers)
+            };
+            // Old index -> new index, `None` for a refused pair.
+            let mut kept = 0usize;
+            let moved: Vec<Option<usize>> = pairs
+                .iter()
+                .map(|(_, topic)| {
+                    (!literal_is_credential(topic)).then(|| {
+                        kept += 1;
+                        kept - 1
+                    })
+                })
+                .collect();
+            if kept == moved.len() {
+                continue;
+            }
+            self.credential_topics_refused += (moved.len() - kept) as u32;
+            let mut at = 0;
+            pairs.retain(|(_, topic)| {
+                let keep = moved[at].is_some();
+                at += 1;
+                if !keep {
+                    refused.push(topic.clone());
+                }
+                keep
+            });
+            let new_index = |i: usize| moved.get(i).copied().flatten();
+            brokers.retain_mut(|(i, _)| new_index(*i).map(|n| *i = n).is_some());
+            self.member_sites.retain_mut(|site| {
+                site.producer != producer
+                    || new_index(site.pair as usize)
+                        .map(|n| site.pair = n as u32)
+                        .is_some()
+            });
+        }
+        for node in &mut self.nodes {
+            let topic_node = matches!(
+                node.kind,
+                NodeKind::KafkaTopic | NodeKind::Queue | NodeKind::EventStream
+            );
+            if (topic_node && literal_is_credential(&node.name))
+                || refused.iter().any(|t| node.name.contains(t.as_str()))
+            {
+                node.name = CompactStr::new(mesh_core::PropertyRegistry::REDACTED_PLACEHOLDER);
+            }
         }
     }
 
@@ -1394,7 +1461,9 @@ impl PolyglotIndexer {
         }
         // `.sql`: outbox inserts, NOTIFY and LISTEN (no grammar, a bounded scanner).
         if sql::is_sql_path(file_path) {
-            return sql::extract_file(file_path, content, repo_id);
+            let mut index = sql::extract_file(file_path, content, repo_id);
+            index.refuse_credential_topics();
+            return index;
         }
         let lang_kind = LanguageKind::from_path(&file_path.to_string_lossy());
         let mut index =

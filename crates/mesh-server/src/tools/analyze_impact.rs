@@ -110,6 +110,10 @@ impl McpTool for AnalyzeImpactTool {
                 text.push_str(&format!("\n*{note}.*\n"));
             }
         }
+        // A refused site could be either end, so the note is not tied to "no producer".
+        if let Some(note) = snapshot.health.credential_gap_note() {
+            text.push_str(&format!("\n*{note}.*\n"));
+        }
         let text = with_literal_clash_note(text, &snapshot.contract_graph, args.target.as_str());
         Ok(ToolOutput::text(text))
     }
