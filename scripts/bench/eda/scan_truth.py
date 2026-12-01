@@ -64,8 +64,9 @@ COMMENT_PREFIX = {"python": ("#",), "ruby": ("#",), "yaml": ("#",), "props": ("#
 
 
 def is_comment(lang, line):
-    """A line that is only a comment: a commented-out call is not a site. Trailing and block-body comments stay."""
-    return line.lstrip().startswith(COMMENT_PREFIX.get(lang, ("//", "/*")))
+    """A line that is only a comment: a commented-out call is not a site. Trailing comments stay."""
+    # "* " is the body of a block comment (javadoc): no call starts that way
+    return line.lstrip().startswith(COMMENT_PREFIX.get(lang, ("//", "/*", "* ")))
 
 
 def walk(root):

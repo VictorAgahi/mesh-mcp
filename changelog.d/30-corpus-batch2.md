@@ -1,0 +1,1 @@
+- Benchmark corpus batch 2: 9 more repositories (6 dev, 3 held-out). Truth scan: Java NATS rows added; fixed names taken from a bootstrap server, a group id, a single `convertAndSend` message or a log string; Javadoc lines skipped; a literal topic on the next line is read. The corpus tooling self-check now runs on benchmark-only pull requests.

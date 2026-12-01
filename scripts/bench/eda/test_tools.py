@@ -38,14 +38,25 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         t2 = os.path.join(tmp, "truthfix")
         os.makedirs(t2)
-        Path(t2, "C.java").write_text('//@KafkaListener(topics = "gone")\n@KafkaListener(topics = "kept")\n')
+        Path(t2, "C.java").write_text('//@KafkaListener(topics = "gone")\n * @KafkaListener(topics = "javadoc")\n@KafkaListener(topics = "kept")\n')
         Path(t2, "g.go").write_text('import "github.com/segmentio/kafka-go"\nfunc f(r *kafka.Reader, w *kafka.Writer) {}\n'
                                     'a := kafka.NewReader(cfg)\nb := &kafka.Writer{}\n')
         Path(t2, "p.py").write_text('from confluent_kafka import Producer\nPRODUCER.produce(\n    TOPIC)\nCONSUMER.subscribe(TOPICS)\n'
-                                    'producer.produce("lit")\n# PRODUCER.produce(OLD)\n')
+                                    'producer.produce("lit")\n# PRODUCER.produce(OLD)\nproducer.send_and_wait(\n    "next-line")\n * x\n')
+        Path(t2, "K.py").write_text('c = AIOKafkaConsumer(\n    bootstrap_servers="localhost:9092")\nd = KafkaConsumer("orders", group_id="g")\n')
+        Path(t2, "R.java").write_text('import org.springframework.amqp.rabbit.core.RabbitTemplate;\nrabbitTemplate.convertAndSend("Hello World");\n'
+                                      'rabbitTemplate.convertAndSend("ex", msg);\n')
+        Path(t2, "N.java").write_text('import io.nats.client.Connection;\nnc.publish("subj", data);\nnc.subscribe(subject);\n')
+        Path(t2, "h.go").write_text('import "github.com/rabbitmq/amqp091-go"\nd, _ := queue.Consume()\nlog("could not consume")\n'
+                                    'ch.Consume("jobs", "", true)\n')
+        names = {(s[0], s[1]): s[4] for s in scan_truth.scan_repo(t2)[0] if s[0] in ("K.py", "R.java", "N.java", "h.go")}
+        assert names == {("K.py", 1): None, ("K.py", 3): "orders", ("R.java", 2): None, ("R.java", 3): "ex",
+                         ("N.java", 2): "subj", ("N.java", 3): None, ("h.go", 2): None, ("h.go", 4): "jobs"}, names
+        for extra in ("K.py", "R.java", "N.java", "h.go"):
+            os.remove(os.path.join(t2, extra))
         got = sorted((s[0], s[1], s[2], s[4] or "") for s in scan_truth.scan_repo(t2)[0])
-        assert got == [("C.java", 2, "consumer", "kept"), ("g.go", 3, "consumer", ""), ("g.go", 4, "producer", ""),
-                       ("p.py", 2, "producer", ""), ("p.py", 4, "consumer", ""), ("p.py", 5, "producer", "lit")], got
+        assert got == [("C.java", 3, "consumer", "kept"), ("g.go", 3, "consumer", ""), ("g.go", 4, "producer", ""),
+                       ("p.py", 2, "producer", ""), ("p.py", 4, "consumer", ""), ("p.py", 5, "producer", "lit"), ("p.py", 7, "producer", "next-line")], got
         root = os.path.join(tmp, "repo")
         os.makedirs(os.path.join(root, "src"))
         outside = os.path.join(tmp, "outside.java")
