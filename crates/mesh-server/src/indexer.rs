@@ -155,6 +155,8 @@ struct FileFragment {
     /// What a build file or a Spring configuration file says to Spring Cloud Stream (T28).
     /// A source file's part is derived from `code.scs`.
     scs: Option<mesh_core::ScsFile>,
+    /// A `.csproj` / props file; a source file's part is derived from `code.mediatr`.
+    mediatr: Option<mesh_core::MediatrFile>,
     /// Set when `code` came from a fresh tree-sitter parse (a persistent-cache miss) rather
     /// than a cache hit — the (key, serialized record) pairs `run_scan_pass` should write
     /// back once the whole parallel pass is done (two when the record depends on the
@@ -1285,6 +1287,8 @@ impl WorkspaceIndexer {
         snapshot.member_table.remove_files(&stale_files);
         let bindings_before = snapshot.scs_table.digest();
         snapshot.scs_table.remove_files(&stale_files);
+        let projects_before = snapshot.mediatr_table.digest();
+        snapshot.mediatr_table.remove_files(&stale_files);
         drop(stale_files);
         let changed_count = changed.len();
         let mut changed = changed;
@@ -1313,6 +1317,19 @@ impl WorkspaceIndexer {
         if snapshot.scs_table.digest() != bindings_before {
             let moved: Vec<(RepoId, PathBuf)> = snapshot
                 .scs_table
+                .source_files()
+                .filter(|p| !changed_paths.contains(*p))
+                .filter(|p| !const_refresh.iter().any(|(_, q)| q == p))
+                .filter_map(|p| {
+                    Self::most_specific_root(p, roots).map(|(r, _)| (r, p.to_path_buf()))
+                })
+                .collect();
+            const_refresh.extend(moved);
+        }
+        // Same for the files whose MediatR sites wait on their C# project.
+        if snapshot.mediatr_table.digest() != projects_before {
+            let moved: Vec<(RepoId, PathBuf)> = snapshot
+                .mediatr_table
                 .source_files()
                 .filter(|p| !changed_paths.contains(*p))
                 .filter(|p| !const_refresh.iter().any(|(_, q)| q == p))
@@ -1806,6 +1823,7 @@ impl WorkspaceIndexer {
             props: None,
             config: None,
             scs: None,
+            mediatr: None,
             cache_write: Vec::new(),
         };
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -1815,6 +1833,7 @@ impl WorkspaceIndexer {
         }
 
         if toggles.contracts_enabled {
+            frag.mediatr = mesh_core::mediatr::read_project(file_name, content);
             if mesh_core::scs::is_build_file(file_name) {
                 let build = mesh_core::scs::read_build(file_name, content);
                 frag.scs = Some(mesh_core::ScsFile::Build(build));
@@ -2086,7 +2105,13 @@ impl WorkspaceIndexer {
                 .take()
                 .or_else(|| mesh_core::ScsFile::from_source(&frag.code.scs));
             snapshot.scs_table.set_file(&frag.path, scs);
+            let mediatr = frag
+                .mediatr
+                .take()
+                .or_else(|| mesh_core::MediatrFile::from_source(&frag.code.mediatr));
+            snapshot.mediatr_table.set_file(&frag.path, mediatr);
         }
+        snapshot.mediatr_table.rebuild();
         snapshot.scs_table.rebuild();
         snapshot.health.set_scs_stats(snapshot.scs_table.stats());
         snapshot.config_values.rebuild();
@@ -2103,6 +2128,7 @@ impl WorkspaceIndexer {
             snapshot.property_registry.merge(props, &frag.path);
         }
         frag.code.link_scs(&snapshot.scs_table, &frag.path);
+        frag.code.link_mediatr(&snapshot.mediatr_table, &frag.path);
         snapshot
             .config_values
             .note_ref_file(&frag.path, frag.code.has_config_topic());

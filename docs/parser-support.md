@@ -47,6 +47,7 @@ type checker behind any of them.
 | C# brokers (MassTransit, NServiceBus, Azure Service Bus) | events and chain entries | [3.12](#312-c-brokers) |
 | Axon Framework (Java, Kotlin) | commands and events | [3.14](#314-axon-framework-java-and-kotlin) |
 | Spring Cloud Stream (Java, Kotlin) | bindings joined to their destination per module | [3.15](#315-spring-cloud-stream-java-and-kotlin) |
+| MediatR notifications (C#) | in-process events | [3.16](#316-mediatr-notifications-c) |
 
 ---
 
@@ -255,7 +256,8 @@ no import resolution through build systems (CMake, Bazel).
 
 **You will not get** (Kotlin): imports, gRPC clients. **(C#)**: a `using` graph, gRPC, minimal APIs
 (`MapGet`), the raw RabbitMQ client (`RabbitMQ.Client`), DI-registered handlers, and the `.csproj` /
-NuGet / solution graph. MassTransit, NServiceBus and Azure Service Bus are read, narrowly: [3.12](#312-c-brokers).
+NuGet / solution graph (`.csproj` and the `Directory.*.props` files are read only to gate MediatR). MassTransit,
+NServiceBus and Azure Service Bus are read, narrowly: [3.12](#312-c-brokers); MediatR notifications: [3.16](#316-mediatr-notifications-c).
 
 Consequence: `find_dependents` cannot answer "who imports this" for Kotlin or C# files, and
 gRPC tracing (`analyze_grpc`) will not list a C# service or client. The `.proto` is still the
@@ -1138,6 +1140,47 @@ names is `${scs.unreadable.<binding>}`.
 - A credential word inside an otherwise ordinary name (`orders-token`) passes as a topic name: the shared
   constant-name rule.
 - Relaxed spellings of a binding key (`up_in_0`, `UP-IN-0`) are not matched, and nothing says so.
+
+### 3.16 MediatR notifications (C#)
+
+An in-process channel named by the event class's simple name, as in [3.5](#35-in-process-buses-and-schedules).
+
+| Site | Role |
+| :--- | :--- |
+| a class, record or struct whose base list has `INotificationHandler<E>` (several allowed) or `NotificationHandler<E>` | consumer of `E`, at its `Handle(E, ..)` method (at the class when it declares none) |
+| `Publish(new E(..))`, `Publish<E>(..)` or `Publish(variable)` on a receiver declared `IMediator`, `IPublisher` or `Mediator` | producer of `E` |
+| `AddDomainEvent(new E(..))` / `AddDomainEvents(..)`, same argument rules, any receiver | producer of `E`, **`heuristic`** |
+
+A variable (or parameter) argument is read only when the enclosing method or lambda declares it with an explicit class,
+or as `var x = new E(..)`.
+
+**Gate.** A MediatR name binds to MediatR when it is written `MediatR.X`, when the file has `using MediatR;`, or when
+the file's C# project has a global using: `global using MediatR;` in one of its files, or `<Using Include="MediatR" />`.
+A package reference alone puts no name in scope. A type the file declares or aliases under the same name hides it.
+
+`AddDomainEvent` is **not a MediatR API**. It is a common convention: the aggregate keeps the event and the application
+later publishes the collection through MediatR. The publishing loop itself names no class, so the call that adds the
+event is read as the producer. It needs the file to import MediatR or its project to use it: a `PackageReference` to
+`MediatR`, `MediatR.Contracts` or `MediatR.Extensions.Microsoft.DependencyInjection`, or a global using. Nothing checks
+that the collection is really published.
+
+**Project**: the nearest directory above a file that holds a `.csproj`. It takes that file and the nearest
+`Directory.Build.props` and `Directory.Packages.props` at or above it (`PackageReference`, `GlobalPackageReference`,
+`Using`; a `PackageVersion` references nothing). A change to one of these files, or to a global using, reloads the
+files that wait on it. `diff_mesh` resolves both versions of a file against the **working tree's** projects.
+
+**You will not get**: `IRequest` / `IRequestHandler` / `Send` (request and response, not events); a publish of a
+`foreach` item, a field, a factory result or a variable typed by an interface or by `Notification`, `Event`,
+`BaseEvent`, `DomainEvent` or `Object` (so a publishing loop over domain events registers nothing, and nothing counts
+it: absence of a producer is not evidence); a handler of such a type, of a generic event (`Wrapper<E>`) or of a type
+parameter; a handler declared through an interface or base class of the project that extends `INotificationHandler<T>`;
+a publisher inherited from a base class of another file or obtained from the service provider into a `var`; other
+collection names (`DomainEvents.Add(..)`, `RaiseDomainEvent`); other mediator libraries (`Mediator` source generator,
+`MassTransit.Mediator`). `ProjectReference` is not followed, MSBuild conditions are ignored, and a props file above
+every workspace root is not read. Two event classes of one name are one channel.
+
+**Bounds**: shared with the C# brokers ([3.12](#312-c-brokers)): the per-file site cap, counted in
+`IndexHealth::files_cs_brokers_capped`.
 
 ## 4. What every level shares
 

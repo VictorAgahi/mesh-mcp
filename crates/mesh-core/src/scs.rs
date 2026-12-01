@@ -256,7 +256,7 @@ impl ScsBuild {
 }
 
 /// `text` without every `open .. close` region (an unterminated one drops the rest).
-fn without_regions(text: &str, open: &str, close: &str) -> String {
+pub(crate) fn without_regions(text: &str, open: &str, close: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find(open) {

@@ -279,6 +279,10 @@ pub struct FileIndex {
     /// [`Self::link_scs`], which needs the module's configuration.
     #[serde(default, skip_serializing_if = "mesh_core::ScsSource::is_empty")]
     pub scs: mesh_core::ScsSource,
+    /// MediatR sites waiting on their C# project (9.0 T29): registered by
+    /// [`Self::link_mediatr`].
+    #[serde(default, skip_serializing_if = "mesh_core::MediatrSource::is_empty")]
+    pub mediatr: mesh_core::MediatrSource,
     /// The per-file cap on declared producer calls cut sites of this file: counted in
     /// `IndexHealth::files_declared_capped`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -397,6 +401,86 @@ impl FileIndex {
             self.scs.unresolved += other.scs.unresolved;
             self.scs.beans_unread += other.scs.beans_unread;
             self.scs.dropped += other.scs.dropped;
+        }
+        if !other.mediatr.is_empty() {
+            self.mediatr.repo_id = other.mediatr.repo_id;
+            self.mediatr.global_using |= other.mediatr.global_using;
+            self.mediatr
+                .sites
+                .extend(other.mediatr.sites.into_iter().map(|mut s| {
+                    s.owner = s.owner.map(|o| o + offset as u32);
+                    s
+                }));
+        }
+    }
+
+    /// Registers the waiting MediatR sites the project of `path` binds: a MediatR name needs
+    /// its global using, the `AddDomainEvent` convention a project that uses MediatR. The sites
+    /// are consumed: a second call adds nothing.
+    pub fn link_mediatr(&mut self, table: &mesh_core::MediatrTable, path: &std::path::Path) {
+        let sites = std::mem::take(&mut self.mediatr.sites);
+        if sites.is_empty() {
+            return;
+        }
+        let project = table.project_of(path);
+        let file_path: mesh_core::FilePath = std::sync::Arc::from(path);
+        let repo_id = self.mediatr.repo_id;
+        for site in sites {
+            let bound = if site.convention {
+                project.uses
+            } else {
+                project.global_using
+            };
+            if bound {
+                self.push_mediatr(&site, &file_path, repo_id);
+            }
+        }
+    }
+
+    /// One MediatR site, an in-process channel named by the event class.
+    pub(crate) fn push_mediatr(
+        &mut self,
+        site: &mesh_core::MediatrSite,
+        file_path: &mesh_core::FilePath,
+        repo_id: mesh_core::RepoId,
+    ) {
+        if !site.producer {
+            let Some(owner) = site.owner.map(|o| o as usize) else {
+                return;
+            };
+            self.consumer_brokers
+                .push((self.consumers.len(), Broker::InProc));
+            self.consumers.push((owner, site.event.clone()));
+            return;
+        }
+        let package = match self.nodes.first() {
+            Some(node) => node.package.clone(),
+            None => mesh_core::detect_service_package(file_path, None),
+        };
+        let signature = if site.convention {
+            "mediatr AddDomainEvent (project convention)"
+        } else {
+            "mediatr Publish"
+        };
+        let index = self.nodes.len();
+        self.nodes.push(ContractNode {
+            id: 0,
+            name: site.event.clone(),
+            kind: NodeKind::EventStream,
+            file_path: file_path.clone(),
+            line_start: site.line as usize,
+            line_end: site.line_end as usize,
+            package,
+            repo_id,
+            signature: Some(CompactStr::new(signature)),
+            docstring: None,
+        });
+        self.node_brokers.push((index, Broker::InProc));
+        self.producer_brokers
+            .push((self.producers.len(), Broker::InProc));
+        self.producers.push((index, site.event.clone()));
+        if site.convention {
+            self.heuristic_topic_nodes.push(index);
         }
     }
 
@@ -2359,6 +2443,7 @@ mod tests {
             cs_brokers_capped: false,
             payload: mesh_core::PayloadFacts::default(),
             scs: mesh_core::ScsSource::default(),
+            mediatr: mesh_core::MediatrSource::default(),
         };
         let before = format!("{index:?}");
         let anchored = index.relativize(&root_a).expect("all under root");

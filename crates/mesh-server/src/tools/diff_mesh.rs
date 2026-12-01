@@ -1167,7 +1167,7 @@ fn run_with(
                 base_index,
                 current_index.as_ref(),
                 &snapshot.member_table,
-                &snapshot.scs_table,
+                (&snapshot.scs_table, &snapshot.mediatr_table),
             );
             diff_facts(&before, &after)
         };
