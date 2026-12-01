@@ -271,3 +271,23 @@ fn the_chain_and_declaration_caps_are_counted() {
     let locals: String = (0..16_400).map(|i| format!("int v{i};\n")).collect();
     assert!(java(&locals).jvm_brokers_capped);
 }
+
+#[test]
+fn a_connection_string_written_as_a_topic_registers_nothing() {
+    // Built at runtime so that no credential-shaped literal sits in the repository.
+    let url = format!("postgres://{}:{}@host/db", "reader", "pw");
+    let code = format!(
+        r#"package x;
+import org.apache.kafka.streams.StreamsBuilder;
+class T {{
+    void build(StreamsBuilder builder) {{
+        builder.stream("{url}").to("clean-topic");
+    }}
+}}
+"#
+    );
+    assert_eq!(
+        sites(&index("T.java", &code)),
+        vec![row('p', "clean-topic", 5)]
+    );
+}
