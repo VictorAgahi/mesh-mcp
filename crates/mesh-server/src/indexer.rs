@@ -2028,6 +2028,7 @@ impl WorkspaceIndexer {
     /// folded: a `${key}` topic resolves against the whole workspace's configuration, not
     /// against the files folded so far.
     fn fold_config(fragments: &mut [FileFragment], snapshot: &mut MeshSnapshot) {
+        snapshot.scs_table.set_roots(&snapshot.roots);
         for frag in fragments.iter_mut() {
             let config = frag.config.take().unwrap_or_default();
             snapshot.config_values.set_file(&frag.path, config.entries);

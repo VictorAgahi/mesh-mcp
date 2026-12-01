@@ -5,9 +5,10 @@
 //! holds what each module's build file, configuration and sources say, and resolves a source
 //! file's [`ScsSite`]s against it when the file is folded into the graph.
 //!
-//! - **Module**: the nearest ancestor directory holding a `pom.xml` / `build.gradle(.kts)`,
-//!   else the directory above `src/main`. Nothing crosses modules; test source sets
-//!   (`src/*test*`) contribute and emit nothing.
+//! - **Module**: the nearest ancestor directory that holds a `pom.xml` /
+//!   `build.gradle(.kts)` or a `src/main`. Without a build file of its own it takes the
+//!   dependencies of the nearest build file above it, never configuration or beans. Nothing
+//!   crosses modules; test source sets (see [`is_test_source_set`]) contribute and emit nothing.
 //! - **Gate** (beans): the module's own build file declares a Spring Cloud Stream artifact
 //!   outside test scope, or its configuration sets `spring.cloud.stream.*`.
 //! - **Which beans are bound**: those named by `spring.cloud.function.definition`; without
@@ -506,23 +507,19 @@ pub struct ScsLink {
 #[derive(Debug, Clone, Default)]
 pub struct ScsTable {
     files: BTreeMap<PathBuf, ScsFile>,
+    roots: Vec<PathBuf>,
     build_dirs: BTreeSet<PathBuf>,
     modules: BTreeMap<PathBuf, Module>,
     stats: ScsStats,
 }
 
-/// `src/test`, `src/integrationTest`, `src/testFixtures`, ...
-fn in_test_source_set(path: &Path) -> bool {
-    let parts: Vec<&str> = path
-        .components()
-        .filter_map(|c| match c {
-            Component::Normal(n) => n.to_str(),
-            _ => None,
-        })
-        .collect();
-    parts
-        .windows(2)
-        .any(|w| w[0] == "src" && w[1].to_ascii_lowercase().contains("test"))
+/// Whether the `<set>` of a `src/<set>` pair names a test source set: exactly `test`,
+/// `tests` or `testFixtures`, or ending in `Test` (`integrationTest`) or `-test`
+/// (`integration-test`).
+fn is_test_source_set(set: &str) -> bool {
+    matches!(set, "test" | "tests" | "testFixtures")
+        || set.ends_with("Test")
+        || set.ends_with("-test")
 }
 
 impl ScsTable {
@@ -543,6 +540,30 @@ impl ScsTable {
         self.files.retain(|p, _| !paths.contains(p.as_path()));
     }
 
+    /// The workspace roots: only the path under a root can name a test source set.
+    pub fn set_roots(&mut self, roots: &[PathBuf]) {
+        self.roots = roots.to_vec();
+    }
+
+    fn in_test_source_set(&self, path: &Path) -> bool {
+        let relative = self
+            .roots
+            .iter()
+            .filter_map(|root| path.strip_prefix(root).ok())
+            .min_by_key(|rest| rest.as_os_str().len())
+            .unwrap_or(path);
+        let parts: Vec<&str> = relative
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(n) => n.to_str(),
+                _ => None,
+            })
+            .collect();
+        parts
+            .windows(2)
+            .any(|w| w[0] == "src" && is_test_source_set(w[1]))
+    }
+
     /// Source files with a binding site: folded again when a module's facts change.
     pub fn source_files(&self) -> impl Iterator<Item = &Path> {
         self.files
@@ -556,19 +577,23 @@ impl ScsTable {
     }
 
     fn module_dir(&self, path: &Path) -> Option<PathBuf> {
-        if in_test_source_set(path) {
+        if self.in_test_source_set(path) {
             return None;
         }
-        if let Some(dir) = path
+        let build = path
             .ancestors()
             .skip(1)
-            .find(|d| self.build_dirs.contains(*d))
-        {
-            return Some(dir.to_path_buf());
-        }
-        path.ancestors()
+            .find(|d| self.build_dirs.contains(*d));
+        // A subproject without a build file of its own is still its own module.
+        let main = path
+            .ancestors()
             .find(|a| a.ends_with("src/main"))
-            .and_then(|a| a.parent()?.parent())
+            .and_then(|a| a.parent()?.parent());
+        // Both are ancestors of `path`: the longer one is the nearer.
+        build
+            .into_iter()
+            .chain(main)
+            .max_by_key(|d| d.as_os_str().len())
             .map(Path::to_path_buf)
     }
 
@@ -576,7 +601,7 @@ impl ScsTable {
         self.build_dirs = self
             .files
             .iter()
-            .filter(|(p, f)| matches!(f, ScsFile::Build(_)) && !in_test_source_set(p))
+            .filter(|(p, f)| matches!(f, ScsFile::Build(_)) && !self.in_test_source_set(p))
             .filter_map(|(p, _)| p.parent().map(Path::to_path_buf))
             .collect();
         let mut modules: BTreeMap<PathBuf, Module> = BTreeMap::new();
@@ -586,7 +611,7 @@ impl ScsTable {
                 unresolved, capped, ..
             } = file
             {
-                if !in_test_source_set(path) {
+                if !self.in_test_source_set(path) {
                     stats.names_unresolved += *unresolved as usize;
                     stats.files_capped += usize::from(*capped);
                 }
@@ -599,6 +624,18 @@ impl ScsTable {
                 ScsFile::Build(build) => module.build.merge(build),
                 ScsFile::Source { beans, .. } => module.beans.extend(beans.iter().cloned()),
                 ScsFile::Config(config) => module.add(config),
+            }
+        }
+        let declared: BTreeMap<PathBuf, ScsBuild> = modules
+            .iter()
+            .filter(|(dir, _)| self.build_dirs.contains(*dir))
+            .map(|(dir, m)| (dir.clone(), m.build.clone()))
+            .collect();
+        for (dir, module) in &mut modules {
+            if !self.build_dirs.contains(dir) {
+                if let Some(build) = dir.ancestors().skip(1).find_map(|d| declared.get(d)) {
+                    module.build = build.clone();
+                }
             }
         }
         for module in modules.values() {
@@ -1020,6 +1057,79 @@ mod tests {
             .map(|l| l.topic)
             .collect();
         assert_eq!(topics, ["${scs.unreadable.up-in-0}", "${OUT}"]);
+    }
+
+    #[test]
+    fn a_subproject_without_a_build_file_is_its_own_module() {
+        let sites = [bean("charge", 1, 0)];
+        let billing = "spring.cloud.stream.bindings.charge-in-0.destination=billing-topic\n";
+        let files = |root: &str| {
+            vec![
+                (
+                    "/w/build.gradle",
+                    Some(ScsFile::Build(read_build("build.gradle", root))),
+                ),
+                (
+                    "/w/billing/src/main/resources/application.properties",
+                    config("application.properties", billing),
+                ),
+                ("/w/billing/src/main/java/B.java", source(&sites)),
+                ("/w/shipping/src/main/java/S.java", source(&sites)),
+            ]
+        };
+        let topics = |t: &ScsTable, path: &str| -> Vec<(String, bool)> {
+            t.resolve(Path::new(path), &sites)
+                .into_iter()
+                .map(|l| (l.topic, l.heuristic))
+                .collect()
+        };
+        let t = table(files("plugins { id 'java' }\n"));
+        assert_eq!(
+            topics(&t, "/w/billing/src/main/java/B.java"),
+            [("billing-topic".to_string(), false)]
+        );
+        assert_eq!(topics(&t, "/w/shipping/src/main/java/S.java"), []);
+        // The root really declares the dependency: shipping is gated, still unconfigured.
+        let t = table(files(
+            "implementation 'org.springframework.cloud:spring-cloud-stream'\n",
+        ));
+        assert_eq!(
+            topics(&t, "/w/shipping/src/main/java/S.java"),
+            [("charge-in-0".to_string(), true)]
+        );
+    }
+
+    #[test]
+    fn only_the_path_under_a_root_names_a_test_source_set() {
+        let sites = [bean("up", 1, 0)];
+        let root = "/home/u/src/contest-shop/src/my-test/repo";
+        let mut t = ScsTable::default();
+        t.set_roots(&[PathBuf::from(root)]);
+        t.set_file(
+            &Path::new(root).join("pom.xml"),
+            Some(ScsFile::Build(read_build(
+                "pom.xml",
+                "<dependency><artifactId>spring-cloud-stream</artifactId></dependency>",
+            ))),
+        );
+        t.set_file(
+            &Path::new(root).join("src/main/java/A.java"),
+            source(&sites),
+        );
+        t.rebuild();
+        let links = |rest: &str| t.resolve(&Path::new(root).join(rest), &sites).len();
+        assert_eq!(links("src/main/java/A.java"), 1);
+        assert_eq!(links("src/latest-shop/A.java"), 1);
+        assert_eq!(links("src/contest/A.java"), 1);
+        for set in [
+            "test",
+            "tests",
+            "testFixtures",
+            "integrationTest",
+            "integration-test",
+        ] {
+            assert_eq!(links(&format!("src/{set}/java/A.java")), 0, "{set}");
+        }
     }
 
     #[test]
