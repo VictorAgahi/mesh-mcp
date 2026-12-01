@@ -3179,10 +3179,10 @@ export class UserAdminController extends BaseUserGrpcController {
         repo
     }
 
-    /// A task on an app another file defines is linked on both sides of the comparison: an
-    /// unrelated edit of its file adds no consumer.
+    /// A task on an app another file defines is linked on both sides of the comparison: adding
+    /// a second task reports that one, never the task both versions hold.
     #[test]
-    fn a_task_on_an_imported_celery_app_is_no_event_change_when_its_file_moves() {
+    fn a_task_on_an_imported_celery_app_is_compared_on_both_sides() {
         const TASKS: &str = "from .conf import app\n\n@app.task\ndef send_mail():\n    pass\n";
         let repo = TempRepo::new();
         repo.write(
@@ -3193,13 +3193,18 @@ export class UserAdminController extends BaseUserGrpcController {
         repo.commit("base");
         repo.write(
             "shop/tasks.py",
-            &format!("{TASKS}\n\ndef helper():\n    pass\n"),
+            &format!("{TASKS}\n\n@app.task\ndef purge_carts():\n    pass\n"),
         );
         let state = indexed_state(&repo.root);
         let out =
             run_with(&args(Some("main"), None), &state, &repo.runner(), files(20)).expect("diff");
-        assert!(out.text.contains("shop/tasks.py"), "{}", out.text);
-        assert!(!out.text.contains("send_mail"), "{}", out.text);
+        let events = out
+            .text
+            .split("### Event changes")
+            .nth(1)
+            .unwrap_or_default();
+        assert!(events.contains("purge_carts"), "{}", out.text);
+        assert!(!events.contains("send_mail"), "{}", out.text);
     }
 
     /// Removing `GetPublicUser`: the subclass call through the inherited
