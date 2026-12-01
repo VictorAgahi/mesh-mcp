@@ -15,7 +15,7 @@
 use crate::{CompactStr, RepoId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// A task decorator, or a `.delay()` on such a task, whose app another file defines.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,46 +67,35 @@ pub struct CeleryTable {
     files: BTreeMap<PathBuf, CeleryFile>,
 }
 
-fn names(path: &Path) -> Vec<&str> {
-    path.components()
-        .filter_map(|c| match c {
-            Component::Normal(s) => s.to_str(),
-            _ => None,
-        })
-        .collect()
+/// The files a module path may be: `<base>/a/b.py` or `<base>/a/b/__init__.py`. `from . import x`
+/// (`package` only) names the package's own `__init__.py`, never a `<dir>.py` beside it.
+fn module_files(module: &Path, package: bool) -> [Option<PathBuf>; 2] {
+    let file = module.file_name().and_then(|name| name.to_str());
+    [
+        file.filter(|_| !package)
+            .map(|name| module.with_file_name(format!("{name}.py"))),
+        Some(module.join("__init__.py")),
+    ]
 }
 
-/// `a/b.py` and `a/b/__init__.py` are both the module path `a/b`.
-fn module_path(file: &Path) -> PathBuf {
-    let stem = file.with_extension("");
-    match (stem.file_name().and_then(|n| n.to_str()), stem.parent()) {
-        (Some("__init__"), Some(dir)) => dir.to_path_buf(),
-        _ => stem,
-    }
-}
-
-fn resolves_to(importer: &Path, module: &str, file: &Path) -> bool {
-    let target = module_path(file);
+/// The module paths `module`, written in `importer`, may name: one for a relative module, one
+/// per directory above the importer for an absolute one.
+fn candidates<'a>(importer: &'a Path, module: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
     let rest = module.trim_start_matches('.');
     let dots = module.len() - rest.len();
-    let segments: Vec<&str> = rest.split('.').filter(|s| !s.is_empty()).collect();
-    if dots > 0 {
-        let mut dir = importer.parent();
-        for _ in 1..dots {
-            dir = dir.and_then(Path::parent);
+    let below: PathBuf = rest.split('.').filter(|s| !s.is_empty()).collect();
+    let (skip, take) = match dots {
+        0 if below.as_os_str().is_empty() => (1, 0),
+        0 => (1, usize::MAX),
+        _ => (dots, 1),
+    };
+    importer.ancestors().skip(skip).take(take).map(move |base| {
+        if below.as_os_str().is_empty() {
+            base.to_path_buf()
+        } else {
+            base.join(&below)
         }
-        let Some(dir) = dir else {
-            return false;
-        };
-        return segments.iter().fold(dir.to_path_buf(), |p, s| p.join(s)) == target;
-    }
-    if segments.is_empty() || !names(&target).ends_with(&segments) {
-        return false;
-    }
-    target
-        .ancestors()
-        .nth(segments.len())
-        .is_some_and(|base| importer.starts_with(base))
+    })
 }
 
 impl CeleryTable {
@@ -127,9 +116,15 @@ impl CeleryTable {
 
     /// Does `from <module> import <app>`, written in `importer`, name a Celery app?
     pub fn defines(&self, importer: &Path, module: &str, app: &str) -> bool {
-        self.files.iter().any(|(path, file)| {
-            file.apps.iter().any(|a| a == app) && resolves_to(importer, module, path)
-        })
+        // Looked up by path, never by walking the table: a monorepo has many apps and many tasks.
+        let package = module.chars().all(|c| c == '.');
+        candidates(importer, module)
+            .flat_map(|candidate| module_files(&candidate, package).into_iter().flatten())
+            .any(|file| {
+                self.files
+                    .get(&file)
+                    .is_some_and(|f| f.apps.iter().any(|a| a == app))
+            })
     }
 
     pub fn source_files(&self) -> impl Iterator<Item = &Path> {
@@ -193,6 +188,19 @@ mod tests {
         assert!(!t.defines(importer, "..celeryconf", "queue"));
         let package = table("/w/proj/__init__.py");
         assert!(package.defines(Path::new("/w/proj/a.py"), ".", "app"));
+    }
+
+    #[test]
+    fn both_module_layouts_and_dotted_directory_names_resolve() {
+        for file in ["/w/my.proj/conf.py", "/w/my.proj/conf/__init__.py"] {
+            let t = table(file);
+            let importer = Path::new("/w/my.proj/tasks.py");
+            assert!(t.defines(importer, ".conf", "app"), "{file}");
+            assert!(t.defines(importer, "conf", "app"), "{file}");
+        }
+        let sibling = table("/w/my.proj.py");
+        assert!(!sibling.defines(Path::new("/w/my.proj/tasks.py"), ".", "app"));
+        assert!(table("/w/conf.py").defines(Path::new("/w/a/b/c.py"), "conf", "app"));
     }
 
     #[test]
