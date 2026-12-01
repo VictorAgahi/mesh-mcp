@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Headless agent A/B runner (protocol: docs/pilot-scorecard.md).
 
-Runs a frozen task list through `claude -p` in two arms and appends one JSON
+Runs a frozen task list through `claude -p` in two or three arms and appends one JSON
 line per run to a results file:
   A = without MeshMCP (empty MCP config, --strict-mcp-config)
   B = with MeshMCP    (`mesh-mcp run --standalone`, isolated audit DB)
+  C = B plus the project routing text, written as the repository's CLAUDE.md for that
+      run only (--routing-file: the section `mesh-mcp init --write-ide-config` installs)
 
 SAFETY: this spends real money. The default is a dry run that only prints the
 plan. A real run needs --execute AND the environment variable
@@ -15,7 +17,8 @@ usage:
     run.py --tasks tasks.json --results out.jsonl [--arms A B] [--reps 3]
            [--mesh-binary PATH --mesh-config PATH] [--model ID]
            [--max-budget-usd X] [--timeout S] [--reset-worktree]
-           [--retry-errors] [--claude-arg ARG ...] [--execute]
+           [--retry-errors] [--claude-arg ARG ...] [--routing-file PATH]
+           [--exclude-claude-md PATH ...] [--execute]
     run.py --selftest
 
 Tasks file (JSON, or the YAML subset of score_events.py; single-line prompts):
@@ -25,7 +28,8 @@ Tasks file (JSON, or the YAML subset of score_events.py; single-line prompts):
 `success_cmd` runs in `repo` after the run; exit 0 = success. Without it
 `success` is null (judge by blind review, see the protocol).
 
-Order: ABBA across repetitions per task (rep 0: A,B; rep 1: B,A; ...).
+Order: the arms rotate across repetitions per task (two arms: A,B then B,A: ABBA;
+three: A,B,C then B,C,A then C,A,B).
 Resumable: a (task, arm, rep) already in the results file is skipped; rows
 with status != ok are re-run only with --retry-errors.
 Tool calls come from the stream-json transcript (--output-format stream-json,
@@ -37,6 +41,7 @@ the task repo before each run (destructive: use on a throwaway clone).
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -67,7 +72,8 @@ def plan_runs(tasks, arms, reps):
     runs = []
     for t in tasks:
         for r in range(reps):
-            order = arms if r % 2 == 0 else arms[::-1]
+            shift = r % len(arms)
+            order = arms[shift:] + arms[:shift]
             for pos, arm in enumerate(order):
                 runs.append({"task": t["id"], "arm": arm, "rep": r, "order": pos})
     return runs
@@ -112,6 +118,9 @@ def claude_cmd(arm, args, task, workdir):
         cmd += ["--model", args.model]
     if args.max_budget_usd is not None:
         cmd += ["--max-budget-usd", str(args.max_budget_usd)]
+    if args.exclude_claude_md:
+        # Built here, with this one key: a free --settings could widen permissions.
+        cmd += ["--settings", json.dumps({"claudeMdExcludes": args.exclude_claude_md})]
     return cmd + list(args.claude_arg or [])
 
 
@@ -128,6 +137,31 @@ def parse_output(stdout):
     tools = [b.get("name", "") for e in events if e.get("type") == "assistant"
              for b in (e.get("message", {}).get("content") or []) if isinstance(b, dict) and b.get("type") == "tool_use"]
     return result, tools, any(e.get("type") == "assistant" for e in events)
+
+
+OUTSIDE = re.compile(r"(?:/Users|/home|/private|/tmp|/var|/etc|~|\$HOME|\$\{HOME\})(?:/[\w.\-]+)+|(?<![\w.])\.\./[\w.\-/]*")
+
+
+def outside_paths(stdout, repo):
+    """Paths in tool inputs that leave the task repository: an agent with a shell can read the checker. A
+    heuristic (a variable or a glob can hide a path): an empty list is not a proof."""
+    roots = {str(Path(repo)), os.path.realpath(repo)}
+    found = set()
+    for line in stdout.splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("type") != "assistant":
+            continue
+        for block in (event.get("message", {}).get("content") or []):
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                for path in OUTSIDE.findall(json.dumps(block.get("input"))):
+                    if not any(path == r or path.startswith(r + "/") for r in roots):
+                        found.add(path)
+    return sorted(found)
 
 
 def row_from(run, result, tools, have_transcript):
@@ -177,12 +211,23 @@ def execute(run, task, args):
         row["error"] = f"prepare_repo: {type(e).__name__}: {e}"[:300]  # nothing was spent
         row["wall_s"] = round(time.monotonic() - t0, 2)
         return row
+    routing = None
+    if run["arm"] == "C":
+        routing = Path(task["repo"]) / "CLAUDE.md"
+        try:
+            with open(routing, "x") as out:  # never overwrites the repository's own file
+                out.write(Path(args.routing_file).read_text())
+        except OSError as e:
+            row["error"] = f"routing file: {type(e).__name__}: {e}"[:300]  # nothing was spent
+            row["wall_s"] = round(time.monotonic() - t0, 2)
+            return row
     with tempfile.TemporaryDirectory(prefix="ab-") as workdir:
         try:
             p = subprocess.run(claude_cmd(run["arm"], args, task, workdir), cwd=task["repo"], capture_output=True,
                                text=True, timeout=args.timeout, stdin=subprocess.DEVNULL)
             result, tools, have = parse_output(p.stdout)
             row.update(row_from(run, result, tools, have))
+            row["outside_paths"] = outside_paths(p.stdout, task["repo"])
             if p.returncode != 0 and row["status"] == "ok":
                 row["status"] = "error"
         except subprocess.TimeoutExpired as e:
@@ -193,6 +238,10 @@ def execute(run, task, args):
                 pass
         except (ValueError, OSError, subprocess.SubprocessError) as e:
             row["error"] = f"claude run: {type(e).__name__}: {e}"[:300]
+        finally:
+            # Removed here, not left to `git clean`: an ignored CLAUDE.md would reach the next arm.
+            if routing:
+                routing.unlink(missing_ok=True)
     if task.get("success_cmd") and row["status"] == "ok":
         try:
             row["success"] = subprocess.run(task["success_cmd"], shell=True, cwd=task["repo"], capture_output=True,
@@ -245,7 +294,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tasks")
     ap.add_argument("--results", default="ab-results.jsonl")
-    ap.add_argument("--arms", nargs="+", default=["A", "B"], choices=["A", "B"])
+    ap.add_argument("--arms", nargs="+", default=["A", "B"], choices=["A", "B", "C"])
+    ap.add_argument("--routing-file", help="text of arm C's CLAUDE.md")
+    ap.add_argument("--exclude-claude-md", action="append", metavar="PATH",
+                    help="an instruction file kept out of every arm (claudeMdExcludes), e.g. the operator's own")
     ap.add_argument("--reps", type=int, default=3)
     ap.add_argument("--mesh-binary")
     ap.add_argument("--mesh-config")
@@ -266,8 +318,10 @@ def main():
         return selftest()
     if not args.tasks:
         ap.error("--tasks is required")
-    if "B" in args.arms and not (args.mesh_binary and args.mesh_config):
-        ap.error("arm B needs --mesh-binary and --mesh-config")
+    if set(args.arms) & {"B", "C"} and not (args.mesh_binary and args.mesh_config):
+        ap.error("arms B and C need --mesh-binary and --mesh-config")
+    if "C" in args.arms and not (args.routing_file and Path(args.routing_file).is_file()):
+        ap.error("arm C needs --routing-file")
 
     if args.max_budget_usd is not None and args.max_budget_usd <= 0:
         ap.error("--max-budget-usd must be > 0")
