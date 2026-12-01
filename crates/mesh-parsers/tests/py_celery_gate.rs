@@ -659,6 +659,19 @@ fn an_imported_app_without_that_proof_is_no_task() {
             "from celery.utils.log import get_task_logger\napp = get_task_logger(__name__)\n",
         ),
         ("w/ex/config.py", "import celery\napp = celery.group()\n"),
+        // another library's names behind a Celery alias
+        (
+            "w/ex/config.py",
+            "from huey import Huey as Celery\napp = Celery()\n",
+        ),
+        (
+            "w/ex/config.py",
+            "from huey import Huey as celery_broker\napp = celery_broker()\n",
+        ),
+        (
+            "w/ex/config.py",
+            "import huey as celery\napp = celery.Huey()\n",
+        ),
         // a Celery module that is not the one imported
         ("w/other/config.py", CELERY_APP),
         ("w/ex/settings.py", CELERY_APP),
