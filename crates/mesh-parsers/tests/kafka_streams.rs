@@ -136,6 +136,12 @@ import com.acme.StreamsBuilder;
 class A { void f(StreamsBuilder builder) { builder.stream("a"); } }
 "#;
     assert_eq!(sites(&index("A.java", own)), vec![]);
+    let local = r#"package x;
+import org.apache.kafka.streams.*;
+class StreamsBuilder {}
+class A { void f(StreamsBuilder builder) { builder.stream("a"); } }
+"#;
+    assert_eq!(sites(&index("A.java", local)), vec![]);
     // The name only in a comment is no import.
     let comment = r#"package x;
 // org.apache.kafka.streams
