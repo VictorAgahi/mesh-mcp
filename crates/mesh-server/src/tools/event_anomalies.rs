@@ -81,6 +81,9 @@ pub(crate) fn coverage_notes(h: &mesh_core::IndexHealth) -> Vec<String> {
     if let Some(note) = h.credential_gap_note() {
         coverage.push(note);
     }
+    if let Some(note) = h.site_cap_gap_note() {
+        coverage.push(note);
+    }
     if let Some(note) = h.declared_gap_note() {
         coverage.push(note);
     }

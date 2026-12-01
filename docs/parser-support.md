@@ -1206,6 +1206,8 @@ calls that visibly starts from one, or from a `KTable` or a grouped stream. A ca
 **Names**: a plain string literal, a same-file string constant (Java `final String` field, Kotlin top-level, `object`,
 companion or class `val`) that passes the shared constant-name rule, or a Java `@Value("${key}")` field or parameter
 declared `String` (its default follows [3.6](#36-config-driven-topics)). A collection or future never names a topic.
+`Owner.NAME` is read by the owner's simple name, so it does not resolve when two types of the file
+share that name, or when the file also imports a class of that name (9.0 T32).
 Anything else registers nothing and is not counted, so **absence of a site is not evidence**: this includes
 MicroProfile / Quarkus `@ConfigProperty`, Kotlin `@Value`, local variables, method parameters, concatenations and
 `Pattern` subscriptions.
@@ -1214,8 +1216,14 @@ MicroProfile / Quarkus `@ConfigProperty`, Kotlin `@Value`, local variables, meth
 implicit receivers (`apply { to("x") }`), array elements of `branch(..)`, a stream returned by a method, inherited
 fields, the old `KStreamBuilder`, `addGlobalStore`, the Processor API `Topology`, the Scala DSL.
 
+**Limit**: the reader sees one file at a time. A project class named `KStream`, `KTable` or the like, declared in
+another file of the same package, hides a `kstream.*` wildcard import in Java but not here: its `to(..)` would be
+read as a Kafka Streams producer.
+
 **Bounds**: a chain is followed 128 calls; a file keeps 16,384 declarations and 2,000 Streams sites. Past any of them
-the file is counted in `IndexHealth::files_jvm_brokers_capped`.
+the file is counted in `IndexHealth::files_jvm_brokers_capped`. When this cap, or the in-process,
+SQL, Go, Python or C# broker site cap, cut a file, `analyze_impact`, `trace_flow`, `event_anomalies` and
+`export_asyncapi` say so.
 
 ### 3.18 Credential-looking topic literals (every reader)
 

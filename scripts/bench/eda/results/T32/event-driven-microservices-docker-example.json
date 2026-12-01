@@ -1,0 +1,15 @@
+{
+"by_broker":{},
+"extra":[],
+"label":"event-driven-microservices-docker-example",
+"lost":[],
+"lost_vs_baseline":[],
+"matched":0,
+"mesh_prod":0,
+"new_vs_baseline":[],
+"precision":null,
+"recall":null,
+"sites":[],
+"topics":[],
+"truth_prod":0
+}

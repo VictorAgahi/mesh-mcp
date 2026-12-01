@@ -152,6 +152,8 @@ struct Reader<'s> {
     wildcards: Vec<String>,
     /// Types the file declares: they hide an imported class of the same name.
     local_types: HashSet<String>,
+    /// Simple names declared by more than one type: `Owner.NAME` does not say which is meant.
+    repeated_types: HashSet<String>,
     /// `Owner.NAME` -> the constant a type of the file declares.
     qualified: HashMap<String, Option<String>>,
     placeholders: HashMap<String, String>,
@@ -205,6 +207,7 @@ pub(crate) fn scan(tree: &Tree, content: &str, java: bool) -> Scan {
         imports: HashMap::new(),
         wildcards: Vec::new(),
         local_types: HashSet::new(),
+        repeated_types: HashSet::new(),
         qualified: HashMap::new(),
         placeholders: if java && content.contains("@Value(") {
             super::java::JavaExtractor::value_placeholder_fields(content)
@@ -277,7 +280,9 @@ impl<'s> Reader<'s> {
                     return;
                 };
                 let owner = self.text(owner);
-                self.local_types.insert(owner.to_string());
+                if !self.local_types.insert(owner.to_string()) {
+                    self.repeated_types.insert(owner.to_string());
+                }
                 let Some(body) = node
                     .child_by_field_name("body")
                     .or_else(|| child_of(node, "class_body"))
@@ -694,7 +699,11 @@ impl<'s> Reader<'s> {
                 let member = self.text(member);
                 if matches!(owner.kind(), "this" | "this_expression") {
                     self.lookup_member(member)?.name.clone()
-                } else if owner.kind() == "identifier" && self.lookup(self.text(owner)).is_none() {
+                } else if owner.kind() == "identifier"
+                    && self.lookup(self.text(owner)).is_none()
+                    && !self.repeated_types.contains(self.text(owner))
+                    && !self.imports.contains_key(self.text(owner))
+                {
                     let key = format!("{}.{member}", self.text(owner));
                     self.qualified.get(&key)?.clone()
                 } else {
