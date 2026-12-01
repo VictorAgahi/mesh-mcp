@@ -48,6 +48,9 @@ def main():
             "@PulsarListener(topics = x)\n"
             "// bus.publish(commented)\n"
             "list.add(x);\n")
+        Path(root, "src", "w.py").write_text("PRODUCER.produce(topic, value=v)\n")
+        assert ("call", "produce") in unmatched.collect(root, {}), "every language the scanner reads must be netted"
+        os.remove(os.path.join(root, "src", "w.py"))
         assert sample.read_lines(root, "src/Link.java") == [], "a link out of the clone must not be read"
         clusters = unmatched.collect(root, {})
         assert ("call", "publishorder") in clusters

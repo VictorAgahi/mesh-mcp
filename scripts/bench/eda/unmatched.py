@@ -39,7 +39,8 @@ DEPENDENCY = re.compile(rf"([\w.\-/@:]*(?:{LIBS})[\w.\-/@]*)", re.I)
 MANIFESTS = {"pom.xml", "build.gradle", "build.gradle.kts", "go.mod", "package.json", "requirements.txt", "pyproject.toml",
              "Pipfile", "Directory.Packages.props", "Cargo.toml"}
 COMPOSE = re.compile(rf"^\s*image\s*:\s*['\"]?([^\s'\"]*(?:{LIBS})[^\s'\"]*)", re.I)
-CODE_LANGS = {"java", "kotlin", "scala", "csharp", "go", "py", "ts", "js", "rust", "ruby", "php"}
+# the language names of scan_truth.EXT_LANG (".py" is "python"), minus configuration files
+CODE_LANGS = set(scan_truth.EXT_LANG.values()) - {"yaml", "props", "proto"}
 
 
 def wide_hits(name, lang, line):
