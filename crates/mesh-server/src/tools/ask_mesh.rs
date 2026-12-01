@@ -10,7 +10,8 @@ use crate::tools::{McpTool, ToolError, ToolOutput};
 use mesh_core::member_consts::{identifier_is_credential_named, literal_is_credential};
 use mesh_core::{
     AppState, CompactStr, EdgeConfidence, FlowBounds, FlowDirection, FlowEnd, FlowEntry, FlowLimit,
-    FlowOutcome, FlowStep, FlowStepKind, FlowTrace, RepoId, ValidatedScope, MAX_EVENT_DEPTH,
+    FlowNext, FlowOutcome, FlowStep, FlowStepKind, FlowTrace, RepoId, ValidatedScope,
+    MAX_EVENT_DEPTH,
 };
 use mesh_parsers::{AstGuard, MarkdownFormatter};
 use schemars::JsonSchema;
@@ -121,15 +122,33 @@ impl McpTool for AskMeshTool {
 /// A step location: file (as an index into `Renderer::paths`) and line.
 type Place = (usize, usize);
 
-/// What a topic led to where it was first expanded; "already traced" hops share it.
+/// Says nothing of its own: every counterpart of the topic was met earlier. `DepthLimit(0)` is
+/// that too (the engine reports it past `event_depth` when nothing is left to expand).
+fn repeats(o: &FlowOutcome) -> bool {
+    matches!(o, FlowOutcome::AlreadyTraced | FlowOutcome::DepthLimit(0))
+}
+
+/// What a topic led to where it was first expanded; repeating hops share it.
 fn first_outcomes<'a>(trace: &'a FlowTrace) -> BTreeMap<&'a str, &'a FlowOutcome> {
     let mut out = BTreeMap::new();
     for next in trace.hops.iter().flat_map(|h| &h.next) {
-        if next.outcome != FlowOutcome::AlreadyTraced {
+        if !repeats(&next.outcome) {
             out.entry(next.topic.as_str()).or_insert(&next.outcome);
         }
     }
     out
+}
+
+/// The outcome a hop shows: its own, or for a repeat the one first seen for the topic.
+fn shared<'a>(first: &BTreeMap<&str, &'a FlowOutcome>, next: &'a FlowNext) -> &'a FlowOutcome {
+    if repeats(&next.outcome) {
+        first
+            .get(next.topic.as_str())
+            .copied()
+            .unwrap_or(&next.outcome)
+    } else {
+        &next.outcome
+    }
 }
 
 /// Hops with the same steps, ends and next topics.
@@ -188,7 +207,9 @@ fn listed(items: &[String]) -> String {
 
 fn outcome_class(o: &FlowOutcome) -> &'static str {
     match o {
-        FlowOutcome::Followed(_) | FlowOutcome::AlreadyTraced => "followed",
+        FlowOutcome::Followed(_) | FlowOutcome::AlreadyTraced | FlowOutcome::DepthLimit(0) => {
+            "followed"
+        }
         FlowOutcome::NoCounterpart => "none",
         FlowOutcome::DepthLimit(_) => "depth",
         FlowOutcome::HopLimit => "hops",
@@ -220,8 +241,11 @@ impl<'a, 'g> Renderer<'a, 'g> {
                 .iter()
                 .map(|n| {
                     // The same topic is expanded once: which copy carried it is no difference.
-                    let seen = first.get(n.topic.as_str()).copied().unwrap_or(&n.outcome);
-                    (n.topic.as_str(), outcome_class(seen), n.more > 0)
+                    (
+                        n.topic.as_str(),
+                        outcome_class(shared(&first, n)),
+                        n.more > 0,
+                    )
                 })
                 .collect();
             let key = format!(
@@ -396,21 +420,17 @@ impl<'a, 'g> Renderer<'a, 'g> {
         }
         let first = first_outcomes(self.trace);
         for next in &hop.next {
-            let seen = first
-                .get(next.topic.as_str())
-                .copied()
-                .unwrap_or(&next.outcome);
-            let what = match seen {
-                FlowOutcome::Followed(_) | FlowOutcome::AlreadyTraced => {
-                    match self.by_topic.get(next.topic.as_str()) {
-                        Some(ids) if !ids.is_empty() => ids
-                            .iter()
-                            .map(|i| format!("S{}", i + 1))
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        _ => "already traced above".to_string(),
-                    }
-                }
+            let what = match shared(&first, next) {
+                FlowOutcome::Followed(_)
+                | FlowOutcome::AlreadyTraced
+                | FlowOutcome::DepthLimit(0) => match self.by_topic.get(next.topic.as_str()) {
+                    Some(ids) if !ids.is_empty() => ids
+                        .iter()
+                        .map(|i| format!("S{}", i + 1))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    _ => "already traced above".to_string(),
+                },
                 FlowOutcome::NoCounterpart => format!(
                     "no {} statically resolved",
                     if forward { "consumer" } else { "producer" }

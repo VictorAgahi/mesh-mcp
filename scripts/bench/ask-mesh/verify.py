@@ -13,7 +13,6 @@ import tempfile
 import time
 from pathlib import Path
 
-import yaml
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -28,7 +27,7 @@ LOC = re.compile(r"`([^`]*?):(\d+)`")
 
 def golden_workspaces():
     for f in sorted((REPO / "tests" / "golden" / "events").glob("*.expected.yaml")):
-        g = yaml.safe_load(f.read_text())
+        g = S.load_golden(f)
         queries = sorted({(c["entry"]["value"], c.get("direction", "forward"))
                           for c in g.get("chains") or [] if c["entry"].get("kind", "topic") == "topic"})
         if queries:
@@ -61,7 +60,8 @@ def trace_sites(pages):
     for line in pages.splitlines():
         if re.match(r"(\d+\. |- \d[\d.]* |consume |produce |route |cron |handler )", line):
             line = re.sub(r", in `[^`]*` \(`[^`]*`\)", "", line)
-            out |= {(rel(p), int(n)) for p, n in LOC.findall(line)}
+            # a file has an extension; a topic such as `chain:0` does not.
+            out |= {(rel(p), int(n)) for p, n in LOC.findall(line) if "." in p}
     return out
 
 
@@ -207,7 +207,8 @@ def main():
                 shown = len(re.findall(r"^S\d+ \(level", first, re.M))
                 if shown < seqs and "PARTIAL" not in first:
                     fails.append((4, key, "sequences left out without PARTIAL"))
-                bound = re.search(r"\*\*(Depth limit|Call depth limit|Fan-out limit|Hop limit) reached", tpages[0]) or "fan_out)" in tpages[0].split("\n###")[0]
+                # trace_flow prints "Depth limit reached: 0" when nothing is left: no bound.
+                bound = re.search(r"\*\*(Depth limit|Call depth limit|Fan-out limit|Hop limit) reached(?!\*\*: 0 )", tpages[0]) or "fan_out)" in tpages[0].split("\n###")[0]
                 if bound and "WALK CUT" not in first:
                     fails.append((4, key, "trace_flow bound not announced"))
                 rows.append({"key": key, "hops": hops, "sequences": seqs, "shown": shown, "ask_first": len(first.encode()),
