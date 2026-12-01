@@ -42,6 +42,19 @@
     {"name": "MyRecipeBook", "url": "https://github.com/welissonArley/MyRecipeBook", "sha": "cc78a0349b167cec58747e68a8c5b42a7394ca66", "kind": "eda", "stacks": ["csharp"], "split": "dev", "batch": "fresh-1"},
     {"name": "EventSourcing.NetCore", "url": "https://github.com/oskardudycz/EventSourcing.NetCore", "sha": "e48b5156643b5e4848bd16f66c0557385b360daa", "kind": "eda", "stacks": ["csharp"], "split": "dev", "batch": "fresh-1"},
     {"name": "vendure", "url": "https://github.com/vendurehq/vendure", "sha": "eecc0c62a97d575d59ecce3884b4f7f350d9c90e", "kind": "eda", "stacks": ["ts"], "split": "held-out", "batch": "fresh-1", "sparse": ["packages/core/src", "packages/job-queue-plugin"]},
-    {"name": "novu", "url": "https://github.com/novuhq/novu", "sha": "8f4994ac734fcb1ffa70ba7c34df8117fac1aaa4", "kind": "eda", "stacks": ["ts"], "split": "dev", "batch": "fresh-1", "sparse": ["apps/api", "apps/worker", "libs/application-generic"]}
+    {"name": "novu", "url": "https://github.com/novuhq/novu", "sha": "8f4994ac734fcb1ffa70ba7c34df8117fac1aaa4", "kind": "eda", "stacks": ["ts"], "split": "dev", "batch": "fresh-1", "sparse": ["apps/api", "apps/worker", "libs/application-generic"]},
+    {"name": "kafka-streams-examples", "url": "https://github.com/confluentinc/kafka-streams-examples", "sha": "aaeed4c95d10f769b002eeffb826c1deb95f8ca1", "kind": "eda", "stacks": ["java"], "split": "held-out", "batch": "fresh-2"},
+    {"name": "rabbitmq-tutorials", "url": "https://github.com/rabbitmq/rabbitmq-tutorials", "sha": "ef86fc0c4a85a9e3dd86760aeca49006902ffc45", "kind": "eda", "stacks": ["java", "py", "go", "ts", "csharp"], "split": "dev", "batch": "fresh-2"},
+    {"name": "artemis-examples", "url": "https://github.com/apache/artemis-examples", "sha": "37a1052bad9928f04f983fb6619088d43855f4a2", "kind": "eda", "stacks": ["java"], "split": "dev", "batch": "fresh-2"},
+    {"name": "kafka-go", "url": "https://github.com/segmentio/kafka-go", "sha": "2e0b3968aa51b16beb4e221876499a6ff816cd91", "kind": "eda", "stacks": ["go"], "split": "held-out", "batch": "fresh-2"},
+    {"name": "sarama", "url": "https://github.com/IBM/sarama", "sha": "66eb733b16d2448dddb501a2c58b4a3d98c0da7c", "kind": "eda", "stacks": ["go"], "split": "dev", "batch": "fresh-2"},
+    {"name": "nats.go", "url": "https://github.com/nats-io/nats.go", "sha": "88c40743b3f3ad66d2dc67a3acd018519a55d2a9", "kind": "eda", "stacks": ["go"], "split": "dev", "batch": "fresh-2"},
+    {"name": "pika", "url": "https://github.com/pika/pika", "sha": "94fec9408923c14f0d4d17e4755b08a5793cf1c6", "kind": "eda", "stacks": ["py"], "split": "held-out", "batch": "fresh-2"},
+    {"name": "celery", "url": "https://github.com/celery/celery", "sha": "5c67264064e141411af2ed10ae7aa63d967a8d05", "kind": "eda", "stacks": ["py"], "split": "dev", "batch": "fresh-2", "sparse": ["examples", "t"]},
+    {"name": "confluent-kafka-python", "url": "https://github.com/confluentinc/confluent-kafka-python", "sha": "21d5ad0e2edb55b0b26a8969bbc7ee0c2ca59653", "kind": "eda", "stacks": ["py"], "split": "dev", "batch": "fresh-2"},
+    {"name": "nats.py", "url": "https://github.com/nats-io/nats.py", "sha": "6f027047378db9aa3096b8bc8e2e31e72655237f", "kind": "eda", "stacks": ["py"], "split": "held-out", "batch": "fresh-2"},
+    {"name": "kafkajs", "url": "https://github.com/tulios/kafkajs", "sha": "55b0b416308b9e597a5a6b97b0a6fd6b846255dc", "kind": "eda", "stacks": ["ts"], "split": "dev", "batch": "fresh-2"},
+    {"name": "confluent-kafka-dotnet", "url": "https://github.com/confluentinc/confluent-kafka-dotnet", "sha": "b5d6503960b5399fa122b6a623edc72e1fcc249c", "kind": "eda", "stacks": ["csharp"], "split": "held-out", "batch": "fresh-2"},
+    {"name": "NServiceBus.MessageRouting", "url": "https://github.com/jbogard/NServiceBus.MessageRouting", "sha": "5572d1dd9dddbd3503e753384415d5f8c44fd2fc", "kind": "eda", "stacks": ["csharp"], "split": "dev", "batch": "fresh-2"}
   ]
 }
