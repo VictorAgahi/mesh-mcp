@@ -124,7 +124,7 @@ a convention, and a convention the table lacks is invisible.
 | gRPC | `*ImplBase` servers, `@GrpcService`, `newBlockingStub` / `newStub` / `newFutureStub` clients |
 | Events | `@KafkaListener` (consumers), `send` on a Kafka producer (below); a topic written `"${a.b}"` / `"${a.b:default}"`, or a field or parameter injected with `@Value("${a.b}")` and passed to `send`, is resolved against `application*.yml` / `.properties` and the other configuration files of section 3.6 |
 | Other brokers | RabbitMQ, JMS, SQS / SNS, Redis, NATS and Google Pub/Sub, each under its own broker key: [3.7](#37-jvm-brokers-in-java) |
-| In-process events | `@EventListener`, `@TransactionalEventListener`, `ApplicationListener<E>`, `publishEvent(new E(...))`, `@Scheduled`: [3.5](#35-in-process-buses-and-schedules); Axon commands and events: [3.14](#314-axon-framework-java-and-kotlin); Spring Cloud Stream bindings: [3.15](#315-spring-cloud-stream-java-and-kotlin) |
+| In-process events | `@EventListener`, `@TransactionalEventListener`, `ApplicationListener<E>`, `publishEvent(new E(...))`, `@Scheduled`: [3.5](#35-in-process-buses-and-schedules); Axon commands and events: [3.14](#314-axon-framework-java-and-kotlin); Spring Cloud Stream bindings: [3.15](#315-spring-cloud-stream-java-and-kotlin); Kafka Streams sources and sinks: [3.17](#317-kafka-streams-java-and-kotlin) |
 | HTTP | Spring MVC mappings, JAX-RS annotations |
 
 Kafka producers are found by the TYPE of the receiver, not its name (9.0 T21). A call `x.send(...)` is
@@ -145,7 +145,7 @@ Limits: a receiver whose type comes from another file (an inherited field, a get
 `KafkaMessageSender`) is not typed; a `ProducerRecord` built in a local variable is not followed; kafka-clients'
 `Producer` needs a real import (the name is too common to trust without one).
 
-**You will not get:** Spring Cloud Stream (including `StreamBridge`), Kafka Streams (`stream(..)` / `to(..)`), ActiveMQ / Artemis native clients, Kinesis,
+**You will not get:** Spring Cloud Stream (including `StreamBridge`), ActiveMQ / Artemis native clients, Kinesis,
 EventBridge, Pulsar or Service Bus; Feign / RestTemplate / WebClient links to routes; WebFlux
 functional routes; a Kafka topic given as a constant or enum (the other brokers of 3.7 do read a
 constant of the same file).
@@ -250,7 +250,7 @@ no import resolution through build systems (CMake, Bazel).
 | :--- | :--- | :--- |
 | Declarations | classes, objects, interfaces, functions | classes, interfaces, methods |
 | Imports | not extracted | not extracted |
-| Events | Spring `@KafkaListener`; `kafka-clients` `.subscribe` / `.send` / `.produce`; string defaults resolved; Axon commands and events ([3.14](#314-axon-framework-java-and-kotlin)); Spring Cloud Stream bindings ([3.15](#315-spring-cloud-stream-java-and-kotlin)) | Confluent.Kafka producers and consumers, **string literal topics only** (a variable argument records nothing rather than the variable's name); MassTransit, NServiceBus and Azure Service Bus ([3.12](#312-c-brokers)) |
+| Events | Spring `@KafkaListener`; `kafka-clients` `.subscribe` / `.send` / `.produce`; string defaults resolved; Axon commands and events ([3.14](#314-axon-framework-java-and-kotlin)); Spring Cloud Stream bindings ([3.15](#315-spring-cloud-stream-java-and-kotlin)); Kafka Streams sources and sinks ([3.17](#317-kafka-streams-java-and-kotlin)) | Confluent.Kafka producers and consumers, **string literal topics only** (a variable argument records nothing rather than the variable's name); MassTransit, NServiceBus and Azure Service Bus ([3.12](#312-c-brokers)) |
 | HTTP | Spring annotations | ASP.NET attributes (`[ApiController]`, `[HttpGet("/x")]`) |
 | gRPC | `@GrpcService` classes are tagged; no clients | none |
 
@@ -1184,6 +1184,38 @@ no project, so its files fall to the one above it. Two event classes of one name
 
 **Bounds**: shared with the C# brokers ([3.12](#312-c-brokers)): the per-file site cap, counted in
 `IndexHealth::files_cs_brokers_capped`.
+
+### 3.17 Kafka Streams (Java and Kotlin)
+
+Under the `kafka` broker, one node per call (9.0 T30).
+
+| Call | Receiver | Registers |
+| :--- | :--- | :--- |
+| `stream` (one name, or a literal collection: `List.of`, `Set.of`, `Arrays.asList`, `Collections.singleton` / `singletonList`, `listOf`, `setOf`, `mutableListOf`, `arrayListOf`), `table`, `globalTable` | `StreamsBuilder` | a consumer per name |
+| `to` | `KStream` | a producer |
+| `through` | `KStream` | a producer and a consumer: the topic is the user's, written then read back |
+
+`repartition` registers nothing: its topic is internal, created and named by Kafka Streams. `to(TopicNameExtractor)`
+is dynamic and registers nothing.
+
+**Gate.** The file imports `org.apache.kafka.streams`, and the receiver is a `StreamsBuilder` or `KStream` by its
+declared type (imported from there or written fully qualified, hidden by no type of the file) or by a chain of DSL
+calls that visibly starts from one, or from a `KTable` or a grouped stream. A call outside the DSL ends the chain, so
+`list.stream()`, jOOQ `table(..)` or a Reactor `to(..)` in the same file register nothing.
+
+**Names**: a plain string literal, a same-file string constant (Java `final String` field, Kotlin top-level, `object`,
+companion or class `val`) that passes the shared constant-name rule, or a Java `@Value("${key}")` field or parameter
+declared `String` (its default follows [3.6](#36-config-driven-topics)). A collection or future never names a topic.
+Anything else registers nothing and is not counted, so **absence of a site is not evidence**: this includes
+MicroProfile / Quarkus `@ConfigProperty`, Kotlin `@Value`, local variables, method parameters, concatenations and
+`Pattern` subscriptions.
+
+**Not read**: lambda parameters without a declared type (`Branched.withConsumer(s -> s.to("x"))`, Kotlin `it`),
+implicit receivers (`apply { to("x") }`), array elements of `branch(..)`, a stream returned by a method, inherited
+fields, the old `KStreamBuilder`, `addGlobalStore`, the Processor API `Topology`, the Scala DSL.
+
+**Bounds**: a chain is followed 128 calls; a file keeps 16,384 declarations and 2,000 Streams sites. Past any of them
+the file is counted in `IndexHealth::files_jvm_brokers_capped`.
 
 ## 4. What every level shares
 

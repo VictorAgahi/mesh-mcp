@@ -12,6 +12,7 @@ mod java_calls;
 mod js_frameworks;
 mod jvm_brokers;
 pub mod kotlin;
+mod kstreams;
 mod payload;
 pub mod php;
 pub mod proto;
@@ -288,7 +289,8 @@ pub struct FileIndex {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub declared_capped: bool,
     /// The per-file cap on JVM broker sites (`MAX_JVM_BROKER_SITES_PER_FILE`: RabbitMQ, JMS,
-    /// SQS / SNS, Redis, NATS, Pub/Sub in Java) cut sites of this file: counted in
+    /// SQS / SNS, Redis, NATS, Pub/Sub in Java, and Kafka Streams sources and sinks in Java and
+    /// Kotlin) cut sites or declarations of this file: counted in
     /// `IndexHealth::files_jvm_brokers_capped`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub jvm_brokers_capped: bool,
@@ -1131,7 +1133,8 @@ impl CompiledPattern {
 pub const MAX_INPROC_SITES_PER_FILE: usize = 2_000;
 
 /// Most JVM broker sites (Java RabbitMQ, JMS, SQS / SNS, Redis, NATS and Pub/Sub listeners,
-/// producers and consumers) one file registers; the rest are dropped and the file is counted
+/// producers and consumers; Kafka Streams sources and sinks have the same cap of their own) one
+/// file registers; the rest are dropped and the file is counted
 /// in `IndexHealth::files_jvm_brokers_capped` (never silent).
 pub const MAX_JVM_BROKER_SITES_PER_FILE: usize = 2_000;
 
@@ -1565,7 +1568,7 @@ impl PolyglotIndexer {
                 out.calls_skipped_path = !with_calls;
                 if let Some((
                     (((nodes, dependencies, producers, rpc_calls), calls), payload),
-                    (inproc, brokers, axon_facts, scs_facts),
+                    (inproc, brokers, axon_facts, scs_facts, streams),
                 )) = parsed!(|tree| {
                     (
                         (
@@ -1586,6 +1589,7 @@ impl PolyglotIndexer {
                             jvm_brokers::scan(tree, content),
                             axon::scan(tree, content, true),
                             scs::scan(tree, content, true),
+                            kstreams::scan(tree, content, true),
                         ),
                     )
                 }) {
@@ -1609,6 +1613,8 @@ impl PolyglotIndexer {
                     // RabbitMQ, JMS, SQS / SNS, Redis, NATS and Pub/Sub (9.0 T8a), each under its
                     // own broker.
                     jvm_brokers::apply(brokers, &mut out);
+                    // Kafka Streams sources and sinks (9.0 T30).
+                    kstreams::apply(streams, &mut out, &Arc::from(file_path), repo_id);
                     // Whatever is left is Spring Kafka or `kafka-clients`.
                     out.tag_brokers(Broker::Kafka);
                     out.scs = scs_facts;
@@ -1886,15 +1892,18 @@ impl PolyglotIndexer {
                 }
             }
             LanguageKind::Kotlin => {
-                if let Some(((nodes, relations), axon_facts, scs_facts)) = parsed!(|tree| {
-                    (
-                        kotlin::KotlinExtractor::extract_with_relations(
-                            file_path, content, repo_id, tree,
-                        ),
-                        axon::scan(tree, content, false),
-                        scs::scan(tree, content, false),
-                    )
-                }) {
+                if let Some(((nodes, relations), axon_facts, scs_facts, streams)) =
+                    parsed!(|tree| {
+                        (
+                            kotlin::KotlinExtractor::extract_with_relations(
+                                file_path, content, repo_id, tree,
+                            ),
+                            axon::scan(tree, content, false),
+                            scs::scan(tree, content, false),
+                            kstreams::scan(tree, content, false),
+                        )
+                    })
+                {
                     for (i, node) in nodes.iter().enumerate() {
                         if node.kind == NodeKind::KafkaTopic {
                             out.consumers.push((i, node.name.clone()));
@@ -1908,6 +1917,7 @@ impl PolyglotIndexer {
                     }
                     out.nodes = nodes;
                     axon::apply(axon_facts, &mut out, &Arc::from(file_path), repo_id);
+                    kstreams::apply(streams, &mut out, &Arc::from(file_path), repo_id);
                     out.tag_brokers(Broker::Kafka);
                     out.scs = scs_facts;
                     out.scs.repo_id = repo_id;

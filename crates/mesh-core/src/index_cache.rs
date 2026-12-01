@@ -162,7 +162,9 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// v33: Spring Cloud Stream binding sites (9.0 T28): `FileIndex` gained `scs`.
 /// v34: MediatR notifications in C# (9.0 T29): `FileIndex` gained `mediatr`.
 /// v35: collection-typed Axon arguments and C# `using` aliases no longer name an event (review of v32 and v34).
-const SCHEMA_VERSION: u8 = 35;
+/// v36: Kafka Streams sources and sinks (9.0 T30): `StreamsBuilder.stream` / `table` /
+/// `globalTable` and `KStream.to` / `through` in Java and Kotlin.
+const SCHEMA_VERSION: u8 = 36;
 
 /// How long a cache statement waits for another connection's lock (other processes of the
 /// same workspace share the database) before failing with `SQLITE_BUSY`.
