@@ -1055,9 +1055,11 @@ is read.
 A functional bean names no topic: the framework binds it to `<name>-in-<n>` / `<name>-out-<n>`, and the binding's
 `destination` in the configuration is the topic. The source and the configuration are joined **per module**.
 
-**Module**: the nearest directory above a file that holds a `pom.xml`, `build.gradle` or `build.gradle.kts`; without
-one, the directory above `src/main`. Bindings never cross modules. Test source sets (`src/*test*`) emit nothing and
-their configuration is ignored.
+**Module**: the nearest directory above a file that holds a `pom.xml`, `build.gradle`, `build.gradle.kts` or a
+`src/main`. A subproject without a build file of its own is still its own module; it takes the **dependencies** of the
+nearest build file above it, never its configuration or beans. Bindings never cross modules. Test source sets emit
+nothing and their configuration is ignored: below a workspace root, `src/<set>` where `<set>` is `test`, `tests`,
+`testFixtures`, or ends in `Test` or `-test` (directories above the root do not count).
 
 | Site | Role | Binding |
 | :--- | :--- | :--- |
@@ -1068,11 +1070,16 @@ their configuration is ignored.
 | `@StreamListener("x")` or its `@Input("x")` parameters; its `@SendTo("y")` | consumer; producer | `x`; `y` |
 
 `@Bean("name")` renames the bean. A name may be a literal, a `String` constant of the same file, or `Sink.INPUT` /
-`Source.OUTPUT` / `Processor.INPUT` / `Processor.OUTPUT`.
+`Source.OUTPUT` / `Processor.INPUT` / `Processor.OUTPUT`. A bean name that cannot be read this way is counted, never
+replaced by the method name; while a module has such a bean, none of its beans is "the only one".
 
-**Gate** (functional beans): the module's own build file declares a Spring Cloud Stream artifact outside test scope
-(`dependencyManagement`, plugins, exclusions and test binders do not count), or its configuration sets
-`spring.cloud.stream.*`. A `StreamBridge` or `@StreamListener` site is gated by its import instead.
+**Gate** (functional beans): the module's build file declares a Spring Cloud Stream artifact outside test scope, or
+its configuration sets `spring.cloud.stream.*`. The artifact is `spring-cloud-stream*`,
+`spring-cloud-starter-stream-*`, or a `*-stream-binder*` of a known binder group (`org.springframework.*`,
+`com.azure.spring`, `com.microsoft.azure`, `com.google.cloud`, `com.solace*`, `com.alibaba.cloud`,
+`io.awspring.cloud`, `software.amazon*`). `dependencyManagement`, plugins, exclusions, test binders, Gradle comments
+and `buildscript {}` do not count, nor does a dependency declared only inside a Maven `<profiles>` block (the profile
+may be inactive: it does not gate at all). A `StreamBridge` or `@StreamListener` site is gated by its import instead.
 
 **Which beans are bound** follows the framework: the beans `spring.cloud.function.definition` names (a composition
 `a|b` is one binding `ab`: its input is `a`'s, its output `b`'s; `spring.cloud.stream.function.bindings.*` renames
@@ -1086,7 +1093,7 @@ of a multi-document yaml:
 | Configuration says | Topic | Confidence |
 | :--- | :--- | :--- |
 | one value in a default document, no profile changes it | that value (a comma list is one topic each) | `exact` |
-| several values (a `-profile` file, a later or `on-profile` document, two default files) | **every** value | `heuristic` |
+| several values (a `-profile` file, an `on-profile` / `spring.config.activate.*` / `spring.profiles` document, two default documents or files) | **every** value | `heuristic` |
 | a value in a profile only | that value and the binding name | `heuristic` |
 | nothing | the binding name (the framework default; the environment may override it) | `heuristic` |
 | a value that is not a printable name (URL, token, credential-shaped) | `${scs.unreadable.<binding>}`, an unresolved topic | `heuristic` |
@@ -1110,9 +1117,27 @@ gated only by its configuration); configuration outside the module (config serve
 destination alone does not show as an event change.
 
 **Bounds**: 256 sites per file, 1,024 binding entries per configuration file and per module, and 8 distinct values
-of one binding from the default documents and 8 from the profile ones; files and modules cut are counted, as are `send` names built at runtime. Also, uncounted: binding indices above `-in-15` / `-out-15`
-are not read, nor are functions curried more than 8 deep, binding names over 200 characters, or a later yaml document
-that does not parse. A destination listing more than 8 names is `${scs.unreadable.<binding>}`.
+of one binding from the default documents and 8 from the profile ones. Dropped sites and entries are counted, as are
+`send` names built at runtime, unreadable bean names, functions curried more than 8 deep, and configuration files that
+were refused (over 384 KB, binary, unreadable). When a module's entries were dropped or one of its configuration files
+was not read, a binding with no destination left is `${scs.unreadable.<binding>}`, never the binding name, and the
+destinations that were read are `heuristic`. Uncounted: binding indices above `-in-15` / `-out-15` are not read, nor
+are binding names over 200 characters or a later yaml document that does not parse. A destination listing more than 8
+names is `${scs.unreadable.<binding>}`.
+
+**Known limits**:
+
+- A Maven child module that has its own `pom.xml` and inherits the binder from its parent's `<dependencies>` is not
+  gated by it, and its beans are not counted.
+- A module without a build file inherits every dependency its parent build file lists, including one a
+  `project(':x') {}` block meant for a single subproject.
+- Precedence between `application.properties` and `application.yml` is not modelled: differing destinations are all
+  listed, `heuristic`.
+- One unprintable element withholds the whole comma-separated destination; `.properties` escapes are not decoded, so
+  such a value is withheld too.
+- A credential word inside an otherwise ordinary name (`orders-token`) passes as a topic name: the shared
+  constant-name rule.
+- Relaxed spellings of a binding key (`up_in_0`, `UP-IN-0`) are not matched, and nothing says so.
 
 ## 4. What every level shares
 
