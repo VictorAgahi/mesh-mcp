@@ -433,6 +433,22 @@ impl IndexHealth {
         })
     }
 
+    /// What a report that says "no producer" / "no consumer" must add when a per-file site cap
+    /// cut a producer or consumer scan: `None` when none did.
+    pub fn site_cap_gap_note(&self) -> Option<String> {
+        let cut = self.files_inproc_capped
+            + self.files_sql_capped
+            + self.files_jvm_brokers_capped
+            + self.files_go_brokers_capped
+            + self.files_py_brokers_capped
+            + self.files_cs_brokers_capped;
+        (cut > 0).then(|| {
+            format!(
+                "{cut} file scan(s) cut by a per-file site cap (in-process, SQL, or a JVM, Go, Python or C# broker reader; see `mesh-mcp doctor`): the sites past the cap are not registered, so a missing producer or consumer may be one of them"
+            )
+        })
+    }
+
     /// What a report that says "no producer" must add when declared producer calls could not be
     /// read: `None` when none was cut or unreadable.
     pub fn declared_gap_note(&self) -> Option<String> {

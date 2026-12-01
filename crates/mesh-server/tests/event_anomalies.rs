@@ -615,3 +615,39 @@ fn the_new_sources_never_write_to_stdout() {
         }
     }
 }
+
+/// A file cut by a broker site cap must show in every report where a missing end could be read
+/// as "none" (9.0 T32).
+#[tokio::test]
+async fn a_site_cap_is_disclosed_by_every_report_that_can_say_none() {
+    let mut hostile = String::from(
+        "package p;\nimport org.springframework.amqp.rabbit.core.RabbitTemplate;\npublic class Hostile {\n RabbitTemplate rabbit;\n",
+    );
+    for i in 0..2_100 {
+        hostile.push_str(&format!(
+            " void m{i}(Object o) {{ rabbit.convertAndSend(\"q{i}\", o); }}\n"
+        ));
+    }
+    hostile.push_str("}\n");
+    let (_dir, state) = workspace(&[("Hostile.java", hostile)]);
+    let note = "1 file scan(s) cut by a per-file site cap";
+    for (tool, args) in [
+        ("analyze_impact", json!({"target": "rabbitmq:q2050"})),
+        ("analyze_impact", json!({"target": "rabbitmq:q1"})),
+        ("trace_flow", json!({"target": "rabbitmq:q2050"})),
+        ("event_anomalies", json!({})),
+        ("export_asyncapi", json!({})),
+    ] {
+        let res = ToolRegistry::call_tool(tool, args.clone(), state.clone())
+            .await
+            .expect("tool call");
+        let text = res["content"][0]["text"].as_str().expect("text");
+        assert!(text.contains(note), "{tool} {args}: {text}");
+    }
+    let (_dir, clean) = workspace(&[(
+        "Ok.java",
+        "package p;\nimport org.springframework.amqp.rabbit.core.RabbitTemplate;\npublic class Ok {\n RabbitTemplate rabbit;\n void m(Object o) { rabbit.convertAndSend(\"q\", o); }\n}\n".to_string(),
+    )]);
+    let text = report(&clean, json!({})).await;
+    assert!(!text.contains("per-file site cap"), "{text}");
+}

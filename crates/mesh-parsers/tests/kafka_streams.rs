@@ -291,3 +291,43 @@ class T {{
         vec![row('p', "clean-topic", 5)]
     );
 }
+
+/// Constants are keyed by the owner's simple name: two types sharing it resolve nothing,
+/// rather than whichever was declared last (9.0 T32).
+#[test]
+fn an_owner_name_declared_twice_resolves_no_constant() {
+    let java = r#"package x;
+import org.apache.kafka.streams.StreamsBuilder;
+class Outer1 {
+    static class Topics { static final String ORDERS = "a-orders"; }
+    void f(StreamsBuilder b) { b.stream(Topics.ORDERS); b.stream(Single.NAME); }
+}
+class Outer2 {
+    static class Topics { static final String OTHER = "b-other"; static final String ORDERS = "b-orders"; }
+    void g(StreamsBuilder b) { b.stream(Topics.OTHER); }
+}
+class Single { static final String NAME = "kept"; }
+"#;
+    assert_eq!(sites(&index("A.java", java)), vec![row('c', "kept", 5)]);
+    // Declared by one of the two only: the other `Topics` may be the one that is meant.
+    let one_sided = r#"package x;
+import org.apache.kafka.streams.StreamsBuilder;
+class Outer1 { static class Topics { static final String ORDERS = "a-orders"; } }
+class Outer2 {
+    static class Topics {}
+    void g(StreamsBuilder b) { b.stream(Topics.ORDERS); }
+}
+"#;
+    assert_eq!(sites(&index("B.java", one_sided)), vec![]);
+    let kotlin = r#"package x
+import org.apache.kafka.streams.StreamsBuilder
+class Outer1 {
+    object Topics { const val ORDERS = "a-orders" }
+    fun f(b: StreamsBuilder) { b.stream<String, String>(Topics.ORDERS) }
+}
+class Outer2 {
+    object Topics { const val ORDERS = "b-orders" }
+}
+"#;
+    assert_eq!(sites(&index("A.kt", kotlin)), vec![]);
+}

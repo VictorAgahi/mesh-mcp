@@ -205,7 +205,11 @@ impl McpTool for TraceFlowTool {
         trace.target = CompactStr::new(target);
         let offset = args.offset.unwrap_or(0) as usize;
         let mut text = MarkdownFormatter::format_flow_trace(&trace, &state.allowed_roots, offset);
-        if let Some(note) = snapshot.health.credential_gap_note() {
+        let health = &snapshot.health;
+        for note in [health.credential_gap_note(), health.site_cap_gap_note()]
+            .into_iter()
+            .flatten()
+        {
             text.push_str(&format!("\n*{note}.*\n"));
         }
         let text = if kind == EntryKind::Topic || kind == EntryKind::Auto {
