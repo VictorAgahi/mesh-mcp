@@ -1,23 +1,30 @@
 # 9.0 agent A/B task set (frozen before any run)
 
 Six read-only questions on public repositories, judged by exact set equality (`tasks.py check`; a partial answer
-fails). Truth: sources read and grepped at the pinned commits, without mesh-mcp.
+fails). Truth: sources read and searched at the pinned commits, without mesh-mcp. **No campaign has been run.**
 
-**Selection.** By mesh-mcp's coverage as measured on the event benchmark *before* the questions were written, so the
-set is not made of its good cases: two well-read repositories (T1, T5), two partly read (T2, T6), one where it reads
-nothing (T4) and one gRPC question on a repository outside the event benchmark (T3). It is not a random sample, and
-whoever wrote it knows the tool. T6's repository was held out of development.
+Two families, **reported separately, never pooled**:
 
-**Limits.** Lookup questions only: no bug fix, no code change. The index is cold at each B or C run (the runner
-isolates `HOME`). Arm B measures the MCP server as connected, with no instruction to use it; arm C adds the routing
-section `init --write-ide-config` installs. Every arm can run `Bash` (observed in the first trial, although
-`--allowedTools` does not name it), so an agent could in principle read files outside its copy, this checker
-included: check each row's `outside_paths` and the transcripts before trusting a success.
+- `known-name` (T3, T4, T5): the prompt names the RPC, queue or event to look up. Text search is expected to be
+  enough; this family shows what having MeshMCP costs or saves then.
+- `multi-step` (N1, N2, N3): the answer's names are not all in the prompt, or several hops must be followed (event
+  wiring defects, a chain through two sagas, topic names behind configuration keys). These are shapes MeshMCP says it
+  helps with, so this family can favour it.
 
-**Design flaw found by the trials.** All six prompts name an exact identifier (a topic, class, queue or RPC), and
-the product's own routing text says plain text search is the right tool for an exact identifier. As written, the set
-mostly cannot show whether the graph helps on questions that text search answers poorly (a flow across several
-hops, "which events have no consumer"). Do not run the campaign without deciding on that.
+**Selection.** By repository coverage as measured on the event benchmark *before* the questions were written. Each
+family has a repository MeshMCP reads none of (T4, N3) and one it reads fully (T5, N2); the third is outside the
+event benchmark (T3, gRPC) or partly read (N1). Not a random sample, and whoever wrote it knows the tool. N1's and
+N3's repositories were held out of development. For N1 to N3 mesh-mcp was not queried on the question at all.
+
+**Limits.** Lookup questions only: no bug fix, no code change. Three tasks per family and three repetitions give an
+indication, not a savings figure. The index is cold at each B or C run (the runner isolates `HOME`). Arm B measures
+the MCP server as connected, with no instruction to use it; arm C adds the routing section `init --write-ide-config`
+installs. Every arm can run `Bash` (observed in the first trial, although `--allowedTools` does not name it), so an
+agent could in principle read files outside its copy, this checker included: check each row's `outside_paths` and
+the transcripts before trusting a success.
+
+**Why the set changed.** The first version (T1 to T6) named an exact identifier in every prompt, the case where the
+product's routing text says plain text search is right. T1, T2 and T6 were replaced by N1 to N3.
 
 ## Run
 
@@ -41,14 +48,20 @@ That is a dry run. A paid run also needs `--execute` and `MESH_AB_APPROVED_RUNS=
 - Started from inside a Claude Code session, unset its `CLAUDE*` variables first: they reach the child agent.
 - `--reset-worktree` is destructive: it is only safe on the throwaway copies `prepare` makes.
 
-## Trial (2026-12-01, T1, one run per arm, Claude Code 2.1.333, claude-sonnet-5-5)
+## Trials (2026-12-01, Claude Code 2.1.333, claude-sonnet-5-5, one run each, not part of any campaign)
 
-Both arms succeeded; reported cost $0.079 (A) and $0.072 (B). In B the server was connected (its tools in the
-deferred list, its instructions delivered, one indexing pass in the audit database) and **no MeshMCP tool was
-called**, so `--allowedTools mcp__mesh-mcp` is still untested. Neither transcript names a path outside the copy.
-One run per arm: no comparison can be drawn.
+| run | task | success | tool calls | MeshMCP calls | reported cost |
+| :-- | :-- | :-- | --: | --: | --: |
+| arm A | T1 (since removed) | yes | 6 | - | $0.079 |
+| arm B | T1 (since removed) | yes | 3 | 0 | $0.072 |
+| arm C | T5 | yes | 6 | 0 | $0.099 |
 
-Arm C, one run on T5 (not part of any campaign): success, reported cost $0.099, 6 tool calls, **0 MeshMCP calls**.
-Checked in the transcript: the routing text was loaded from the copy's `CLAUDE.md`, the operator's own instruction
-files appear nowhere, the file was removed afterwards, no path outside the copy was listed. Whether a headless run
-may call the MCP tools with `--allowedTools mcp__mesh-mcp` is still untested.
+In B the server was connected (tools in the deferred list, instructions delivered, one indexing pass audited). In C
+the transcript shows the routing text loaded from the copy's `CLAUDE.md` and none of the operator's instruction
+files; the file was removed afterwards. No path outside the copy was listed.
+
+**Permission check** (arm B, a prompt that asks for one MeshMCP call, on a repository no longer in the set): with
+`--allowedTools mcp__mesh-mcp` the headless run loaded the schema with `ToolSearch`, called `analyze_impact`, got
+an answer (no tool error, one `SUCCESS` row in the audit database); reported cost $0.043. It was not run without
+the flag, so whether the flag is required is not established. It says nothing about whether an agent chooses to
+call the tools.

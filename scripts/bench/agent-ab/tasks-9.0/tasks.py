@@ -37,45 +37,60 @@ ORDER_PREPARED = [
     "drestaurant-monolith-rest/src/main/kotlin/com/drestaurant/query/handler/OrderHandler.kt",
 )]
 
-# `mesh` is the coverage of the repository measured before choosing the tasks (see README).
+# `mesh` is the coverage of the repository measured before choosing the tasks, `family` the group its results are
+# reported in (see README).
 TASKS = [
-    {"id": "T1", "repo": "sample-spring-kafka-microservices", "commit": "ca888d18cfb14a2792e829023fa466a2e027fda1",
-     "mesh": "10/10 sites",
-     "prompt": "In this repository, which Java classes read from the Kafka topic named exactly `orders` (listeners or "
-               "Kafka Streams sources), and which classes write to it (sends or Kafka Streams sinks)? Ignore tests and "
-               "topic declarations. Write one line per class and direction, as `consumer ClassName` or "
-               "`producer ClassName`.",
-     "expected": ["consumer OrderApp", "consumer PaymentApp", "consumer StockApp",
-                  "producer OrderApp", "producer OrderController", "producer OrderGeneratorService"]},
-    {"id": "T2", "repo": "eShop", "commit": "3c6e531a6063676ece317644f72172fb42a935b3", "mesh": "15/53 sites",
-     "prompt": "In this repository, which projects (directory names directly under src/) subscribe to the integration "
-               "event OrderStatusChangedToPaidIntegrationEvent, and which publish it? Ignore tests. Write one line per "
-               "project, as `consumer ProjectDirectory` or `producer ProjectDirectory`.",
-     "expected": ["consumer Catalog.API", "consumer WebApp", "consumer Webhooks.API", "producer Ordering.API"]},
-    {"id": "T3", "repo": "online-boutique", "commit": "38e7348eb289eb5b87c0c6e8cb19ced0449dc389",
+    {"id": "T3", "family": "known-name", "repo": "online-boutique", "commit": "38e7348eb289eb5b87c0c6e8cb19ced0449dc389",
      "mesh": "not in the event benchmark",
      "prompt": "In this repository, which services (directory names directly under src/) call the gRPC method "
                "CurrencyService.Convert as part of the application? Do not count a service's own test client, "
                "generated code or the server implementation. Write one directory name per line.",
      "expected": ["checkoutservice", "frontend"]},
-    {"id": "T4", "repo": "go-coffeeshop", "commit": "22d33190a0cf81630878e47bafae2de7c0abb783",
+    {"id": "T4", "family": "known-name", "repo": "go-coffeeshop", "commit": "22d33190a0cf81630878e47bafae2de7c0abb783",
      "mesh": "0/12 sites",
      "prompt": "In this repository, which services (directory names under cmd/) publish messages to the RabbitMQ "
                "exchange `counter-order-exchange`, and which consume from the queue `counter-order-queue`? Write one "
                "line per service, as `producer name` or `consumer name`.",
      "expected": ["producer barista", "producer kitchen", "consumer counter"]},
-    {"id": "T5", "repo": "digital-restaurant", "commit": "920248e62c5b7d9b8d3c365b2f911355aa19c7db",
+    {"id": "T5", "family": "known-name", "repo": "digital-restaurant", "commit": "920248e62c5b7d9b8d3c365b2f911355aa19c7db",
      "mesh": "241/241 sites",
      "prompt": "In this repository, which source files declare a handler that receives the event OrderPreparedEvent "
                "(exactly that class, any kind of event handler, including event-sourcing and saga handlers)? Ignore "
                "tests. Write one repository-relative file path per line.",
      "expected": ORDER_PREPARED},
-    {"id": "T6", "repo": "modular-monolith-with-ddd", "commit": "91c8ef24b4cb6ef558c95d8267fa07d68c7059f8",
-     "mesh": "88/102 sites",
-     "prompt": "In this repository, which modules (directory names directly under src/Modules/) have a handler for "
-               "NewUserRegisteredIntegrationEvent, and which module publishes it? Ignore tests. Write one line per "
-               "module, as `consumer ModuleName` or `producer ModuleName`.",
-     "expected": ["consumer Administration", "consumer Meetings", "consumer Payments", "producer Registrations"]},
+
+    {"id": "N1", "family": "multi-step", "repo": "modular-monolith-with-ddd",
+     "commit": "91c8ef24b4cb6ef558c95d8267fa07d68c7059f8", "mesh": "88/102 sites",
+     "prompt": "The modules under src/Modules/ talk to each other through integration events on an events bus. Check "
+               "that wiring and report two kinds of defect. (1) An integration event that some module subscribes to "
+               "but that no code ever publishes: write `never-published EventClassName`. (2) A module that subscribes "
+               "to an integration event but has no class of its own that handles that specific event type: write "
+               "`unhandled ModuleDirectory EventClassName`. The generic forwarder every module uses to store incoming "
+               "events does not count as handling one. Commented-out code does not count. Ignore tests.",
+     "expected": ["never-published MemberCreatedIntegrationEvent",
+                  "unhandled UserAccess MemberCreatedIntegrationEvent",
+                  "unhandled Payments MeetingGroupProposalAcceptedIntegrationEvent"]},
+    {"id": "N2", "family": "multi-step", "repo": "digital-restaurant",
+     "commit": "920248e62c5b7d9b8d3c365b2f911355aa19c7db", "mesh": "241/241 sites",
+     "prompt": "A restaurant sends the command MarkRestaurantOrderAsPreparedCommand and it succeeds. Following only "
+               "the domain code under drestaurant-libs/, list everything that then happens automatically: every event "
+               "an aggregate applies and every command a saga sends, until nothing more happens without a new command "
+               "from outside. Do not list the starting command. Write one class name per line.",
+     "expected": ["RestaurantOrderPreparedEvent", "MarkOrderAsPreparedInternalCommand", "OrderPreparedEvent",
+                  "CreateCourierOrderCommand", "CourierOrderCreatedEvent",
+                  "MarkOrderAsReadyForDeliveryInternalCommand", "OrderReadyForDeliveryEvent"]},
+    {"id": "N3", "family": "multi-step", "repo": "python-kafka-microservices",
+     "commit": "506301a8437d1a5df7e1e1346bfdde7a9d59d144", "mesh": "0/9 sites",
+     "prompt": "Map the Kafka wiring of the Python programs directly under app/ (the web app and the msvc_* services): "
+               "for each one, which topics it publishes to and which it subscribes to. Give the real topic names, not "
+               "the configuration keys or Python variable names. Ignore anything outside those Python programs (SQL, "
+               "Terraform). Write one line per link, as `publish program topic` or `consume program topic`, where "
+               "program is the file name without .py.",
+     "expected": ["publish webapp pizza-ordered", "consume msvc_assemble pizza-ordered",
+                  "publish msvc_assemble pizza-assembled", "consume msvc_bake pizza-assembled",
+                  "publish msvc_bake pizza-baked", "consume msvc_delivery pizza-ordered",
+                  "consume msvc_delivery pizza-baked", "publish msvc_delivery pizza-delivered",
+                  "publish msvc_delivery pizza-pending", "consume msvc_status PIZZA_STATUS"]},
 ]
 
 
@@ -132,6 +147,7 @@ def selftest():
         assert not verdict(t, "")[0], t["id"]
         assert len(normalise(t["expected"])) == len(t["expected"]), t["id"]
     assert len(ORDER_PREPARED) == 9 and len({t["id"] for t in TASKS}) == len(TASKS)
+    assert sorted(t["family"] for t in TASKS) == ["known-name"] * 3 + ["multi-step"] * 3
     print("selftest ok")
 
 
