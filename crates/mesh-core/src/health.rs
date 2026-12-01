@@ -196,6 +196,9 @@ pub struct IndexHealth {
     /// their placeholder name (never guessed). Set after every reconcile.
     #[serde(default)]
     pub config_topics_unresolved: usize,
+    /// Spring Cloud Stream bindings the graph could not read (9.0 T28), over the whole
+    /// workspace: recomputed on every reload, never summed.
+    pub scs: crate::scs::ScsStats,
     /// Configuration files (yaml) that did not parse: they contribute nothing, so a profile
     /// file next to one is read as weak. Counted like `files_scanned`.
     #[serde(default)]
@@ -424,6 +427,31 @@ impl IndexHealth {
         Some(format!(
             "{} declared producer call site(s) could not be read statically ({} file(s) cut by the per-file cap): a missing producer may be one of them",
             self.declared_call_sites_unread, self.files_declared_capped
+        ))
+    }
+
+    /// Replaces the workspace's Spring Cloud Stream gaps (the table is rebuilt whole).
+    pub fn set_scs_stats(&mut self, stats: crate::scs::ScsStats) {
+        self.scs = stats;
+    }
+
+    /// What a report that says "no producer" or "no consumer" must add when Spring Cloud
+    /// Stream bindings could not be read: `None` when all were.
+    pub fn scs_gap_note(&self) -> Option<String> {
+        if self.scs == crate::scs::ScsStats::default() {
+            return None;
+        }
+        let s = &self.scs;
+        Some(format!(
+            "Spring Cloud Stream: {} functional bean(s) with no readable binding (several beans, no spring.cloud.function.definition, no destination), {} binding name(s) built at runtime, {} bean(s) with an unreadable name or a too deeply curried type, {} file(s) cut by the per-file cap ({} site(s) dropped, not compared), {} module(s) cut by a cap ({} configuration entr(ies) dropped), {} configuration file(s) not read (size, binary or read error); where entries were dropped or a file not read, bindings with no destination left are unresolved: a missing producer or consumer may be one of them",
+            s.beans_unbound,
+            s.names_unresolved,
+            s.beans_unread,
+            s.files_capped,
+            s.sites_dropped,
+            s.modules_capped,
+            s.entries_dropped,
+            s.configs_unread
         ))
     }
 
@@ -871,6 +899,9 @@ impl IndexHealth {
                  replaced, the lines that held them are lost",
                 self.files_config_lossy
             );
+        }
+        if let Some(note) = self.scs_gap_note() {
+            let _ = writeln!(out, "    {note}");
         }
         if self.config_topics_unresolved > 0 {
             let _ = writeln!(

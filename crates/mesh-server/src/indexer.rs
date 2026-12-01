@@ -53,6 +53,13 @@ impl CrawlTally {
 /// A file the guards refused for a reason only its bytes decide, with the
 /// `(mtime_nanos, size)` it had before it was read.
 type StableReject = (PathBuf, (u128, u64));
+/// What one scan pass returns; the last list is the refused Spring configuration files.
+type ScanPass = (
+    Vec<FileFragment>,
+    IndexHealth,
+    Vec<StableReject>,
+    Vec<PathBuf>,
+);
 
 /// Why `process_file` never produced a fragment for a file — a deliberate,
 /// counted policy rejection (see `IndexHealth`), distinct from
@@ -145,6 +152,9 @@ struct FileFragment {
     /// What this file says about `${key}` topics (ticket T6): taken into the snapshot's
     /// `config_values` before any source file is folded.
     config: Option<mesh_core::ConfigFile>,
+    /// What a build file or a Spring configuration file says to Spring Cloud Stream (T28).
+    /// A source file's part is derived from `code.scs`.
+    scs: Option<mesh_core::ScsFile>,
     /// Set when `code` came from a fresh tree-sitter parse (a persistent-cache miss) rather
     /// than a cache hit — the (key, serialized record) pairs `run_scan_pass` should write
     /// back once the whole parallel pass is done (two when the record depends on the
@@ -527,7 +537,7 @@ impl WorkspaceIndexer {
             path_context: &path_context,
         };
 
-        let (fragments, health, stable_rejects) =
+        let (fragments, health, stable_rejects, unread_configs) =
             Self::run_scan_pass(files, roots, &scan_cfg, pool);
 
         let mut snapshot = MeshSnapshot {
@@ -538,10 +548,10 @@ impl WorkspaceIndexer {
         };
         let mut vfs = vfs;
         if let Some(vfs) = vfs.as_deref_mut() {
-            Self::note_stable_rejects(vfs, &stable_rejects);
+            Self::note_stable_rejects(vfs, &stable_rejects, &unread_configs);
         }
         let mut fragments = fragments;
-        Self::fold_config(&mut fragments, &mut snapshot);
+        Self::fold_config(&mut fragments, &unread_configs, &mut snapshot);
         for frag in fragments {
             if let Some(vfs) = vfs.as_deref_mut() {
                 vfs.upsert(&frag.path, frag.signature.clone());
@@ -618,7 +628,7 @@ impl WorkspaceIndexer {
         roots: &[PathBuf],
         scan_cfg: &ScanConfig,
         pool: Option<&BackgroundRescanEngine>,
-    ) -> (Vec<FileFragment>, IndexHealth, Vec<StableReject>) {
+    ) -> ScanPass {
         let work = |chunk: &[(RepoId, PathBuf)]| {
             chunk
                 .par_iter()
@@ -665,6 +675,7 @@ impl WorkspaceIndexer {
         let mut fragments = Vec::with_capacity(results.len());
         let mut needs_retry: Vec<(RepoId, PathBuf)> = Vec::new();
         let mut stable_rejects: Vec<StableReject> = Vec::new();
+        let mut unread_configs: Vec<PathBuf> = Vec::new();
         for (repo_id, path, outcome, stat) in results {
             match outcome {
                 Ok(frag) if frag.code.parse_failed => needs_retry.push((repo_id, path)),
@@ -677,6 +688,13 @@ impl WorkspaceIndexer {
                     // function of the file's bytes alone.
                     if let (false, Some(stat)) = (matches!(reason, RejectKind::ReadError), stat) {
                         stable_rejects.push((path.clone(), stat));
+                    }
+                    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    if scan_cfg.toggles.contracts_enabled
+                        && mesh_core::scs::is_spring_config(name)
+                        && scan_cfg.spring.is_property_source(&path)
+                    {
+                        unread_configs.push(path.clone());
                     }
                     Self::record_rejection(&mut health, reason, path);
                 }
@@ -749,7 +767,7 @@ impl WorkspaceIndexer {
         }
 
         health.normalize_rejected();
-        (fragments, health, stable_rejects)
+        (fragments, health, stable_rejects, unread_configs)
     }
 
     /// Counts a rejection and remembers the file by path (plan 4 step 4.1), so a
@@ -792,7 +810,17 @@ impl WorkspaceIndexer {
 
     /// Remembers the stat of every file the guards refused for a reason that only
     /// its bytes decide, so a later differential reload does not read it again.
-    fn note_stable_rejects(vfs: &mut DifferentialVfs, rejects: &[StableReject]) {
+    ///
+    /// A refused configuration file also loses its signature: its facts are replaced by an
+    /// "unread" mark, so the same bytes coming back must count as a change.
+    fn note_stable_rejects(
+        vfs: &mut DifferentialVfs,
+        rejects: &[StableReject],
+        unread_configs: &[PathBuf],
+    ) {
+        for path in unread_configs {
+            vfs.remove(path);
+        }
         for (path, stat) in rejects {
             vfs.note_rejected(path, *stat);
         }
@@ -1169,9 +1197,9 @@ impl WorkspaceIndexer {
             config_fingerprint: Self::config_fingerprint(&extract_cfg),
             path_context: &path_context,
         };
-        let (fragments, pass_health, stable_rejects) =
+        let (fragments, pass_health, stable_rejects, unread_configs) =
             Self::run_scan_pass(&candidates, roots, &scan_cfg, pool);
-        Self::note_stable_rejects(&mut vfs, &stable_rejects);
+        Self::note_stable_rejects(&mut vfs, &stable_rejects, &unread_configs);
 
         // A file whose parse still fails after `run_scan_pass`'s retry keeps its last
         // known-good facts: it is excluded here, *before* the VFS is touched, so its
@@ -1255,17 +1283,19 @@ impl WorkspaceIndexer {
         let constants_before = snapshot.member_table.digest();
         snapshot.config_values.remove_files(&stale_files);
         snapshot.member_table.remove_files(&stale_files);
+        let bindings_before = snapshot.scs_table.digest();
+        snapshot.scs_table.remove_files(&stale_files);
         drop(stale_files);
         let changed_count = changed.len();
         let mut changed = changed;
-        Self::fold_config(&mut changed, &mut snapshot);
+        Self::fold_config(&mut changed, &unread_configs, &mut snapshot);
         let changed_paths: HashSet<PathBuf> = changed.iter().map(|f| f.path.clone()).collect();
         for frag in changed {
             Self::fold(frag, &mut snapshot);
         }
         // An enum or constant this batch added, removed or edited moves how the unchanged files
         // naming it as a topic resolve: they are folded again below, once.
-        let const_refresh: Vec<(RepoId, PathBuf)> =
+        let mut const_refresh: Vec<(RepoId, PathBuf)> =
             if snapshot.member_table.digest() == constants_before {
                 Vec::new()
             } else {
@@ -1278,6 +1308,20 @@ impl WorkspaceIndexer {
                     })
                     .collect()
             };
+        // Same for the Spring Cloud Stream bindings of a module (a destination, a build file or
+        // a sibling bean moved): its unchanged source files are folded again.
+        if snapshot.scs_table.digest() != bindings_before {
+            let moved: Vec<(RepoId, PathBuf)> = snapshot
+                .scs_table
+                .source_files()
+                .filter(|p| !changed_paths.contains(*p))
+                .filter(|p| !const_refresh.iter().any(|(_, q)| q == p))
+                .filter_map(|p| {
+                    Self::most_specific_root(p, roots).map(|(r, _)| (r, p.to_path_buf()))
+                })
+                .collect();
+            const_refresh.extend(moved);
+        }
         if spring.resolve_placeholders {
             snapshot.property_registry.resolve_all_placeholders();
         }
@@ -1761,12 +1805,25 @@ impl WorkspaceIndexer {
             docs: Vec::new(),
             props: None,
             config: None,
+            scs: None,
             cache_write: Vec::new(),
         };
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let template = config_values::is_template_name(file_name);
         if config_values::is_env_template_name(file_name) {
             frag.config = Some(config_values::from_dotenv(content, template));
+        }
+
+        if toggles.contracts_enabled {
+            if mesh_core::scs::is_build_file(file_name) {
+                let build = mesh_core::scs::read_build(file_name, content);
+                frag.scs = Some(mesh_core::ScsFile::Build(build));
+            } else if mesh_core::scs::is_spring_config(file_name) && spring.is_property_source(path)
+            {
+                let policy = cfg.extract_cfg.placeholder_defaults;
+                frag.scs = mesh_core::scs::read_config(file_name, content, policy)
+                    .map(mesh_core::ScsFile::Config);
+            }
         }
 
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -1995,7 +2052,16 @@ impl WorkspaceIndexer {
     /// Takes every fragment's configuration into the snapshot, before any source file is
     /// folded: a `${key}` topic resolves against the whole workspace's configuration, not
     /// against the files folded so far.
-    fn fold_config(fragments: &mut [FileFragment], snapshot: &mut MeshSnapshot) {
+    fn fold_config(
+        fragments: &mut [FileFragment],
+        unread_configs: &[PathBuf],
+        snapshot: &mut MeshSnapshot,
+    ) {
+        snapshot.scs_table.set_roots(&snapshot.roots);
+        for path in unread_configs {
+            let mark = Some(mesh_core::ScsFile::UnreadConfig);
+            snapshot.scs_table.set_file(path, mark);
+        }
         for frag in fragments.iter_mut() {
             let config = frag.config.take().unwrap_or_default();
             snapshot.config_values.set_file(&frag.path, config.entries);
@@ -2015,7 +2081,14 @@ impl WorkspaceIndexer {
             if config.failed {
                 snapshot.config_values.mark_failed(&frag.path);
             }
+            let scs = frag
+                .scs
+                .take()
+                .or_else(|| mesh_core::ScsFile::from_source(&frag.code.scs));
+            snapshot.scs_table.set_file(&frag.path, scs);
         }
+        snapshot.scs_table.rebuild();
+        snapshot.health.set_scs_stats(snapshot.scs_table.stats());
         snapshot.config_values.rebuild();
         snapshot.member_table.rebuild();
         snapshot.health.config_entries_dropped = snapshot.config_values.dropped_total();
@@ -2029,6 +2102,7 @@ impl WorkspaceIndexer {
         if let Some(props) = frag.props {
             snapshot.property_registry.merge(props, &frag.path);
         }
+        frag.code.link_scs(&snapshot.scs_table, &frag.path);
         snapshot
             .config_values
             .note_ref_file(&frag.path, frag.code.has_config_topic());

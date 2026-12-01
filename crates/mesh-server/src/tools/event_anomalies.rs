@@ -75,6 +75,9 @@ pub(crate) fn coverage_notes(h: &mesh_core::IndexHealth) -> Vec<String> {
             h.config_topics_unresolved
         ));
     }
+    if let Some(note) = h.scs_gap_note() {
+        coverage.push(note);
+    }
     if let Some(note) = h.declared_gap_note() {
         coverage.push(note);
     }
