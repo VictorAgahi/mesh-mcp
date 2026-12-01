@@ -84,3 +84,8 @@ Read with care:
 - Held-out total: 97/229 -> 99/229. Apart from those 2 sites, the night's readers changed nothing on held-out code.
 - Sites grew much more than linked topics: Axon sites have no literal name in the truth, so they count in no topic figure.
 - No recipe was written for the added repositories. The recipe run only differs for ftgo and eventuate.
+
+## + T30 Kafka Streams (#155), p9/base `8ac0f4c` (run `T30`, 2026-12-01)
+
+541/1016 sites (53.2 %), 28/67 linked topics. First 16 repositories: 402/704 (57.1 %). Kafka Streams added 6 of the 29 sites it
+targeted: 17 take their name from MicroProfile `@ConfigProperty` (not read), 6 build it at run time.
