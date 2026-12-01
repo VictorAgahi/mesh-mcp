@@ -59,6 +59,7 @@ enum Lib {
     ServiceBus,
     Functions,
     Config,
+    MediatR,
 }
 
 impl Lib {
@@ -72,6 +73,7 @@ impl Lib {
                 "Microsoft.Azure.Functions.Worker",
             ],
             Lib::Config => &["Microsoft.Extensions.Configuration"],
+            Lib::MediatR => &["MediatR"],
         }
     }
 
@@ -89,6 +91,7 @@ impl Lib {
             Lib::NServiceBus => "nservicebus",
             Lib::ServiceBus | Lib::Functions => "servicebus",
             Lib::Config => "config",
+            Lib::MediatR => "mediatr",
         }
     }
 }
@@ -108,6 +111,8 @@ enum Fam {
     AsbClient,
     /// Configuration reads.
     Config,
+    /// MediatR `Publish` (`IPublisher`, `IMediator`, `Mediator`).
+    MediatrPublisher,
 }
 
 fn fam_of_type(name: &str) -> Option<(Lib, Fam)> {
@@ -119,6 +124,7 @@ fn fam_of_type(name: &str) -> Option<(Lib, Fam)> {
             (Lib::NServiceBus, Fam::NsbContext)
         }
         "ServiceBusClient" => (Lib::ServiceBus, Fam::AsbClient),
+        "IPublisher" | "IMediator" | "Mediator" => (Lib::MediatR, Fam::MediatrPublisher),
         "IConfiguration" | "IConfigurationRoot" | "IConfigurationSection" => {
             (Lib::Config, Fam::Config)
         }
@@ -130,11 +136,18 @@ fn fam_of_type(name: &str) -> Option<(Lib, Fam)> {
 #[derive(Default)]
 struct Imports {
     namespaces: Vec<String>,
+    /// `global using MediatR;`.
+    global_mediatr: bool,
 }
 
 impl Imports {
     fn has(&self, lib: Lib) -> bool {
         self.namespaces.iter().any(|n| lib.owns(n))
+    }
+
+    /// `using MediatR;`: a sub-namespace declares none of the names read here.
+    fn mediatr(&self) -> bool {
+        self.namespaces.iter().any(|n| n == "MediatR")
     }
 }
 
@@ -266,6 +279,15 @@ enum Site {
         lib: Lib,
         bk: Bk,
     },
+    /// A MediatR consumer (`owner`: its `Handle` method) or producer. `bound`: the file itself
+    /// brings MediatR in; otherwise its project decides (`FileIndex::link_mediatr`).
+    Mediatr {
+        owner: Option<(usize, String)>,
+        event: String,
+        lines: (usize, usize),
+        convention: bool,
+        bound: bool,
+    },
 }
 
 /// The broker facts of a C# file, read off its tree.
@@ -275,6 +297,7 @@ pub(crate) struct Scan {
     capped: bool,
     /// The file imports one of the libraries: its signatures are masked of secret-shaped literals.
     active: bool,
+    global_mediatr: bool,
     mt_evidence: Vec<Option<Broker>>,
     nsb_evidence: Vec<Option<Broker>>,
 }
@@ -342,7 +365,10 @@ impl<'a> Ctx<'a> {
                 let q: String = text(q, source).split_whitespace().collect();
                 lib.owns(&q).then_some((lib, fam))
             }
-            None => (!self.types.contains(name) && self.imports.has(lib)).then_some((lib, fam)),
+            // A MediatR name without `using MediatR;` may come from a global using: the site
+            // waits for the project (`Site::Mediatr::bound`).
+            None => (!self.types.contains(name) && (lib == Lib::MediatR || self.imports.has(lib)))
+                .then_some((lib, fam)),
         }
     }
 
@@ -946,6 +972,13 @@ fn callee<'t>(call: Node<'t>, source: &[u8]) -> Option<Callee<'t>> {
 
 /// Reads the broker facts of a C# file. Cheap for a file that names none of the libraries.
 pub(crate) fn scan(tree: &Tree, content: &str) -> Scan {
+    const MEDIATR_MARKERS: [&str; 5] = [
+        "MediatR",
+        "NotificationHandler",
+        "IMediator",
+        "IPublisher",
+        "AddDomainEvent",
+    ];
     const MARKERS: [&str; 5] = [
         "MassTransit",
         "NServiceBus",
@@ -953,7 +986,8 @@ pub(crate) fn scan(tree: &Tree, content: &str) -> Scan {
         "Microsoft.Azure.WebJobs",
         "Microsoft.Azure.Functions.Worker",
     ];
-    if !MARKERS.iter().any(|m| content.contains(m)) {
+    let brokers = MARKERS.iter().any(|m| content.contains(m));
+    if !brokers && !MEDIATR_MARKERS.iter().any(|m| content.contains(m)) {
         return Scan::default();
     }
     let source = content.as_bytes();
@@ -971,7 +1005,8 @@ pub(crate) fn scan(tree: &Tree, content: &str) -> Scan {
     declare(root, &mut ctx);
     // The file names a library (even fully qualified): its signatures are masked, its sites gated.
     let mut scan = Scan {
-        active: true,
+        active: brokers,
+        global_mediatr: ctx.imports.global_mediatr,
         ..Scan::default()
     };
 
@@ -1006,6 +1041,7 @@ fn declare<'t>(root: Node<'t>, ctx: &mut Ctx) {
         match node.kind() {
             "using_directive" => {
                 let t = text(node, source).trim().trim_end_matches(';');
+                let global = t.starts_with("global ");
                 let t = t.strip_prefix("global").map_or(t, str::trim_start);
                 let rest = t.strip_prefix("using").map_or("", str::trim_start);
                 if let Some(alias) = node.child_by_field_name("name") {
@@ -1015,6 +1051,7 @@ fn declare<'t>(root: Node<'t>, ctx: &mut Ctx) {
                     let ns = ns
                         .strip_prefix("global::")
                         .map_or(ns.clone(), str::to_string);
+                    ctx.imports.global_mediatr |= global && ns == "MediatR";
                     if ctx.imports.namespaces.len() < MAX_DECLARED_NAMES {
                         ctx.imports.namespaces.push(ns);
                     }
@@ -1155,6 +1192,10 @@ fn consumer_classes(class: Node, ctx: &Ctx, found: &mut Vec<Site>) {
             continue;
         };
         let name = text(ident, source);
+        if matches!(name, "INotificationHandler" | "NotificationHandler") {
+            mediatr_handler(class, &owner, qualifier, generic, ctx, found);
+            continue;
+        }
         let lib = match name {
             "IConsumer" | "IJobConsumer" => Lib::MassTransit,
             "IHandleMessages" | "IAmStartedByMessages" => Lib::NServiceBus,
@@ -1193,6 +1234,157 @@ fn consumer_classes(class: Node, ctx: &Ctx, found: &mut Vec<Site>) {
             bk: Bk::File(lib),
         });
     }
+}
+
+/// Types that name no MediatR event of their own: the marker and the usual base classes.
+const MEDIATR_CATCH_ALL: &[&str] = &[
+    "Object",
+    "Notification",
+    "Event",
+    "BaseEvent",
+    "DomainEvent",
+];
+
+/// Whether a type name can be one event class: not a catch-all, nor an interface by the `IName`
+/// convention (`INotification`, `IDomainEvent`).
+fn is_mediatr_event(name: &str) -> bool {
+    let mut first = name.chars();
+    let interface = first.next() == Some('I') && first.next().is_some_and(char::is_uppercase);
+    !interface && !MEDIATR_CATCH_ALL.contains(&name)
+}
+
+/// The event class a type node names. A generic event class or a type parameter names none.
+fn mediatr_event_type(at: Node, ty: Node, ctx: &Ctx) -> Option<String> {
+    ctx.message_type(at, ty).filter(|n| is_mediatr_event(n))
+}
+
+/// The event an argument carries: `new E(..)`, or a variable or parameter of the enclosing
+/// method whose type the file shows. A field, a call or a `foreach` over `var` names none.
+fn mediatr_argument(call: Node, ctx: &mut Ctx) -> Option<String> {
+    let source = ctx.source;
+    let e = args_of(call).first().copied().and_then(arg_expr)?;
+    match e.kind() {
+        "object_creation_expression" => {
+            mediatr_event_type(call, e.child_by_field_name("type")?, ctx)
+        }
+        "identifier" => {
+            let decl = ctx.lookup(e, text(e, source), false)?;
+            let ty = decl.ty.filter(|_| decl.local)?;
+            (is_mediatr_event(&ty) && !ctx.is_type_param(call, &ty) && name_is_printable(&ty))
+                .then_some(ty)
+        }
+        _ => None,
+    }
+}
+
+/// `INotificationHandler<E>` / `NotificationHandler<E>` in a base list: the class's
+/// `Handle(E, ..)` method consumes `E` (the class itself when it declares none here).
+fn mediatr_handler(
+    class: Node,
+    owner: &(usize, String),
+    qualifier: Option<Node>,
+    generic: Node,
+    ctx: &Ctx,
+    found: &mut Vec<Site>,
+) {
+    let source = ctx.source;
+    let Some(name) = generic.named_child(0).map(|n| text(n, source)) else {
+        return;
+    };
+    let bound = match qualifier {
+        Some(q) => {
+            let q: String = text(q, source).split_whitespace().collect();
+            if q != "MediatR" && q != "global::MediatR" {
+                return;
+            }
+            true
+        }
+        None if ctx.types.contains(name) => return,
+        None => ctx.imports.mediatr(),
+    };
+    let mut cursor = generic.walk();
+    let Some(list) = generic
+        .named_children(&mut cursor)
+        .find(|x| x.kind() == "type_argument_list")
+    else {
+        return;
+    };
+    if list.named_child_count() != 1 {
+        return;
+    }
+    let Some(event) = list
+        .named_child(0)
+        .and_then(|t| mediatr_event_type(t, t, ctx))
+    else {
+        return;
+    };
+    let handle = class.child_by_field_name("body").and_then(|body| {
+        let mut c = body.walk();
+        let found = body.named_children(&mut c).find(|m| {
+            m.kind() == "method_declaration"
+                && m.child_by_field_name("name")
+                    .is_some_and(|n| text(n, source) == "Handle")
+                && first_param_type(*m, source).as_deref() == Some(event.as_str())
+        });
+        found
+    });
+    let owner = handle.map_or_else(
+        || owner.clone(),
+        |m| (m.start_position().row + 1, "Handle".to_string()),
+    );
+    found.push(Site::Mediatr {
+        owner: Some(owner),
+        event,
+        lines: lines(class),
+        convention: false,
+        bound,
+    });
+}
+
+/// The simple name of the type of a method's first parameter.
+fn first_param_type(method: Node, source: &[u8]) -> Option<String> {
+    let params = method.child_by_field_name("parameters")?;
+    let mut c = params.walk();
+    let first = params
+        .named_children(&mut c)
+        .find(|p| p.kind() == "parameter")?;
+    named_type(first.child_by_field_name("type")?, source)
+}
+
+/// `AddDomainEvent(new E(..))` / `AddDomainEvents(..)`, on any receiver: the event the aggregate
+/// keeps until the project publishes it through MediatR.
+fn domain_event_site(call: Node, callee: &Callee, ctx: &mut Ctx, found: &mut Vec<Site>) {
+    if !matches!(callee.name.as_str(), "AddDomainEvent" | "AddDomainEvents") {
+        return;
+    }
+    let Some(event) = mediatr_argument(call, ctx) else {
+        return;
+    };
+    found.push(Site::Mediatr {
+        owner: None,
+        event,
+        lines: lines(call),
+        convention: true,
+        bound: ctx.imports.mediatr(),
+    });
+}
+
+/// `publisher.Publish(new E(..))` / `Publish<E>(..)` on a MediatR publisher. `declared`: the
+/// receiver's type is written with its `MediatR.` namespace.
+fn mediatr_publish(call: Node, callee: &Callee, ctx: &mut Ctx, found: &mut Vec<Site>) {
+    let event = match callee.type_args.as_slice() {
+        [] => mediatr_argument(call, ctx),
+        [t] => mediatr_event_type(call, *t, ctx),
+        _ => None,
+    };
+    let Some(event) = event else { return };
+    found.push(Site::Mediatr {
+        owner: None,
+        event,
+        lines: lines(call),
+        convention: false,
+        bound: ctx.imports.mediatr(),
+    });
 }
 
 /// `[ServiceBusTrigger("queue")]`, `[ServiceBusOutput("queue")]`, `[ServiceBus("queue")]`.
@@ -1395,6 +1587,7 @@ fn call_sites(call: Node, ctx: &mut Ctx, found: &mut Vec<Site>) {
     let Some(c) = callee(call, source) else {
         return;
     };
+    domain_event_site(call, &c, ctx, found);
     let Some(method) = CALL_NAMES.iter().copied().find(|m| *m == c.name) else {
         return;
     };
@@ -1429,6 +1622,12 @@ fn call_sites(call: Node, ctx: &mut Ctx, found: &mut Vec<Site>) {
     let Some((lib, fam)) = ctx.receiver_fam(recv) else {
         return;
     };
+    if fam == Fam::MediatrPublisher {
+        if method == "Publish" {
+            mediatr_publish(call, &c, ctx, found);
+        }
+        return;
+    }
     let hit: Option<(bool, String, Bk)> = match (fam, method) {
         (Fam::MtBus | Fam::MtPublish, "Publish" | "Send") => {
             message_key(call, &c, ctx).map(|k| (true, k, Bk::File(Lib::MassTransit)))
@@ -1565,8 +1764,35 @@ pub(crate) fn apply(
         Bk::File(lib) => file_broker(lib),
         Bk::Unknown => None,
     };
+    out.mediatr.global_using |= scan.global_mediatr;
+    out.mediatr.repo_id = repo_id;
     for site in &scan.sites {
         match site {
+            Site::Mediatr {
+                owner,
+                event,
+                lines,
+                convention,
+                bound,
+            } => {
+                let node = owner.as_ref().and_then(|o| owners.get(o));
+                if owner.is_some() && node.is_none() {
+                    continue;
+                }
+                let waiting = mesh_core::MediatrSite {
+                    producer: owner.is_none(),
+                    event: CompactStr::new(event),
+                    line: lines.0 as u32,
+                    line_end: lines.1 as u32,
+                    owner: node.map(|i| *i as u32),
+                    convention: *convention,
+                };
+                if *bound {
+                    out.push_mediatr(&waiting, file_path, repo_id);
+                } else {
+                    out.mediatr.sites.push(waiting);
+                }
+            }
             Site::Owner {
                 owner,
                 producer,

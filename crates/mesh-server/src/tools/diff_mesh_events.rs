@@ -63,12 +63,13 @@ impl EventInput {
         base: Option<FileIndex>,
         current: Option<&FileIndex>,
         members: &MemberTable,
-        scs: &mesh_core::ScsTable,
+        (scs, mediatr): (&mesh_core::ScsTable, &mesh_core::MediatrTable),
     ) {
         // Both versions resolve against the working tree's module configuration, as `${key}`
         // topics do: the live graph this base is compared with was linked the same way.
         let linked = |mut index: FileIndex| {
             index.link_scs(scs, abs);
+            index.link_mediatr(mediatr, abs);
             index
         };
         let base = base.map(linked);

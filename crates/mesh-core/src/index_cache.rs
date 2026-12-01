@@ -160,7 +160,8 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// v32: Axon Framework (9.0 T27, after T23's 31): Java and Kotlin command and event handlers,
 /// `apply(..)` and gateway / event-bus sends, in-process channels named by the message class.
 /// v33: Spring Cloud Stream binding sites (9.0 T28): `FileIndex` gained `scs`.
-const SCHEMA_VERSION: u8 = 33;
+/// v34: MediatR notifications in C# (9.0 T29): `FileIndex` gained `mediatr`.
+const SCHEMA_VERSION: u8 = 34;
 
 /// How long a cache statement waits for another connection's lock (other processes of the
 /// same workspace share the database) before failing with `SQLITE_BUSY`.
