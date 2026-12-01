@@ -354,8 +354,9 @@ fn config_fact(key: &str, value: &str, policy: PlaceholderDefaults) -> Vec<Fact>
         return Vec::new();
     };
     let fact = if let Some(binding) = rest.strip_prefix("function.bindings.") {
+        // The new name is a configuration value that can become a topic: the stricter rule.
         binding_key(binding)
-            .zip(ident(value))
+            .zip(ident(value).filter(|v| constant_is_a_name("", v)))
             .map(|(from, to)| Fact::Rename(from, to))
     } else if let Some(rest) = rest.strip_prefix("bindings.") {
         if let Some(binding) = rest.strip_suffix(".destination") {

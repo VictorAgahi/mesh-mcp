@@ -22,6 +22,9 @@ use tree_sitter::{Node, Tree};
 pub const MAX_SCS_SITES_PER_FILE: usize = 256;
 /// Curried function levels read.
 const MAX_CURRY: usize = 8;
+/// A receiver, name expression or constant declaration longer than this is none. It also keeps
+/// a long call chain, whose every link holds the whole chain before it, from a quadratic read.
+const MAX_NAME_BYTES: usize = 256;
 const FUNCTIONS: [&str; 5] = [
     "Consumer",
     "BiConsumer",
@@ -217,6 +220,15 @@ impl<'s> Reader<'s> {
         node.utf8_text(self.source).unwrap_or("")
     }
 
+    /// The text of `node` when it is short enough to be a name, else nothing.
+    fn short(&self, node: Node) -> &'s str {
+        if node.end_byte() - node.start_byte() > MAX_NAME_BYTES {
+            ""
+        } else {
+            self.text(node)
+        }
+    }
+
     /// `(simple name as written, arguments)` of every annotation of a declaration.
     fn annotations<'t>(&self, declaration: Node<'t>) -> Vec<(String, Vec<Node<'t>>)> {
         let mut out = Vec::new();
@@ -382,7 +394,7 @@ impl<'s> Reader<'s> {
             call.start_position().row as u32 + 1,
             call.end_position().row as u32 + 1,
         );
-        let target = name_of(self.text(argument).trim());
+        let target = name_of(self.short(argument).trim());
         self.named
             .push((at, Pending::Bridge(receiver.to_string()), target));
     }
@@ -436,7 +448,7 @@ impl<'s> Reader<'s> {
                         let argument = node
                             .child_by_field_name("arguments")
                             .and_then(|a| a.named_child(0));
-                        self.send(node, self.text(object), argument);
+                        self.send(node, self.short(object), argument);
                     }
                 }
             }
@@ -451,7 +463,7 @@ impl<'s> Reader<'s> {
                 }
             }
             "property_declaration" if !self.java => {
-                if let Some((left, right)) = self.text(node).split_once('=') {
+                if let Some((left, right)) = self.short(node).split_once('=') {
                     if left.split_whitespace().any(|w| w == "const") {
                         let name = left.split(':').next().unwrap_or("");
                         if let Some(name) = name.split_whitespace().last() {
@@ -464,7 +476,7 @@ impl<'s> Reader<'s> {
                 let Some((callee, argument)) = super::axon::kotlin_call(node, self.source) else {
                     return;
                 };
-                if let Some(receiver) = self.text(callee).strip_suffix(".send") {
+                if let Some(receiver) = self.short(callee).strip_suffix(".send") {
                     let receiver: String = receiver
                         .chars()
                         .filter(|c| !c.is_whitespace() && *c != '?')
