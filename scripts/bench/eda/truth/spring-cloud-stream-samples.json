@@ -74,7 +74,7 @@
 "kind":"eda",
 "name":"spring-cloud-stream-samples",
 "notes":"notes/spring-cloud-stream-samples.md",
-"scanner_patterns":"637564544f8c",
+"scanner_patterns":"663124af7a0c",
 "schema":1,
 "sha":"2ff1168833cfcab14d2251219dad15a8919c1672",
 "sites":[

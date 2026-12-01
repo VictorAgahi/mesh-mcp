@@ -22,7 +22,7 @@
 "kind":"eda",
 "name":"dapr-samples",
 "notes":"notes/dapr-samples.md",
-"scanner_patterns":"637564544f8c",
+"scanner_patterns":"663124af7a0c",
 "schema":1,
 "sha":"013a4a4d1d0e556e163e0e1db5a84b3e1c1ec810",
 "sites":[

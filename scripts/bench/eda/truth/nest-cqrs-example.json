@@ -11,7 +11,7 @@
 "kind":"eda",
 "name":"nest-cqrs-example",
 "notes":"notes/nest-cqrs-example.md",
-"scanner_patterns":"637564544f8c",
+"scanner_patterns":"663124af7a0c",
 "schema":1,
 "sha":"5e920b89fceb39f91c2c533e99a6cc27b6681ad4",
 "sites":[

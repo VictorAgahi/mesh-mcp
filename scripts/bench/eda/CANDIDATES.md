@@ -10,6 +10,9 @@ Already in the corpus (16): eShop, ftgo-application, eventuate-customers-and-ord
 spring-cloud-stream-samples, debezium-examples, run-aspnetcore-microservices, food-delivery-microservices, go-food-delivery-microservices,
 go-coffeeshop, cosmicpython/code, digital-restaurant, sample-spring-kafka-microservices, dapr/samples, spring-petclinic-microservices (control).
 
+Cloned 2026-12-01 (pilot, rows in corpus.json): dev = AleksK1NG/Go-CQRS-EventSourcing-Microservice, meysamhadeli/booking-microservices,
+dilipsundarraj1/kafka-for-developers-using-spring-boot; held-out = meysamhadeli/booking-microservices-nestjs, ifnesi/python-kafka-microservices.
+
 ## Java
 
 | Cell | Repository | Kind | Stars | Size | Licence | Note |

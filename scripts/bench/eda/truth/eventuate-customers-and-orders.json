@@ -8,7 +8,7 @@
 "kind":"eda",
 "name":"eventuate-customers-and-orders",
 "notes":"notes/eventuate-customers-and-orders.md",
-"scanner_patterns":"637564544f8c",
+"scanner_patterns":"663124af7a0c",
 "schema":1,
 "sha":"894f2dbbe9aba2be6129748b6bbf5f30356deb07",
 "sites":[

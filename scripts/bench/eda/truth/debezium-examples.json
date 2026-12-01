@@ -48,7 +48,7 @@
 "kind":"eda",
 "name":"debezium-examples",
 "notes":"notes/debezium-examples.md",
-"scanner_patterns":"637564544f8c",
+"scanner_patterns":"663124af7a0c",
 "schema":1,
 "sha":"f19d9d4c990943e5d5dff05bc2c635355a7a005e",
 "sites":[

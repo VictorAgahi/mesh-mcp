@@ -11,7 +11,7 @@
 "kind":"eda",
 "name":"go-food-delivery-microservices",
 "notes":"notes/go-food-delivery-microservices.md",
-"scanner_patterns":"637564544f8c",
+"scanner_patterns":"663124af7a0c",
 "schema":1,
 "sha":"4a59535f2f5432b3a1a4d28fe0a1767a66dd16f9",
 "sites":[

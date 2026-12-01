@@ -36,6 +36,16 @@ def main():
     assert drawn == sample.pick(list(reversed(sites)), 25)[0], "the draw must not depend on input order"
 
     with tempfile.TemporaryDirectory() as tmp:
+        t2 = os.path.join(tmp, "truthfix")
+        os.makedirs(t2)
+        Path(t2, "C.java").write_text('//@KafkaListener(topics = "gone")\n@KafkaListener(topics = "kept")\n')
+        Path(t2, "g.go").write_text('import "github.com/segmentio/kafka-go"\nfunc f(r *kafka.Reader, w *kafka.Writer) {}\n'
+                                    'a := kafka.NewReader(cfg)\nb := &kafka.Writer{}\n')
+        Path(t2, "p.py").write_text('from confluent_kafka import Producer\nPRODUCER.produce(\n    TOPIC)\nCONSUMER.subscribe(TOPICS)\n'
+                                    'producer.produce("lit")\n# PRODUCER.produce(OLD)\n')
+        got = sorted((s[0], s[1], s[2], s[4] or "") for s in scan_truth.scan_repo(t2)[0])
+        assert got == [("C.java", 2, "consumer", "kept"), ("g.go", 3, "consumer", ""), ("g.go", 4, "producer", ""),
+                       ("p.py", 2, "producer", ""), ("p.py", 4, "consumer", ""), ("p.py", 5, "producer", "lit")], got
         root = os.path.join(tmp, "repo")
         os.makedirs(os.path.join(root, "src"))
         outside = os.path.join(tmp, "outside.java")

@@ -10,7 +10,7 @@
 "kind":"eda",
 "name":"sample-spring-kafka-microservices",
 "notes":"notes/sample-spring-kafka-microservices.md",
-"scanner_patterns":"637564544f8c",
+"scanner_patterns":"663124af7a0c",
 "schema":1,
 "sha":"ca888d18cfb14a2792e829023fa466a2e027fda1",
 "sites":[
