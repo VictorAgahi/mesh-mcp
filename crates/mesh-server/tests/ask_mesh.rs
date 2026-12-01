@@ -74,7 +74,9 @@ async fn copies_are_grouped_recoverable_and_masked() {
     assert!(text.contains("also at: "), "{text}");
     // The consume site is the method line, as in trace_flow (the decorator is the line above).
     assert!(
-        text.contains("F1:10 | `onOrder(data: unknown) {`"),
+        text.contains(
+            "F1:10 | `onOrder(data: unknown) {` ; topic line `@EventPattern('order.created')` (:9)"
+        ),
         "{text}"
     );
     assert!(text.contains("this.billing.charge(data);"), "{text}");

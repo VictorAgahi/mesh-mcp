@@ -83,12 +83,15 @@ def ask_sites(answer):
 def check_extracts(answer, root_dirs, stats):
     files = dict(re.findall(r"^F(\d+) (.+)$", answer, re.M))
     for line in answer.splitlines():
-        m = re.match(r"  (consume|produce|call|called by|route|cron|handler) `([^`]*)`.*? F(\d+):(\d+).*?(?: \| `(.*)`| \| \(line not read\))$", line)
+        m = re.match(r"  (consume|produce|call|called by|route|cron|handler) `([^`]*)`.*? F(\d+):(\d+).*?(?: \| `(.*?)`(?: ; topic line `(.*)` \(:(\d+)\))?| \| \(line not read\))$", line)
         if not m:
             if re.match(r"  (consume|produce|call|called by|route|cron|handler) `", line):
                 stats["unparsed"].append(line)
             continue
-        verb, name, fid, no, code = m.groups()
+        verb, name, fid, no, code, above, above_no = m.groups()
+        if above is not None:
+            stats["above"] += 1
+            stats["above_checked"].append((fid, above_no, above, files, root_dirs))
         if code is None:
             stats["not_read"] += 1
             continue
@@ -99,7 +102,9 @@ def check_extracts(answer, root_dirs, stats):
         if verb == "consume":
             stats["consume"] += 1
             topic = name.split(" (")[0].split(":", 1)[-1]
-            stats["consume_without_topic"] += topic.casefold() not in code.casefold()
+            lacking = topic.casefold() not in code.casefold()
+            stats["consume_without_topic"] += lacking
+            stats["consume_still_without_topic"] += lacking and above is None
         wanted = code[:-3] if code.endswith("...") else code
         ok = False
         for d in root_dirs:
@@ -146,7 +151,7 @@ def main():
     ap.add_argument("--out")
     a = ap.parse_args()
     rows, fails = [], []
-    stats = {"extracts": 0, "not_read": 0, "consume": 0, "consume_without_topic": 0, "wrong": [], "unparsed": [], "masked": set()}
+    stats = {"above": 0, "above_checked": [], "extracts": 0, "not_read": 0, "consume": 0, "consume_still_without_topic": 0, "consume_without_topic": 0, "wrong": [], "unparsed": [], "masked": set()}
     rss = []
     for name, golden, root, config, queries in [*golden_workspaces(), *corpus_workspaces(Path(a.corpus).expanduser())]:
         with tempfile.TemporaryDirectory(dir="/tmp" if sys.platform == "linux" else None) as home:
@@ -218,6 +223,13 @@ def main():
                              "sites_first": len(want & ask_sites(first)), "ask_ms": ms, "trace_ms": tms,
                              "unlisted_copies": "NOT listed" in first})
         print(f"{name}: {len(queries)} queries", file=sys.stderr)
+    for fid, no, code, files, dirs in stats["above_checked"]:
+        wanted = code[:-3] if code.endswith("...") else code
+        if "REDACTED" in code:
+            continue
+        if not any(int(no) <= len(src := (d / rel(files[fid])).read_text(errors="replace").splitlines()) and src[int(no) - 1].strip().replace("`", "'").startswith(wanted)
+                   for d in dirs if (d / rel(files[fid])).is_file()):
+            stats["wrong"].append(f"above {files[fid]}:{no} {code}")
     for w in stats["wrong"]:
         fails.append((3, "extract", w))
     for w in stats["unparsed"][:20]:
@@ -229,7 +241,7 @@ def main():
         "median_ms": {"ask": statistics.median(r["ask_ms"] for r in rows), "trace": statistics.median(r["trace_ms"] for r in rows)},
         "max_rss_ratio": max(ratio) if ratio else None,
         "extracts": stats["extracts"], "not_read": stats["not_read"], "masked": sorted(stats["masked"]),
-        "consume_proofs": stats["consume"], "consume_proofs_without_topic": stats["consume_without_topic"],
+        "consume_proofs": stats["consume"], "consume_proofs_without_topic": stats["consume_without_topic"], "topic_found_elsewhere": stats["above"], "consume_proofs_still_without_topic": stats["consume_still_without_topic"],
         "fails_by_gate": {g: sum(f[0] == g for f in fails) for g in sorted({f[0] for f in fails})},
     }
     if a.out:

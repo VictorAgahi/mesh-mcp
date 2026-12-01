@@ -1041,6 +1041,7 @@ roots = ["."]
             let mut args = match name {
                 "smart_search" | "search_docs" => json!({ "query": "x" }),
                 "visualize_mesh" | "event_anomalies" | "export_asyncapi" => json!({}),
+                "ask_mesh" => json!({ "event": "x" }),
                 // Refused before any `git` runs: only `_meta` acceptance is tested.
                 "diff_mesh" => json!({ "base": "--x" }),
                 _ => json!({ "target": "x" }),
@@ -1064,7 +1065,8 @@ roots = ["."]
     fn test_list_tools_contains_all_tools() {
         let tools = ToolRegistry::list_tools();
         let arr = tools.as_array().expect("tools array");
-        assert_eq!(arr.len(), 10);
+        // `ask_mesh` is the one tool of the `ask-mesh` prototype feature.
+        assert_eq!(arr.len(), 10 + usize::from(cfg!(feature = "ask-mesh")));
         let names: Vec<_> = arr.iter().filter_map(|t| t["name"].as_str()).collect();
         assert!(names.contains(&"smart_search"));
         assert!(names.contains(&"find_dependents"));

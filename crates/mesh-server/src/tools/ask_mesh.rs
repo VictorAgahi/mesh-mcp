@@ -24,6 +24,10 @@ const BUDGET: usize = 5_000;
 const EXTRACT_CHARS: usize = 90;
 const NAME_CHARS: usize = 80;
 const LISTED_NAMES: usize = 6;
+/// Lines above a consume or produce site searched for the topic.
+const TOPIC_LOOKBACK: usize = 3;
+/// Lines below a consume or produce site searched for the topic, within the node's span.
+const TOPIC_LOOKAHEAD: usize = 40;
 const COPIES_PER_PAGE: usize = 100;
 const WITHHELD: &str = "(line withheld: credential-shaped text)";
 
@@ -313,7 +317,8 @@ impl<'a, 'g> Renderer<'a, 'g> {
     }
 
     /// The source line at `place`, masked. Read through the sandbox jail and the size budget.
-    fn extract(&mut self, place: Place) -> Option<String> {
+    /// `probe`: a line looked up only to find the topic, whose absence is not a read failure.
+    fn extract(&mut self, place: Place, probe: bool) -> Option<String> {
         let (path_id, line) = place;
         let path = self.paths.get(path_id)?.1.clone();
         let roots = self.roots;
@@ -333,7 +338,9 @@ impl<'a, 'g> Renderer<'a, 'g> {
             .map(|l| l.trim().to_string())
             .filter(|l| !l.is_empty());
         let Some(raw) = raw else {
-            self.unread.insert(place);
+            if !probe {
+                self.unread.insert(place);
+            }
             return None;
         };
         let masked = mask_extract(&raw, is_code(&path));
@@ -344,6 +351,39 @@ impl<'a, 'g> Renderer<'a, 'g> {
             &masked.replace('`', "'"),
             EXTRACT_CHARS,
         ))
+    }
+
+    /// A consume or produce site is often the method line (the topic sits in the decorator
+    /// above) or a whole function (the `subscribe("topic")` is in its body): when the site line
+    /// does not name the topic, the nearest line that does, three above or within the node's
+    /// next `TOPIC_LOOKAHEAD` lines, is shown with its own line number.
+    fn topic_line(&mut self, step: &FlowStep, place: Place, code: &str) -> String {
+        if !matches!(step.kind, FlowStepKind::Consume | FlowStepKind::Produce) {
+            return String::new();
+        }
+        let Some(topic) = step.topic.as_deref() else {
+            return String::new();
+        };
+        let needle = topic
+            .split(" (")
+            .next()
+            .and_then(|t| t.rsplit(':').next())
+            .unwrap_or("")
+            .to_lowercase();
+        if needle.is_empty() || code.to_lowercase().contains(&needle) {
+            return String::new();
+        }
+        let above = (1..=TOPIC_LOOKBACK).filter_map(|back| place.1.checked_sub(back));
+        let last = step.node.line_end.min(place.1 + TOPIC_LOOKAHEAD);
+        let below = place.1 + 1..=last;
+        for line in above.filter(|&l| l > 0).chain(below) {
+            if let Some(found) = self.extract((place.0, line), true) {
+                if found.to_lowercase().contains(&needle) {
+                    return format!(" ; topic line `{found}` (:{line})");
+                }
+            }
+        }
+        String::new()
     }
 
     /// One sequence: header, one line per step with its proof, what follows.
@@ -400,8 +440,11 @@ impl<'a, 'g> Renderer<'a, 'g> {
                     step.node.line_start
                 ));
             }
-            let code = match self.extract(place) {
-                Some(code) => format!(" | `{code}`"),
+            let code = match self.extract(place, false) {
+                Some(code) => {
+                    let topic_line = self.topic_line(step, place, &code);
+                    format!(" | `{code}`{topic_line}")
+                }
                 None => " | (line not read)".to_string(),
             };
             out.push_str(&format!("  {verb} `{name}`{within}{weak} {at}{code}\n"));
