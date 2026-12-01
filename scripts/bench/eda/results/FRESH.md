@@ -29,6 +29,14 @@ fresh-1 9.0 gains: 88 of 96 come from one MediatR repository, 8 from one NestJS 
 - saleor is held-out; its code was read to diagnose this, so it no longer counts as unseen for Celery.
 - nats.go: the 21 distinct names gone are log format strings and header keys 8.0.1 reported as consumers.
 
+### After the fix (T33, `celery-fix/`, 54 repositories)
+
+A module-level app proven in its defining file now decides it. Matched truth sites 933 -> 1013 of 2020; only two
+repositories changed: saleor 0 -> 73 of 126 (8.0.1: 74), celery/celery 117 -> 124 of 144. saleor reports no name
+8.0.1 did not. The one consumer name of 8.0.1 still missing for a broken reason:
+`channel/tasks/saleor3_22.py` writes `from ....celeryconf` one level above the package.
+This is a fix made after reading these two repositories: it is not a measure on unseen code.
+
 ## Truth scanner errors found (frozen truth NOT changed)
 
 - No NServiceBus `IHandleMessages` pattern (all-our-aggregates: truth 0, 12 mesh sites, all 12 read as real).
