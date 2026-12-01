@@ -1217,6 +1217,34 @@ fields, the old `KStreamBuilder`, `addGlobalStore`, the Processor API `Topology`
 **Bounds**: a chain is followed 128 calls; a file keeps 16,384 declarations and 2,000 Streams sites. Past any of them
 the file is counted in `IndexHealth::files_jvm_brokers_capped`.
 
+### 3.18 Credential-looking topic literals (every reader)
+
+A literal written where a topic, queue or subject goes is not registered when it looks like a
+credential (`member_consts::literal_is_credential`). One gate (`FileIndex::refuse_credential_topics`)
+applies it to every producer and consumer, custom patterns and SQL included, before the parse cache.
+It runs after the per-reader gates of the sections above, which stay as they are.
+
+Refused: a URL or DSN with userinfo (`scheme://user:pw@host`, `user:pw@host`); a non-empty
+`password=`, `pwd=`, `accountkey=`, `sharedaccesskey=`, `token=`, `secret=`, `apikey=`, `sig=`,
+`signature=` or `?key=` pair; a vendor token prefix (`sk_live_`, `ghp_`, `xoxb-`, AWS key id, Google
+API key, JWT, `sk-` and `glpat-` of 20 characters or more); `Bearer `, `Basic ` or `tok_` followed by
+8 or more characters holding a digit; a weak password word (`hunter2`, `changeme`, ...); a PEM
+header; a whole value that is one run of 32 or more letters and digits switching between the two six
+times or more.
+
+Kept: wildcards (`orders.>`), spaces, `stock@made.com`, ARNs, queue URLs without credentials,
+`persistent://tenant/ns/topic`, `redis://localhost:6379`, dashed UUID and version or shard suffixes,
+and a `${KEY}` placeholder, whose key is not a value.
+
+A refused site is not a producer or consumer. It is counted, and `doctor`, `event_anomalies`,
+`export_asyncapi`, `analyze_impact`, `trace_flow` and `diff_mesh` say so, so that a missing end is
+not read as absent. A node named after the literal shows the redaction marker.
+
+Limits: node signatures, docstrings, `smart_search` bodies and `diff_mesh` signature rows are source
+text and still show the literal, and the parse cache holds the signature. A random key glued to a
+word (`jobs-<32 hex>`), or shorter than 32 characters with no known prefix, stays a name. Names that
+the C#, Go, Python or declared-call gates already refused are not part of this count.
+
 ## 4. What every level shares
 
 - **Pattern-based.** A framework is recognised by a convention in the syntax tree, not by
