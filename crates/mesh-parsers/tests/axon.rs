@@ -473,6 +473,22 @@ fn a_command_chain_joins_across_kotlin_and_java() {
 }
 
 #[test]
+fn a_hostile_call_chain_is_read_in_linear_time() {
+    let mut code = String::from(
+        "package p\nimport org.axonframework.modelling.command.AggregateLifecycle.apply\n\
+         fun f() {\n  a\n",
+    );
+    for _ in 0..20_000 {
+        code.push_str("    .send(b)\n");
+    }
+    code.push_str("  apply(Real())\n}\n");
+    let started = std::time::Instant::now();
+    let fi = extract("src/Chain.kt", &code);
+    assert_eq!(fi.producers.len(), 1);
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+}
+
+#[test]
 fn a_file_past_the_site_cap_is_cut_and_flagged() {
     let mut code = String::from("package p\nimport org.axonframework.eventhandling.EventHandler\n");
     code.push_str("class L {\n");

@@ -91,6 +91,10 @@ const WRAPPERS: &[&str] = &[
 /// Wrapper layers one argument is unwrapped through.
 const MAX_UNWRAP: usize = 4;
 
+/// A receiver or callee longer than this is no name. It also keeps a long call chain, whose
+/// every link holds the whole chain before it, from costing a quadratic read.
+const MAX_NAME_BYTES: usize = 256;
+
 fn text<'s>(node: Node, source: &'s [u8]) -> &'s str {
     node.utf8_text(source).unwrap_or("")
 }
@@ -619,6 +623,9 @@ impl<'s> Reader<'s> {
 
     /// `a`, `a.b.c` or `this.a` as written, when the expression is only names.
     fn dotted(&self, node: Node) -> Option<String> {
+        if node.end_byte() - node.start_byte() > MAX_NAME_BYTES {
+            return None;
+        }
         let t: String = self
             .text(node)
             .chars()
