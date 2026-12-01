@@ -4,7 +4,7 @@
 "kind":"eda",
 "name":"kafka-go",
 "notes":"notes/kafka-go.md",
-"scanner_patterns":"bb5d43d00a6d",
+"scanner_patterns":"9739715b5b5d",
 "schema":1,
 "sha":"2e0b3968aa51b16beb4e221876499a6ff816cd91",
 "sites":[

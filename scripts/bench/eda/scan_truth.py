@@ -44,7 +44,8 @@ PATTERNS = patterns_java.PATTERNS + patterns_csgo.PATTERNS + patterns_tspy.PATTE
 def is_test(rel):
     parts = [p.lower() for p in rel.split("/")]
     # A package folder named like a test dir (Kotlin kafka/e2e/) under src/main is production code.
-    if "src/main" not in rel and any(p in TEST_DIRS for p in parts[:-1]):
+    # .NET test projects are folders named `X.Tests`, `X.Integration.Tests`, `X.UnitTests`.
+    if "src/main" not in rel and any(p in TEST_DIRS or p.endswith((".tests", ".test", "tests.unit", "unittests", "integrationtests")) for p in parts[:-1]):
         return True
     n = parts[-1]
     stem = n.split(".")[0]

@@ -41,7 +41,7 @@
 "kind":"eda",
 "name":"nats.java",
 "notes":"notes/nats.java.md",
-"scanner_patterns":"bb5d43d00a6d",
+"scanner_patterns":"9739715b5b5d",
 "schema":1,
 "sha":"6d665af20a8e6fe25fbc987423ed5297e2ae19db",
 "sites":[

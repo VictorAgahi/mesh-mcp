@@ -4,7 +4,7 @@
 "kind":"eda",
 "name":"amqp091-go",
 "notes":"notes/amqp091-go.md",
-"scanner_patterns":"bb5d43d00a6d",
+"scanner_patterns":"9739715b5b5d",
 "schema":1,
 "sha":"1ef0b46b290063d542b392e2c24925fb5d90940b",
 "sites":[

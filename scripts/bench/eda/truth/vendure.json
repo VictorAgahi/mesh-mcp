@@ -63,7 +63,7 @@
 "kind":"eda",
 "name":"vendure",
 "notes":"notes/vendure.md",
-"scanner_patterns":"bb5d43d00a6d",
+"scanner_patterns":"9739715b5b5d",
 "schema":1,
 "sha":"eecc0c62a97d575d59ecce3884b4f7f350d9c90e",
 "sites":[

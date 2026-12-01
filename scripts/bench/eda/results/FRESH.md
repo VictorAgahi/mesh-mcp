@@ -59,3 +59,28 @@ This is a fix made after reading these two repositories: it is not a measure on 
 
 Unmatched clusters not judged (except novu's head), so truth recall holes are only partly known. `notes/` skeletons
 still say NOT JUDGED. Configuration curve not started. Rust repositories excluded (no Rust truth patterns).
+
+## Corrected reference (2026-12-01, later)
+
+Scanner rules fixed: NServiceBus handlers and sends, Azure Service Bus senders and processors with a non-literal
+name, NATS Python; an interface declaration is no consumer; `X.Tests` folders are test code. `truth/` regenerated.
+Not fixed: vendure's broker label, Celery `.delay` only in files mentioning celery, the Python producer line.
+
+**Bias:** these holes were found by reading what mesh-mcp reported and the scanner did not, so the new rows favour
+mesh-mcp where it already reads the idiom. The earlier tables in this file are on the old reference.
+
+| group | repos with truth | sites | 8.0.1 | 9.0 with T33 | median 9.0 | repos at 0 |
+| :-- | --: | --: | --: | --: | --: | --: |
+| old dev | 22/25 | 787 | 15 | 442 | 24.2% | 8 |
+| old held-out | 5/5 | 229 | 0 | 99 | 39.5% | 2 |
+| fresh-1 (apps) | 10/11 | 440 | 82 | 190 | 65.3% | 4 |
+| fresh-2 (libs) | 12/13 | 807 | 169 | 423 | 56.0% | 0 |
+| all | 49/54 | 2263 | 266 | 1154 | 41.1% | 14 |
+
+fresh-1 includes saleor after the T33 fix, made by reading it: it is not an unseen-code figure.
+Results: `truth2-801/`, `truth2-90/` (the latter with the direct-lookup change of the Celery app table).
+
+**Library precision, by sample.** 38 random sites outside the truth (nats.go 8, nats.py 8, celery 6,
+rabbitmq-tutorials 8, pika 6, kafkajs 2): 37 correspond to a messaging call or task in the source, 1 is false
+(pika `select_connection.py`: a socket `send` read as a producer). Presence of the name was checked for all 38;
+the call itself was read for a subset, the rest by the same idiom. This is not a precision rate for matched sites.

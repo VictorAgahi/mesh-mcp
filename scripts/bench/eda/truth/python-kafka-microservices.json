@@ -4,7 +4,7 @@
 "kind":"eda",
 "name":"python-kafka-microservices",
 "notes":"notes/python-kafka-microservices.md",
-"scanner_patterns":"bb5d43d00a6d",
+"scanner_patterns":"9739715b5b5d",
 "schema":1,
 "sha":"506301a8437d1a5df7e1e1346bfdde7a9d59d144",
 "sites":[
