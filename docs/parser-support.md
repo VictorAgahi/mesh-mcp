@@ -1109,8 +1109,8 @@ gated only by its configuration); configuration outside the module (config serve
 `diff_mesh` resolves both versions of a source file with the **working tree's** module configuration, so a changed
 destination alone does not show as an event change.
 
-**Bounds**: 256 sites per file and 1,024 binding entries per configuration file and per module; files and modules
-cut are counted, as are `send` names built at runtime. Also, uncounted: binding indices above `-in-15` / `-out-15`
+**Bounds**: 256 sites per file, 1,024 binding entries per configuration file and per module, and 8 distinct values
+of one binding from the default documents and 8 from the profile ones; files and modules cut are counted, as are `send` names built at runtime. Also, uncounted: binding indices above `-in-15` / `-out-15`
 are not read, nor are functions curried more than 8 deep, binding names over 200 characters, or a later yaml document
 that does not parse. A destination listing more than 8 names is `${scs.unreadable.<binding>}`.
 

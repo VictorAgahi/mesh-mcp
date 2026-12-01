@@ -34,6 +34,9 @@ use std::path::{Component, Path, PathBuf};
 
 /// Destination entries kept per module; more are dropped and the module is counted capped.
 pub const MAX_BINDINGS_PER_MODULE: usize = 1024;
+/// Distinct destination values one binding keeps from the default (or the profile) documents:
+/// every site of the binding gets each of them.
+const MAX_VALUES_PER_BINDING: usize = 8;
 /// Names one comma-separated destination may list.
 const MAX_NAMES_PER_DESTINATION: usize = 8;
 /// Highest binding index (`name-in-N`) read.
@@ -685,7 +688,11 @@ impl Module {
                     } else {
                         &mut values.base
                     };
-                    set.insert(destination.clone());
+                    if set.len() >= MAX_VALUES_PER_BINDING && !set.contains(destination) {
+                        self.capped = true;
+                    } else {
+                        set.insert(destination.clone());
+                    }
                 }
                 Fact::Definition(parts) => {
                     *self.definitions.entry(parts.clone()).or_default() |= !profile;
@@ -806,6 +813,11 @@ impl Module {
         topics.sort();
         topics.dedup_by(|a, b| a.0 == b.0);
         let broker = self.broker(binding);
+        // Only this site's own links (the tail) can repeat.
+        let first = links
+            .iter()
+            .rposition(|l| l.site != at)
+            .map_or(0, |i| i + 1);
         for (topic, heuristic) in topics {
             let link = ScsLink {
                 site: at,
@@ -815,7 +827,7 @@ impl Module {
                 heuristic: heuristic || weak,
                 broker,
             };
-            if !links.contains(&link) {
+            if !links[first..].contains(&link) {
                 links.push(link);
             }
         }
@@ -1023,6 +1035,21 @@ mod tests {
             ),
         ]);
         assert_eq!(t.stats().modules_capped, 1);
+        // One default value and nine profile ones: the ninth profile value is dropped, counted.
+        let many: String = (0..10)
+            .map(|i| format!("---\nspring.cloud.stream.bindings.up-in-0.destination: t{i}\n"))
+            .collect();
+        let sites = [bean("up", 1, 0)];
+        let t = table(vec![(
+            "/w/m/src/main/resources/application.yml",
+            config("application.yml", &many),
+        )]);
+        assert_eq!(t.stats().modules_capped, 1);
+        let links = t.resolve(Path::new("/w/m/src/main/java/A.java"), &sites);
+        assert!(
+            links.iter().all(|l| l.heuristic) && links.len() == 9,
+            "{links:?}"
+        );
         for name in ["pom.xml", "build.gradle", "build.gradle.kts"] {
             let path = Path::new("/w/m").join(name);
             assert!(crate::FileWatcherService::is_relevant_path(&path), "{name}");
