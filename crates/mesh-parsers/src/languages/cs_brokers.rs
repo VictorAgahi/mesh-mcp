@@ -138,6 +138,8 @@ struct Imports {
     namespaces: Vec<String>,
     /// `global using MediatR;`.
     global_mediatr: bool,
+    /// `using Ev = Some.Other.Name;`: the written name is not the event's class name.
+    aliases: HashSet<String>,
 }
 
 impl Imports {
@@ -1046,6 +1048,9 @@ fn declare<'t>(root: Node<'t>, ctx: &mut Ctx) {
                 let rest = t.strip_prefix("using").map_or("", str::trim_start);
                 if let Some(alias) = node.child_by_field_name("name") {
                     ctx.types.insert(text(alias, source).to_string());
+                    if ctx.imports.aliases.len() < MAX_DECLARED_NAMES {
+                        ctx.imports.aliases.insert(text(alias, source).to_string());
+                    }
                 } else if !rest.starts_with("static ") && !rest.is_empty() {
                     let ns: String = rest.split_whitespace().collect();
                     let ns = ns
@@ -1255,7 +1260,8 @@ fn is_mediatr_event(name: &str) -> bool {
 
 /// The event class a type node names. A generic event class or a type parameter names none.
 fn mediatr_event_type(at: Node, ty: Node, ctx: &Ctx) -> Option<String> {
-    ctx.message_type(at, ty).filter(|n| is_mediatr_event(n))
+    ctx.message_type(at, ty)
+        .filter(|n| is_mediatr_event(n) && !ctx.imports.aliases.contains(n))
 }
 
 /// The event an argument carries: `new E(..)`, or a variable or parameter of the enclosing
@@ -1270,8 +1276,11 @@ fn mediatr_argument(call: Node, ctx: &mut Ctx) -> Option<String> {
         "identifier" => {
             let decl = ctx.lookup(e, text(e, source), false)?;
             let ty = decl.ty.filter(|_| decl.local)?;
-            (is_mediatr_event(&ty) && !ctx.is_type_param(call, &ty) && name_is_printable(&ty))
-                .then_some(ty)
+            (is_mediatr_event(&ty)
+                && !ctx.imports.aliases.contains(&ty)
+                && !ctx.is_type_param(call, &ty)
+                && name_is_printable(&ty))
+            .then_some(ty)
         }
         _ => None,
     }

@@ -312,3 +312,23 @@ fn sites_past_the_per_file_cap_are_dropped_and_flagged() {
     assert!(fi.cs_brokers_capped);
     assert_eq!(fi.producers.len(), MAX_CS_BROKER_SITES_PER_FILE);
 }
+
+#[test]
+fn a_using_alias_is_never_taken_for_the_event_name() {
+    let code = r#"using MediatR;
+using Ev = Acme.Events.Renamed;
+class A : INotificationHandler<Ev>
+{
+    private readonly IMediator _mediator;
+    public Task Handle(Ev e, CancellationToken t) => Task.CompletedTask;
+    public async Task Go()
+    {
+        await _mediator.Publish(new Ev());
+        var held = new Ev();
+        await _mediator.Publish(held);
+        await _mediator.Publish(new Plain());
+    }
+}
+"#;
+    assert_eq!(sites(&extract(code)), vec![s('P', "Plain", 12)]);
+}
