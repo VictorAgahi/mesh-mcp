@@ -1,0 +1,29 @@
+# Project conventions: domain event handlers, AddDomainEvents(X.Of(..)), Wolverine
+
+[[engines.contracts.patterns]]
+name = "domain-handler"
+kind = "topic_consumer"
+file_pattern = "*.cs"
+regex = ''':\s*IDomainEventHandler<(\w+)>'''
+target_group = 1
+
+[[engines.contracts.patterns]]
+name = "add-domain-events"
+kind = "topic_producer"
+file_pattern = "*.cs"
+regex = '''AddDomainEvents\(\s*(\w+)\.Of\('''
+target_group = 1
+
+[[engines.contracts.patterns]]
+name = "wolverine-publish"
+kind = "topic_producer"
+file_pattern = "*.cs"
+regex = '''PublishTo\w*Exchange<(\w+)>'''
+target_group = 1
+
+[[engines.contracts.patterns]]
+name = "wolverine-handle"
+kind = "topic_consumer"
+file_pattern = "*.cs"
+regex = '''Task\s+Handle\(\s*(\w+)\s+\w+,\s*Envelope\b'''
+target_group = 1

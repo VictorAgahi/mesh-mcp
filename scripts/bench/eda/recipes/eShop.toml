@@ -1,0 +1,15 @@
+# eShop's own event bus: channel = integration event class
+
+[[engines.contracts.patterns]]
+name = "eshop-subscribe"
+kind = "topic_consumer"
+file_pattern = "*.cs"
+regex = '''AddSubscription<\s*(\w+)\s*,'''
+target_group = 1
+
+[[engines.contracts.patterns]]
+name = "eshop-new-event"
+kind = "topic_producer"
+file_pattern = "*.cs"
+regex = '''new\s+(\w+IntegrationEvent)\('''
+target_group = 1
