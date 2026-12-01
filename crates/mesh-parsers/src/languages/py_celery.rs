@@ -27,9 +27,11 @@
 //! chain rooted at an imported name. A local variable, a parameter, `self.x` or a name assigned in
 //! the file is not read.
 //!
-//! shortcut: an `app` imported from a module with neither word (`from proj import app`) is not
-//! read as a consumer, and `from celery import *` binds no names; widen with a workspace-level pass
-//! when a corpus shows it.
+//! An `app` imported from a module with neither word (`from proj.config import app`) is decided
+//! across files: [`CeleryGate::pending_app`] names the import, [`CeleryGate::apps`] the apps this
+//! file defines, and `mesh_core::CeleryTable` joins them.
+//!
+//! shortcut: `from celery import *` binds no names; widen when a corpus shows it.
 
 use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Tree};
@@ -89,6 +91,15 @@ pub(crate) struct CeleryGate {
     assigned: HashMap<String, Vec<Option<Vec<String>>>>,
     /// Functions of the file that are Celery consumers.
     local_tasks: HashSet<String>,
+    /// Functions of the file that are consumers only if the imported app is one.
+    pending_tasks: HashMap<String, PendingApp>,
+}
+
+/// `from <module> import <app>`, an app only another file can prove.
+#[derive(Debug, Clone)]
+pub(crate) struct PendingApp {
+    pub(crate) module: String,
+    pub(crate) app: String,
 }
 
 fn compact(n: Node, src: &[u8]) -> String {
@@ -156,14 +167,18 @@ impl CeleryGate {
             if def.kind() != "function_definition" {
                 continue;
             }
+            let Some(name) = def.child_by_field_name("name").map(|n| compact(n, src)) else {
+                continue;
+            };
             let mut c = d.walk();
-            let is_task = d
+            let decorators: Vec<Node> = d
                 .children(&mut c)
-                .any(|dec| dec.kind() == "decorator" && g.is_task_decorator(dec, src));
-            if is_task {
-                if let Some(n) = def.child_by_field_name("name") {
-                    g.local_tasks.insert(compact(n, src));
-                }
+                .filter(|dec| dec.kind() == "decorator")
+                .collect();
+            if decorators.iter().any(|dec| g.is_task_decorator(*dec, src)) {
+                g.local_tasks.insert(name);
+            } else if let Some(app) = decorators.iter().find_map(|dec| g.pending_app(*dec, src)) {
+                g.pending_tasks.insert(name, app);
             }
         }
         g
@@ -276,6 +291,21 @@ impl CeleryGate {
             || self.names.get(&segs[0]).is_some_and(Import::celery_like)
     }
 
+    /// The stricter proof an app another file imports needs: `Celery(..)` under any alias, or a
+    /// callee named after Celery (`make_celery`). Not every import of `celery.*`, or
+    /// `logger = get_task_logger(..)` would be an app.
+    fn builds_an_app(&self, segs: &[String]) -> bool {
+        let Some(last) = segs.last() else {
+            return false;
+        };
+        has_celery_token(last)
+            || self.names.get(&segs[0]).is_some_and(|i| {
+                i.celery_like()
+                    && (last == "Celery"
+                        || (segs.len() == 1 && i.name.as_deref() == Some("Celery")))
+            })
+    }
+
     /// May `<base>.task` be a Celery task decorator?
     fn base_is_celery(&self, base: &str) -> bool {
         if self.defined.contains(base) || self.ambiguous.contains(base) {
@@ -294,18 +324,71 @@ impl CeleryGate {
             .is_some_and(|i| i.celery_like() || i.tasks_module())
     }
 
+    /// `@a.b` and `@a.b(..)` as segments.
+    fn decorator_path(dec: Node, src: &[u8]) -> Option<Vec<String>> {
+        let mut expr = dec.named_child(0)?;
+        if expr.kind() == "call" {
+            expr = expr.child_by_field_name("function")?;
+        }
+        Self::path(expr, src)
+    }
+
+    /// `@x.task` where `x` is `from <module> import <app>`, or `@m.x.task` where `m` is an
+    /// imported module, when nothing in this file tells whether `x` is a Celery app.
+    pub(crate) fn pending_app(&self, dec: Node, src: &[u8]) -> Option<PendingApp> {
+        let segs = Self::decorator_path(dec, src)?;
+        let (base, attribute, last) = match segs.as_slice() {
+            [base, last] => (base, None, last),
+            [base, attribute, last] => (base, Some(attribute), last),
+            _ => return None,
+        };
+        if !matches!(last.as_str(), "task" | "shared_task")
+            || self.base_is_celery(base)
+            || self.defined.contains(base)
+            || self.assigned.contains_key(base)
+            || self.ambiguous.contains(base)
+        {
+            return None;
+        }
+        let import = self.names.get(base).filter(|i| !i.foreign())?;
+        let Some(attribute) = attribute else {
+            return Some(PendingApp {
+                module: import.module.clone(),
+                app: import.name.clone()?,
+            });
+        };
+        let module = match &import.name {
+            Some(name) if import.module.ends_with('.') => format!("{}{name}", import.module),
+            Some(name) => format!("{}.{name}", import.module),
+            // `import a.b` binds `a`: the module `a` holds is not the one written.
+            None if import.module.starts_with(&format!("{base}.")) => return None,
+            None => import.module.clone(),
+        };
+        Some(PendingApp {
+            module,
+            app: attribute.clone(),
+        })
+    }
+
+    /// The module-level names every binding of which builds a Celery app, sorted.
+    pub(crate) fn apps(&self) -> Vec<String> {
+        let mut apps: Vec<String> = self
+            .assigned
+            .iter()
+            .filter(|(_, values)| {
+                values
+                    .iter()
+                    .all(|c| c.as_ref().is_some_and(|s| self.builds_an_app(s)))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        apps.sort();
+        apps
+    }
+
     /// Is this `decorator` node a Celery task decorator by the rule in the module doc?
     pub(crate) fn is_task_decorator(&self, dec: Node, src: &[u8]) -> bool {
-        let Some(mut expr) = dec.named_child(0) else {
-            return false;
-        };
-        if expr.kind() == "call" {
-            let Some(f) = expr.child_by_field_name("function") else {
-                return false;
-            };
-            expr = f;
-        }
-        let Some(segs) = Self::path(expr, src) else {
+        let Some(segs) = Self::decorator_path(dec, src) else {
             return false;
         };
         let last = segs[segs.len() - 1].as_str();
@@ -327,7 +410,11 @@ impl CeleryGate {
     /// The task a `<object>.delay(...)` / `.apply_async(...)` publishes to, when `object` is a
     /// Celery task by the producer rule; `x.s(...)` / `.si(...)` / `.signature(...)` wrappers are
     /// looked through.
-    pub(crate) fn producer_task(&self, object: Node, src: &[u8]) -> Option<String> {
+    pub(crate) fn producer_task(
+        &self,
+        object: Node,
+        src: &[u8],
+    ) -> Option<(String, Option<&PendingApp>)> {
         let mut obj = object;
         while obj.kind() == "call" {
             let f = obj.child_by_field_name("function")?;
@@ -345,7 +432,12 @@ impl CeleryGate {
         let root = segs[0].as_str();
         let task = segs[segs.len() - 1].clone();
         if segs.len() == 1 && self.local_tasks.contains(root) {
-            return Some(task);
+            return Some((task, None));
+        }
+        if segs.len() == 1 {
+            if let Some(app) = self.pending_tasks.get(root) {
+                return Some((task, Some(app)));
+            }
         }
         if self.defined.contains(root)
             || self.assigned.contains_key(root)
@@ -354,6 +446,7 @@ impl CeleryGate {
             return None;
         }
         let i = self.names.get(root)?;
-        (i.celery_like() || (!i.foreign() && (i.name.is_some() || segs.len() > 1))).then_some(task)
+        (i.celery_like() || (!i.foreign() && (i.name.is_some() || segs.len() > 1)))
+            .then_some((task, None))
     }
 }

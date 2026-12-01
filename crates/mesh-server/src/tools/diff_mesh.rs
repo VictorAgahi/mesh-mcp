@@ -1166,8 +1166,7 @@ fn run_with(
                 &c.display,
                 base_index,
                 current_index.as_ref(),
-                &snapshot.member_table,
-                (&snapshot.scs_table, &snapshot.mediatr_table),
+                &snapshot,
             );
             diff_facts(&before, &after)
         };
@@ -3178,6 +3177,34 @@ export class UserAdminController extends BaseUserGrpcController {
         repo.write("users/user.grpc-controller.ts", NEST_HANDLER);
         repo.commit("base");
         repo
+    }
+
+    /// A task on an app another file defines is linked on both sides of the comparison: adding
+    /// a second task reports that one, never the task both versions hold.
+    #[test]
+    fn a_task_on_an_imported_celery_app_is_compared_on_both_sides() {
+        const TASKS: &str = "from .conf import app\n\n@app.task\ndef send_mail():\n    pass\n";
+        let repo = TempRepo::new();
+        repo.write(
+            "shop/conf.py",
+            "from celery import Celery\napp = Celery()\n",
+        );
+        repo.write("shop/tasks.py", TASKS);
+        repo.commit("base");
+        repo.write(
+            "shop/tasks.py",
+            &format!("{TASKS}\n\n@app.task\ndef purge_carts():\n    pass\n"),
+        );
+        let state = indexed_state(&repo.root);
+        let out =
+            run_with(&args(Some("main"), None), &state, &repo.runner(), files(20)).expect("diff");
+        let events = out
+            .text
+            .split("### Event changes")
+            .nth(1)
+            .unwrap_or_default();
+        assert!(events.contains("purge_carts"), "{}", out.text);
+        assert!(!events.contains("send_mail"), "{}", out.text);
     }
 
     /// Removing `GetPublicUser`: the subclass call through the inherited

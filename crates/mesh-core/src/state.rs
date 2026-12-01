@@ -38,6 +38,8 @@ pub struct MeshSnapshot {
     pub scs_table: crate::scs::ScsTable,
     /// Which C# projects use MediatR (9.0 T29).
     pub mediatr_table: crate::mediatr::MediatrTable,
+    /// The Python modules that define a Celery app, for tasks declared on an imported one.
+    pub celery_table: crate::celery_apps::CeleryTable,
     /// Monotonic counter bumped on every install; lets callers detect a reload.
     pub generation: u64,
     /// Counts of what happened to every file since the last full rebuild.
@@ -140,6 +142,7 @@ impl MeshSnapshot {
         property_lines.extend(self.member_table.canonical_lines_rooted(roots));
         property_lines.extend(self.scs_table.canonical_lines_rooted(roots));
         property_lines.extend(self.mediatr_table.canonical_lines_rooted(roots));
+        property_lines.extend(self.celery_table.canonical_lines_rooted(roots));
         let properties = sha(&property_lines);
         let combined =
             AuditLogger::compute_sha256(format!("{graph}\n{docs}\n{properties}").as_bytes());

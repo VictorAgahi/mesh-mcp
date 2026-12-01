@@ -202,6 +202,15 @@ substrings: a module path or name "holds `celery`" when a dotted segment or a `_
   a name holding `celery`, or from a module with a `tasks` segment (`from proj.celery import app`,
   `from proj import celery_app`, `from myapp.tasks import app`). Importing `celery` somewhere else in
   the file is not enough: `import celery` next to `@locust.task` reads nothing.
+- Consumer, app proven by another file (9.0 T33): `@x.task` where `x` is `from M import x`, or
+  `@m.x.task` where `m` is an imported module, is a consumer when the indexed file that `M` names
+  binds `x` at module level only to Celery calls (`from ..celeryconf import app`, `from config import
+  app`, `from .. import celeryconf` + `@celeryconf.app.task`), whatever `M` is called. A relative `M`
+  resolves from the file's directory; an absolute `a.b` matches `<base>/a/b.py` or
+  `<base>/a/b/__init__.py` only when the importing file is below `<base>`. A `.delay()` on such a task
+  in the same file is a producer. Editing the defining file updates the files that wait on it. Not
+  followed: an app re-exported by another module (`proj/__init__.py` importing it from `.setup`), and
+  a nearer non-Celery module of the same name does not hide a farther Celery one.
 - Producer (`x.delay(...)`, `x.apply_async(...)`, also behind `x.s(...)`, `.si(...)`, `.signature(...)`,
   keyed by `x`): `x` is a consumer `def` of the file, or a name bound by a `from ... import` of any
   module that is not in the list above, or an attribute chain rooted at an imported name
@@ -211,9 +220,9 @@ substrings: a module path or name "holds `celery`" when a dotted segment or a `_
 - A decorator the gate refuses is no longer a queue node either, and an `@app.task` it refuses is not
   turned into an HTTP route.
 
-False negatives this introduces (a real site that is no longer read): `from proj import app` then
-`@app.task` where the module path holds neither word (this includes the Flask `make_celery(app)` object
-imported from `app`); a task assigned from a call in the file under a name the rule does not know;
+False negatives this introduces (a real site that is no longer read): `@app.task` on an imported
+`app` whose module path holds neither word and whose defining file is not indexed or not resolved as
+above (an installed package, a re-export); a task assigned from a call in the file under a name the rule does not know;
 `from celery import *` (binds no name: `@shared_task` is not read); `@(app.task)`; a `.delay()` on a
 task held in a variable, a parameter or `self`. Not read before either: `send_task("name")`.
 False positives that remain: a `.delay()` / `.apply_async()` on a name imported from another library

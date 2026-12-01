@@ -1,6 +1,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod audit;
+pub mod celery_apps;
 pub mod config;
 pub mod config_values;
 pub mod config_watch;
@@ -35,6 +36,7 @@ pub use audit::{
     normalize_audit_timestamp, parse_timestamp_to_epoch_secs, sanitize_error_message, AuditEntry,
     AuditError, AuditLogger, AuditMetrics, ErrorDetail, IndexCacheTotals,
 };
+pub use celery_apps::{CeleryFile, CelerySite, CelerySource, CeleryTable};
 pub use config::{
     expand_roots, strip_workspace_root_prefix, AsyncApiConfig, Config, ConfigError,
     ContractsConfig, CustomPatternConfig, GrpcConfig, OpenApiConfig, PatternConfidence,
