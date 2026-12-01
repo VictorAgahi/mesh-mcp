@@ -264,7 +264,7 @@ async fn no_configuration_secret_reaches_the_graph_a_tool_or_the_cache() {
         &root,
         &format!("a/{RES}"),
         &format!(
-            "spring:\n  rabbitmq:\n    password: {password}\n    addresses: {url}\n  cloud:\n    stream:\n      kafka:\n        binder:\n          brokers: {url}\n          jaas:\n            options:\n              password: {password}\n          configuration:\n            sasl.jaas.config: '{jaas}'\n      binders:\n        one:\n          type: {weak}\n          environment:\n            password: {password}\n      default-binder: {key}\n      function:\n        bindings:\n          upper-out-0: {weak}\n      bindings:\n        upper-in-0:\n          destination: {url}\n          group: {key}\n        extra-in-0:\n          destination: ${{TOPIC:{weak}}}\n"
+            "spring:\n  rabbitmq:\n    password: {password}\n    addresses: {url}\n  cloud:\n    stream:\n      kafka:\n        binder:\n          brokers: {url}\n          jaas:\n            options:\n              password: {password}\n          configuration:\n            sasl.jaas.config: '{jaas}'\n      binders:\n        one:\n          type: {weak}\n          environment:\n            password: {password}\n      default-binder: {key}\n      function:\n        bindings:\n          upper-out-0: {weak}\n      bindings:\n        upper-in-0:\n          destination: {url}\n          group: {key}\n        upper-out-0:\n          destination: {weak}\n        extra-in-0:\n          destination: ${{TOPIC:{weak}}}\n"
         ),
     );
     // A refused `StreamBridge.send` name is not among the binding facts the cache stores.
