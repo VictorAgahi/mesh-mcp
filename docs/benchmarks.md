@@ -30,10 +30,6 @@ Rules followed by every measurement in `quality.md`:
 | Functional smoke test on large public repos | `scripts/bench/bench.sh` (clones `scripts/bench/repos.txt`) | none | not used for numeric budgets |
 | Micro-benchmarks (decapitation, graph queries, audit write, Markdown formatting) | `cargo bench -p mesh-server` (`crates/mesh-server/benches/real_benchmarks.rs`, custom `main`, warm-up then timed iterations) | none | not published; compare before/after on one machine |
 
-`scripts/bench/token-compare/` compares raw output sizes of `rg`, `rtk grep` and `smart_search`
-for one query. No result from it is published, and it measures output size for a single query,
-not token use by an agent over a task.
-
 ---
 
 ## 2. Running the main ones

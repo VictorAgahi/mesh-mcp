@@ -1,5 +1,7 @@
 # 9.0 agent A/B, 2026-12-01: 54 runs (`results-2026-12-01.jsonl`)
 
+Raw rows of both campaigns are readable at tag `pre-cleanup`, in this folder.
+
 claude-sonnet-5-5, Claude Code 2.1.333, mesh-mcp p9/base with #163 (version string still 8.0.1), six frozen tasks,
 three arms (A without, B connected, C connected + routing `CLAUDE.md`), three repetitions. Total reported cost $5.04.
 
