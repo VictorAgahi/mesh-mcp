@@ -1114,7 +1114,9 @@ with `(in L)` when its enclosing callable is on another line; a callee declarati
 site, `|` between steps), then its end and what follows it. No place is dropped: every hop keeps its
 id, its places and its own outcome (a cut is said on the hop that carries it, never folded into the
 sequence). A copy says `already traced` where the engine says so: a topic is expanded once per
-answer, so only the first hop of a sequence carries the topic's own outcome.
+answer, at the first hop that reaches it breadth-first, so only that hop carries the topic's own
+outcome. The page lists hops depth-first: when the hop that expanded the topic is listed after the
+hop that was cut, the cut hop says `already traced (expanded in hop 2.1, listed below)`.
 
 Calls are resolved without a type checker, from the calls layer (`Callable` nodes and `Calls`
 edges, `contracts/calls.rs`): TypeScript / NestJS / Angular (9.0 T2a), Java / Spring, Go and Python
@@ -1136,7 +1138,11 @@ its `path:line` and what follows it (`continues in hop 1.1.1.1-1.1.1.4`, `no con
 resolved (chain end)`, `already traced`; a run of three or more consecutive ids is written `a-b`).
 Nothing is dropped: the hops keep their ids and counts (`Hops: N` counts hops, not blocks), the topics
 keep their own expansion (once per answer), and a `fan_out` cut on that consume site is said on the
-block (`+K more not followed (fan_out F)`). A group needs two or more same-file hops; a hop with a
+block (`+K more not followed (fan_out F)`). A block whose publishes are all `already traced` and that
+lists the same sites (places, topics, confidences) as an earlier block says so in one line instead of
+repeating the lines: `..., 7 publish site(s), the same sites as the block `Hop 7.1-7.7` (`offset: 16`),
+every one `already traced``; its hop ids stay in its heading, and a block a `fan_out` cut touched keeps
+its lines. A group needs two or more same-file hops; a hop with a
 resolved call path keeps the numbered-step format, and so does a single same-file hop. A page that
 starts inside a group (`offset` of a hop that is not the first) prints the whole group, and a page
 never ends inside one. A group's members are separated by the hops that continue them, so a page can

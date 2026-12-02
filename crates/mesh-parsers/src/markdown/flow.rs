@@ -26,6 +26,9 @@ pub const FLOW_PAGE_BYTES: usize = 5000;
 struct FlowGroups {
     members: Vec<Vec<usize>>,
     of_hop: Vec<Option<usize>>,
+    /// For a block whose members are all `already traced`: the earlier block that lists the same
+    /// publish sites (its group number). That block is referred to instead of repeated.
+    same_as: Vec<Option<usize>>,
 }
 
 /// Every file a trace names, numbered `F1..` in order of first use.
@@ -194,7 +197,12 @@ impl MarkdownFormatter {
                 "*Page of a trace of {total} hops: the entry, bounds, notes and legend are on the first page (`offset: 0`). A place `F<n>:<line>` is in the `Files` of this page; `= S<n>` repeats the steps of sequence S<n> printed above.*\n"
             ));
         } else {
-            out.push_str(&Self::flow_legend(forward, has_groups, has_copies));
+            out.push_str(&Self::flow_legend(
+                forward,
+                has_groups,
+                has_copies,
+                groups.same_as.iter().any(Option::is_some),
+            ));
         }
         let mut head_used = BTreeSet::new();
         let mut notes = String::new();
@@ -229,7 +237,7 @@ impl MarkdownFormatter {
                 // start when a page begins inside the group.
                 (Some(g), _) if groups.members[g][0] == i || i == offset => {
                     group_printed = Some(g);
-                    Self::flow_group(trace, &groups.members[g], &files)
+                    Self::flow_group(trace, &groups, g, &files)
                 }
                 (Some(g), _) => {
                     if !printed.contains(&g) {
@@ -342,7 +350,7 @@ impl MarkdownFormatter {
         }
     }
 
-    fn flow_legend(forward: bool, has_groups: bool, has_copies: bool) -> String {
+    fn flow_legend(forward: bool, has_groups: bool, has_copies: bool, has_refs: bool) -> String {
         let mut out =
             String::from("*Places are `F<n>:<line>`, the files under `Files`. A hop runs from ");
         out.push_str(if forward {
@@ -361,6 +369,9 @@ impl MarkdownFormatter {
             } else {
                 "publish listing every consumer of its file."
             });
+        }
+        if has_refs {
+            out.push_str(" A block whose sites are all `already traced` and the same as an earlier block's names that block instead of repeating them.");
         }
         out.push_str("*\n");
         out
@@ -534,7 +545,7 @@ impl MarkdownFormatter {
                         "not traced: the hop limit ({}) stopped the trace first",
                         mesh_core::MAX_FLOW_HOPS
                     ),
-                    FlowOutcome::AlreadyTraced => "already traced".to_string(),
+                    FlowOutcome::AlreadyTraced => Self::flow_already_traced(trace, hop, &nx.topic),
                 };
                 let more = if nx.more > 0 {
                     format!(
@@ -550,6 +561,28 @@ impl MarkdownFormatter {
                 format!("{}: {what}{more}", Self::flow_name(&nx.topic))
             })
             .collect()
+    }
+
+    /// `already traced`, as the engine cut it. The engine expands a topic at the first hop that
+    /// reaches it breadth-first and the page lists hops depth-first, so the hop that expanded the
+    /// topic can be listed after the hop that was cut: then it is named, never left to be searched.
+    fn flow_already_traced(trace: &FlowTrace, hop: &FlowHop, topic: &str) -> String {
+        let expanded = |h: &FlowHop| {
+            h.next
+                .iter()
+                .any(|n| n.topic == topic && !matches!(n.outcome, FlowOutcome::AlreadyTraced))
+        };
+        let me = trace.hops.iter().position(|h| std::ptr::eq(h, hop));
+        let there = trace.hops.iter().position(expanded);
+        match (me, there) {
+            (Some(m), Some(t)) if t > m => {
+                format!(
+                    "already traced (expanded in hop {}, listed below)",
+                    trace.hops[t].id
+                )
+            }
+            _ => "already traced".to_string(),
+        }
     }
 
     /// Hop ids with each run of three or more consecutive siblings (`1.1.1`, `1.1.2`, `1.1.3`)
@@ -733,13 +766,77 @@ impl MarkdownFormatter {
                 of_hop[i] = Some(g);
             }
         }
-        FlowGroups { members, of_hop }
+        // A block whose members are all `already traced` and that lists the publish sites (same
+        // places, topics, confidences) of an earlier block says so in one line: the earlier block
+        // holds the lines. A block that a fan_out cut touched keeps its own lines.
+        let sites = |list: &[usize]| -> Vec<(u32, Option<String>, EdgeConfidence)> {
+            list.iter()
+                .filter_map(|&i| trace.hops.get(i)?.steps.last())
+                .map(|st| {
+                    (
+                        st.node.id,
+                        st.topic.as_ref().map(|t| t.to_string()),
+                        st.confidence,
+                    )
+                })
+                .collect()
+        };
+        let all_traced = |list: &[usize]| {
+            list.iter().all(|&i| {
+                trace.hops.get(i).is_some_and(|h| {
+                    h.end.is_none()
+                        && !h.next.is_empty()
+                        && h.next
+                            .iter()
+                            .all(|n| n.more == 0 && matches!(n.outcome, FlowOutcome::AlreadyTraced))
+                })
+            })
+        };
+        let mut same_as = vec![None; members.len()];
+        for g in 0..members.len() {
+            if !all_traced(&members[g]) || Self::flow_group_cut(trace, &members[g]) > 0 {
+                continue;
+            }
+            let mine = sites(&members[g]);
+            same_as[g] = (0..g).find(|&e| same_as[e].is_none() && sites(&members[e]) == mine);
+        }
+        FlowGroups {
+            members,
+            of_hop,
+            same_as,
+        }
+    }
+
+    /// Publishes a fan_out cut left out of the block of the consume site of `members`.
+    fn flow_group_cut(trace: &FlowTrace, members: &[usize]) -> usize {
+        let Some(start) = members
+            .first()
+            .and_then(|&i| trace.hops.get(i))
+            .and_then(|h| h.steps.first())
+        else {
+            return 0;
+        };
+        trace
+            .limits
+            .iter()
+            .filter_map(|l| match l {
+                FlowLimit::FanOut(s, _, more)
+                    if *s.file == *start.node.file_path
+                        && s.line == start.node.line_start
+                        && s.name == start.node.name =>
+                {
+                    Some(*more)
+                }
+                _ => None,
+            })
+            .sum()
     }
 
     /// One block for a group of same-file guesses: the consume site once, then each publish of its
     /// file (forward; in reverse each consumer of the publish's file) with what follows it. Nothing is
     /// dropped: every member keeps its hop id, the hops continuing it follow as usual.
-    fn flow_group(trace: &FlowTrace, members: &[usize], files: &FlowFiles) -> String {
+    fn flow_group(trace: &FlowTrace, groups: &FlowGroups, g: usize, files: &FlowFiles) -> String {
+        let members = &groups.members[g];
         let forward = trace.direction == FlowDirection::Forward;
         let hops: Vec<&FlowHop> = members.iter().filter_map(|&i| trace.hops.get(i)).collect();
         let (Some(first), Some(last)) = (hops.first(), hops.last()) else {
@@ -764,27 +861,14 @@ impl MarkdownFormatter {
             weakest(|h| h.chain_confidence),
         );
         // A fan-out cap that cut this site's list is stated here, not only in the notes.
-        let cut: usize = trace
-            .limits
-            .iter()
-            .filter_map(|l| match l {
-                FlowLimit::FanOut(s, _, more)
-                    if *s.file == *start.node.file_path
-                        && s.line == start.node.line_start
-                        && s.name == start.node.name =>
-                {
-                    Some(*more)
-                }
-                _ => None,
-            })
-            .sum();
+        let cut = Self::flow_group_cut(trace, members);
         let (what, noun) = if forward {
             ("MAY publish", "publish site(s)")
         } else {
             ("MAY be reached from", "consumer site(s)")
         };
         out.push_str(&format!(
-            "{}, then in this file it {what} (same-file guess, no call path): {} {noun}{}\n",
+            "{}, then in this file it {what} (same-file guess, no call path): {} {noun}{}",
             Self::flow_step_text(start, forward, files),
             hops.len(),
             if cut > 0 {
@@ -796,6 +880,25 @@ impl MarkdownFormatter {
                 String::new()
             }
         ));
+        if let Some(e) = groups.same_as[g] {
+            let name = |i: usize| trace.hops.get(i).map_or("?", |h| h.id.as_str());
+            let (first, last) = (members[0], members[members.len() - 1]);
+            let ids: Vec<&str> = members.iter().map(|&i| name(i)).collect();
+            let ids = Self::compact_ids(&ids);
+            out.push_str(&format!(
+                ", the same sites as the block `Hop {}-{}` (`offset: {}`), every one `already traced`{}\n",
+                name(groups.members[e][0]),
+                name(groups.members[e][groups.members[e].len() - 1]),
+                groups.members[e][0],
+                if ids == format!("{}-{}", name(first), name(last)) {
+                    String::new()
+                } else {
+                    format!(" (hops {ids})")
+                }
+            ));
+            return out;
+        }
+        out.push('\n');
         for hop in hops {
             let Some(step) = hop.steps.last() else {
                 continue;
