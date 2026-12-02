@@ -5,7 +5,7 @@ description: How a MeshMCP 9.0 ticket worker operates end to end: worktree and b
 
 # mesh-ticket-worker
 
-Read first: `~/.claude/plans/v9-WORKER_RULES.md` (pitfalls, defect classes) and the area playbook `docs/dev/areas/<area>.md`.
+Read first: `docs/dev/review-checklist.md` (defect classes) and the area playbook `docs/dev/areas/<area>.md`. Roles and retro: `docs/dev/harness.md`.
 
 ## Setup
 - Repo `VictorAgahi/mesh-mcp` (`gh -R VictorAgahi/mesh-mcp`). Worktree `~/Developer/causalmesh-wt/p9-NN`, branch `p9/NN-slug`, from `p9/base`.

@@ -77,7 +77,7 @@ causalmesh/
     │                          # js_frameworks/, sfc, ts_config), markdown (formatter, 48 KB),
     │                          # graph + topology (rendering)
     ├── mesh-server/src/       # main (CLI, proxy), lib (JSON-RPC loop), framing, protocol,
-    │                          # indexer (WorkspaceIndexer), watcher, tools/ (6 MCP tools),
+    │                          # indexer (WorkspaceIndexer), watcher, tools/ (one file per MCP tool),
     │                          # cli/ (doctor, init, graph, hooks, stats)
     └── mesh-daemon/src/       # main, server (socket / named pipe), host (WorkspaceHost: follows the
                                # config file), idle, sandbox (Linux seccomp)

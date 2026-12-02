@@ -21,7 +21,7 @@ Code: `crates/mesh-core/src/contracts/**`, `crates/mesh-parsers/src/{graph,topol
 
 ## Traps seen here
 - `diff_mesh` resolved vs inherited RPC callers and orphaned handlers (8.0.1): labels matter, test the decoys.
-- Doc claims (tool counts, limits) must match code: grep `eight`, `nine`, `8 tools` after a tool change.
+- Doc claims (tool counts, limits, paths) must match code: run `python3 -I scripts/dev/drift.py` after a tool change.
 - Fixtures must be hand-written; never generate expected values from tool output.
 
 ## Fixtures

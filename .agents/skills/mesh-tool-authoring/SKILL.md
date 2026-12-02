@@ -8,8 +8,9 @@ description: >-
 
 # MeshMCP Tool Authoring Skill
 
-Six tools are exposed over MCP: `smart_search`, `find_dependents`, `analyze_grpc`,
-`analyze_impact`, `search_docs`, `visualize_mesh`. They all implement one trait in
+Ten tools are exposed over MCP: `smart_search`, `find_dependents`, `analyze_grpc`,
+`analyze_impact`, `search_docs`, `visualize_mesh`, `diff_mesh`, `trace_flow`,
+`event_anomalies`, `export_asyncapi`. They all implement one trait in
 [`crates/mesh-server/src/tools/mod.rs`](../../../crates/mesh-server/src/tools/mod.rs).
 
 ---

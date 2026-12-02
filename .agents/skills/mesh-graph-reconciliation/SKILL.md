@@ -9,7 +9,7 @@ description: >-
 # MeshMCP Graph Reconciliation Skill
 
 The cross-service graph lives in
-[`crates/mesh-core/src/contracts.rs`](../../../crates/mesh-core/src/contracts.rs) and is
+[`crates/mesh-core/src/contracts/`](../../../crates/mesh-core/src/contracts/mod.rs) and is
 published as one field of a `MeshSnapshot`. It is built by the indexing pipeline and read
 by every MCP tool.
 
@@ -36,7 +36,7 @@ by every MCP tool.
     so an agent can weigh a result instead of treating every edge as fact.
   - `CanonicalMethodId::new(package, service, method)` → `package.Service/Method`,
     `to_pascal_case()`, `detect_service_package()`
-- **Graph engine**: [`crates/mesh-core/src/contracts.rs`](../../../crates/mesh-core/src/contracts.rs)
+- **Graph engine**: [`crates/mesh-core/src/contracts/`](../../../crates/mesh-core/src/contracts/mod.rs)
   - build: `add_node`, `add_edge`, `add_dependency`, `add_producer`, `add_consumer`, `add_rpc_call`
   - maintain: `patch_file`, `patch_files`, `reconcile_edges`
   - query: `find_dependents`, `analyze_grpc`, `analyze_impact`, `analyze_impact_with_depth`,
