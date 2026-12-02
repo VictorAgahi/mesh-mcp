@@ -484,7 +484,7 @@ mod tests {
         );
     }
 
-    /// Regression test for the ultrareview finding on PR #6: an unbounded
+    /// Regression test for a review finding: an unbounded
     /// upward directory walk (no manifest/container match anywhere in a very
     /// deep, all-technical-named ancestry) must terminate promptly rather
     /// than walking indefinitely — 40 nested `src/` segments exceeds the

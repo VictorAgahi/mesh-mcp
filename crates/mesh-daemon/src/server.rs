@@ -231,8 +231,8 @@ mod unix_impl {
 
     /// Binds to `socket_path` and accepts connections until `cancel_token` fires.
     /// `workspace_id`/`version` are recorded (`mesh_core::socket::write_daemon_meta`)
-    /// only once the bind below actually succeeds, and removed on every return path
-    /// (plan 4 step 4.7 review): written any earlier, a daemon that loses a bind
+    /// only once the bind below actually succeeds, and removed on every return path:
+    /// written any earlier, a daemon that loses a bind
     /// race for this workspace (see `test_two_daemons_racing_to_bind_only_one_wins`)
     /// would overwrite the real winner's record with its own PID and immediately
     /// exit, leaving `doctor`'s version check pointed at a daemon that never
@@ -263,7 +263,7 @@ mod unix_impl {
     }
 
     /// [`run_uds_server`], running `after_bind` once the socket is bound and
-    /// before the first `accept` (plan 4 step 4.10: `meshd` passes
+    /// before the first `accept` (`meshd` passes
     /// `sandbox::apply_after_bind` here — the network sandbox can only be
     /// installed once the socket exists). An `Err` from `after_bind` removes
     /// the socket this process just bound and stops the server.
@@ -284,7 +284,7 @@ mod unix_impl {
         }
         let listener = UnixListener::bind(socket_path)?;
         // `bind` creates the socket file with a mode shaped by the process umask, not a
-        // fixed one (plan 4 step 4.7): explicit 0600 so a permissive umask never leaves
+        // fixed one: explicit 0600 so a permissive umask never leaves
         // it group/world-accessible.
         {
             use std::os::unix::fs::PermissionsExt;
@@ -509,7 +509,7 @@ mod unix_tests {
         token.cancel();
     }
 
-    /// Plan 4 step 4.7: the socket file and its parent directory must be
+    /// The socket file and its parent directory must be
     /// owner-only, whatever the process umask (`bind` alone shapes the file's
     /// mode from it, not a fixed value).
     #[tokio::test]
@@ -1067,7 +1067,7 @@ mod unix_tests {
         }
     }
 
-    /// Regression (step 4.7 review): the loser of a bind race must never
+    /// Regression: the loser of a bind race must never
     /// overwrite the winner's `DaemonMeta` (workspace_id-keyed, not tied to
     /// the socket path) with its own PID before failing — `doctor`'s version
     /// check and `--fix`'s termination target would otherwise point at a

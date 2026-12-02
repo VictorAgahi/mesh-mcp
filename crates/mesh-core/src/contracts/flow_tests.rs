@@ -443,8 +443,6 @@ fn analyze_impact_past_depth_one_agrees_with_the_engine() {
         .is_empty());
 }
 
-// ---- Fix round 1 (review of c3adbda) ----
-
 /// One handler `h` consuming `in`, calling `p`, which publishes `n` topics, each
 /// consumed by its own handler `c{k}` (so every hop has a child to queue).
 fn wide(n: usize) -> Vec<F> {

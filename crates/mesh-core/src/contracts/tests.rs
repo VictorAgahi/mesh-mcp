@@ -937,7 +937,7 @@ fn analyze_impact_with_depth_follows_reconciled_edge_directions() {
     assert!(deep.topics.iter().any(|t| t.name == "billing.t2"));
 }
 
-/// Plan 4 step 4.6a: a client whose `CallsRpc` edges fan out to two
+/// A client whose `CallsRpc` edges fan out to two
 /// homonymous contracts (`Ambiguous`) gets one row per candidate, each
 /// classified against that candidate's own owner root.
 #[test]
@@ -1980,7 +1980,7 @@ fn calls_rpc_targets(g: &ContractGraph, from: NodeId) -> Vec<NodeId> {
     out
 }
 
-/// Plan 4 step 4.5: the stock gRPC health service is infrastructure,
+/// The stock gRPC health service is infrastructure,
 /// never a service-to-service edge — whether it is inferred from code
 /// (Go's `RegisterHealthServer`, no `.proto` behind it), declared by a
 /// vendored `grpc/health/v1/health.proto`, or named by its full proto

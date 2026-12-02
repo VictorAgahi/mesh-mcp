@@ -220,8 +220,6 @@ fn function_expressions_are_decapitated() {
     assert!(!out.contains("doWork"), "{out}");
 }
 
-// ---- review round 1 (PR #80) ----------------------------------------------
-
 fn rpc_targets(fi: &FileIndex) -> Vec<String> {
     let mut v: Vec<String> = fi.rpc_calls.iter().map(|(_, t)| t.to_string()).collect();
     v.sort();

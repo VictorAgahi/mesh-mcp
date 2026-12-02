@@ -16,7 +16,7 @@ impl ContractGraph {
     /// [`Self::canonical_lines`] with every file path written relative to its
     /// workspace root (`roots[node.repo_id]`, see
     /// [`crate::state::root_relative_path`]), so the same content checked out
-    /// in two directories gives the same lines (plan 4.12f).
+    /// in two directories gives the same lines.
     pub fn canonical_lines_rooted(&self, roots: &[std::path::PathBuf]) -> Vec<String> {
         let key_of = |id: NodeId| -> String {
             self.get_node(id).map_or_else(

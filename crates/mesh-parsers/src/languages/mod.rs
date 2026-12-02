@@ -196,7 +196,7 @@ fn spec_file_matches(path_str: &str, pattern: &str) -> bool {
 /// (`ContractGraph` is `&mut` and single-writer). `apply` assigns real `NodeId`s
 /// by inserting into the graph sequentially.
 ///
-/// `Serialize`/`Deserialize`: this is exactly the unit `PersistentIndexCache` (P2 step 3.2)
+/// `Serialize`/`Deserialize`: this is exactly the unit `PersistentIndexCache`
 /// persists per content hash — pre-`NodeId`-numbering, so a cache hit skips tree-sitter
 /// entirely without touching global node numbering (see `mesh_core::index_cache`'s module
 /// doc).

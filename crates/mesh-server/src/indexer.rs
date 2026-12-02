@@ -256,7 +256,7 @@ struct ScanConfig<'a> {
     spring: &'a SpringSettings,
     extract_cfg: &'a ExtractConfig,
     toggles: &'a EngineToggles,
-    /// Persistent content-hash cache for tree-sitter `FileIndex` fragments (P2 step 3.2).
+    /// Persistent content-hash cache for tree-sitter `FileIndex` fragments.
     /// `None` disables it — every file is parsed fresh, exactly the pre-3.2 behaviour.
     cache: Option<&'a PersistentIndexCache>,
     /// SHA-256 of `extract_cfg`'s `Debug` output, computed once per scan by
@@ -773,7 +773,7 @@ impl WorkspaceIndexer {
         (fragments, health, stable_rejects, unread_configs)
     }
 
-    /// Counts a rejection and remembers the file by path (plan 4 step 4.1), so a
+    /// Counts a rejection and remembers the file by path, so a
     /// tool can name it instead of silently returning nothing for it.
     /// A rejected non-source file (image, lockfile, bundle: see
     /// `mesh_core::health::is_non_source`) is only counted as skipped.
@@ -893,7 +893,7 @@ impl WorkspaceIndexer {
         vfs.retain_rejected(|p| present.contains(p));
         drop(vfs);
         // A rejected file never enters the VFS, so the sweep above cannot see it
-        // vanish; its entry in the rejected list must still go (plan 4 step 4.1).
+        // vanish; its entry in the rejected list must still go.
         let mut deleted = deleted;
         deleted.extend(
             state
@@ -1187,7 +1187,7 @@ impl WorkspaceIndexer {
         );
         let doc_template = state.snapshot().doc_index.clone_settings();
         let path_context = PathContext::default();
-        // The workspace's persistent cache, when attached (plan 4 step 4.4): a branch
+        // The workspace's persistent cache, when attached: a branch
         // switch back to already-seen content is a lookup instead of a re-parse, and
         // `put_batch` re-checks the cache quota after any reload writing > 100 entries.
         let scan_cfg = ScanConfig {
@@ -1927,7 +1927,7 @@ impl WorkspaceIndexer {
         Ok(frag)
     }
 
-    /// Tree-sitter extraction with an optional persistent-cache short-circuit (P2 step 3.2).
+    /// Tree-sitter extraction with an optional persistent-cache short-circuit.
     /// `content_hash` is the file's already-computed signature hash, so this costs nothing
     /// beyond the lookup itself on either path.
     ///
@@ -2364,7 +2364,7 @@ mod tests {
         assert!(view.contract_graph.call_files_missing_sites().is_empty());
     }
 
-    /// Regression (step 4.12d review): two roots sharing a directory name
+    /// Regression: two roots sharing a directory name
     /// (`.../a/api`, `.../b/api`) used to render the same display name, silently
     /// merging their nodes into one service in `visualize_mesh`'s aggregation
     /// (`Aggregate::build`/`group_of` group purely by this string). Disambiguated

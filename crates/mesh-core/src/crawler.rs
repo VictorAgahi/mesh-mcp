@@ -460,7 +460,7 @@ impl FilesystemCrawler {
         }
     }
 
-    /// Every directory under `root` a watcher should individually register (P2 step 3.3):
+    /// Every directory under `root` a watcher should individually register:
     /// nested-`.gitignore`-aware (the `ignore` crate discovers and chains ignore files from
     /// `root`'s ancestors up to a repository boundary, the same way `git` itself does, so this
     /// is correct even when called again later on a freshly created subdirectory rather than
@@ -1151,7 +1151,7 @@ mod tests {
         );
     }
 
-    /// P2 step 3.3: an excluded directory (here, a nested `.gitignore`'s own rule, not just a
+    /// An excluded directory (here, a nested `.gitignore`'s own rule, not just a
     /// static `exclude_patterns` entry) must never appear in the watch plan — this is the
     /// property `FileWatcherService` relies on to never register a watch inside it at all.
     #[test]

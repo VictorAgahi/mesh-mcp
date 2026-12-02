@@ -100,7 +100,7 @@ fn resolve_socket_path(filename: &str) -> PathBuf {
     return std::env::temp_dir().join(format!("mesh-{identifier}-{filename}"));
 }
 
-/// Owner-only (0700) on the socket's parent directory (plan 4 step 4.7): a
+/// Owner-only (0700) on the socket's parent directory: a
 /// world- or group-readable directory would still list the socket file's name
 /// (though not its contents), and on a shared machine that is more than a
 /// UDS listener should reveal. Best-effort — a chmod failure here is not
@@ -137,7 +137,7 @@ fn user_session_identifier() -> String {
 
 /// The daemon behind one socket, as `doctor` needs it: enough to compare
 /// versions and to find (and, on `--fix`, stop) *this* daemon specifically —
-/// never any other process (plan 4 step 4.7).
+/// never any other process.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DaemonMeta {
     pub pid: u32,
@@ -301,7 +301,7 @@ pub fn terminate_process(pid: u32) -> bool {
 }
 
 /// Whether *something* is actually live and listening on `workspace_id`'s own
-/// socket or named pipe right now (plan 4 step 4.7 review). A stale
+/// socket or named pipe right now. A stale
 /// [`DaemonMeta`] only ever names the real daemon's PID until a crash, an
 /// unclean shutdown, or a reboot: after that its `pid` field is just a number
 /// that may since have been reused by an unrelated process. Bare

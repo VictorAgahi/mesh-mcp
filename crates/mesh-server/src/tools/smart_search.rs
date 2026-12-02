@@ -80,7 +80,7 @@ const MAX_SNIPPET_LINE_BYTES: usize = 256;
 const DEFAULT_LIMIT: u32 = 20;
 /// Hard ceiling on `limit`: even at the snippet cap, a page stays near the 48 KB budget.
 const MAX_LIMIT: u32 = 100;
-/// Bytes of rendered result entries one page may carry (plan 4 step 4.13). The
+/// Bytes of rendered result entries one page may carry. The
 /// entry count (`limit`) is only the secondary cap. Calibrated on the measured
 /// sizes of a default (`limit` 20) page over the three golden corpora
 /// (`scripts/bench/search_payload.py`, `docs/quality.md` 2026-09-27): every
@@ -282,7 +282,7 @@ impl McpTool for SmartSearchTool {
             }
         }
 
-        // Files inside this scope the indexer rejected (plan 4 step 4.1): named in
+        // Files inside this scope the indexer rejected: named in
         // a note appended last, whose size is reserved *before* the page is laid
         // out, so results share `48 KB − note` and the note is never cut.
         // Only source files a search would have covered are named (images,
@@ -1811,7 +1811,7 @@ mod tests {
         .expect("tool ok")
     }
 
-    /// Plan 4 step 4.1: a 450 KB file inside the scope is named in a note at the
+    /// A 450 KB file inside the scope is named in a note at the
     /// end, next to the other results, and a full page plus the note stays
     /// within 48 KB with neither cut.
     #[tokio::test]
@@ -1977,7 +1977,7 @@ mod tests {
             .await
             .contains("not indexed"));
     }
-    // ── Plan 4 step 4.13: global scope over several roots, default page budget ──
+    // ── Global scope over several roots, default page budget ──
 
     /// `ws/{a,b,c}` declared as three roots, `ws` as the workspace root (the
     /// pilot's layout: the workspace root is only the roots' parent).

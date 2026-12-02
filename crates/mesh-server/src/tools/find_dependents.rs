@@ -468,7 +468,7 @@ impl McpTool for FindDependentsTool {
             granularity == Granularity::Package,
         ));
 
-        // Plan 4 step 4.1: this tool's scope is every allowed root, so any
+        // This tool's scope is every allowed root, so any
         // rejected file that could have declared a dependent (source, proto,
         // YAML — not prose) is named in a note appended last and never cut.
         let note = snapshot.health.scope_note(|p| {
@@ -535,7 +535,7 @@ pub(crate) fn is_indexable_source(path: &std::path::Path) -> bool {
 
 /// Cuts `text` at a line boundary so it plus a `note_len`-byte note stays
 /// within the payload cap minus [`NON_RESULT_RESERVE_BYTES`], the headroom the
-/// registry needs for its own prepended additions (step 4.1 review) — the
+/// registry needs for its own prepended additions — the
 /// registry's central truncation, which cuts the *tail*, then never reaches
 /// the note. `format_dependents` emits no code fences, so a line cut leaves
 /// valid Markdown.

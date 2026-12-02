@@ -199,7 +199,7 @@ pub async fn respond(
                 );
             };
             let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            // Plan 4 step 4.12e: checked before `still_indexing` below, so an
+            // Checked before `still_indexing` below, so an
             // unknown tool name during the first scan gets the same protocol
             // error it would once indexed, not a retry-able "still indexing"
             // that would never stop being wrong for that name.
@@ -265,7 +265,7 @@ mod tests {
         }
     }
 
-    /// Regression (step 4.12e review): an unknown tool name during the first
+    /// Regression: an unknown tool name during the first
     /// scan (`still_indexing: true`) got the generic, retry-able "still
     /// indexing" answer instead of the `-32602` it would get once indexed —
     /// a name that will never exist stayed silently wrong forever. The tool
@@ -332,7 +332,7 @@ mod tests {
         assert_eq!(process_session_id(), process_session_id());
     }
 
-    /// Plan 4 step 4.8: every audited tool call (success, tool error, refused
+    /// Every audited tool call (success, tool error, refused
     /// arguments) gets a latency row joined to its audit entry, and building the
     /// state records one process start — the data `mesh-mcp stats` reads.
     #[tokio::test]

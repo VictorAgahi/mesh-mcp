@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! Plan 4 step 4.7 exit criteria: `mesh-mcp doctor [--fix] [--json]`'s
+//! `mesh-mcp doctor [--fix] [--json]`'s
 //! repairable-health checks (section 10) — socket permissions, daemon version
 //! drift, a corrupt or pre-4.4 legacy cache, an orphaned per-version
 //! workspace cache directory — with an isolated `HOME` and socket directory,

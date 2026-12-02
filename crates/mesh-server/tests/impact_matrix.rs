@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-//! Plan 4 step 4.6a: `analyze_impact` impact matrix on `examples/polyglot-shop`
+//! `analyze_impact` impact matrix on `examples/polyglot-shop`
 //! (proto contracts, a Go and a Rust gRPC server, a TypeScript and a Go client).
 
 use mesh_core::{expand_roots, AppState, AuditLogger, BackgroundRescanEngine, Config};

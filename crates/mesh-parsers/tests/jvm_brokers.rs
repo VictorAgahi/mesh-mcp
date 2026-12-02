@@ -526,8 +526,6 @@ fn hostile_files_cost_a_bounded_walk_on_a_small_stack() {
     handle.join().unwrap();
 }
 
-// ---- 9.0 T8a review round 1 -------------------------------------------------------------
-
 /// Canary placeholder defaults: none of them may become a channel name (T6, commandment 5).
 const CANARIES: [&str; 6] = [
     "rpw-DEFPW6",

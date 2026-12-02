@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! Plan 4 step 4.4 exit criteria for the per-workspace persistent index cache:
+//! Exit criteria for the per-workspace persistent index cache:
 //!
 //! - 4 processes indexing 4 workspaces at the same time hit 0 SQLite errors
 //!   (`SQLITE_BUSY` included), each writing its own

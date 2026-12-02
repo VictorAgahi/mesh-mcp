@@ -367,7 +367,7 @@ pub struct ImpactFlow<'g> {
 }
 
 /// Whether an impacted element lives in the service that owns the changed
-/// contract (plan 4 step 4.6a). The graph has no "service" field, so the
+/// contract. The graph has no "service" field, so the
 /// service is the root (`repo_id`): see [`ContractGraph::impact_matrix`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -446,8 +446,8 @@ pub struct ImpactRow<'g> {
     pub via_key: Option<CompactStr>,
 }
 
-/// Impact matrix of a change to a gRPC method/service or an async event
-/// (plan 4 step 4.6a). `rows` are deduplicated and totally ordered.
+/// Impact matrix of a change to a gRPC method/service or an async event.
+/// `rows` are deduplicated and totally ordered.
 #[derive(Debug, Clone, Serialize)]
 pub struct ImpactMatrix<'g> {
     pub target: CompactStr,

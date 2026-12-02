@@ -147,7 +147,7 @@ mod tests {
         assert!(HooksCommand::is_enabled(&config));
     }
 
-    /// Regression test for the ultrareview finding on PR #6: with no
+    /// Regression test for a review finding: with no
     /// `proto_dirs` configured, the generated hook must not fall back to
     /// matching every `*.proto` file in the repo (which would block any
     /// commit touching an unrelated `.proto` fixture alongside any source

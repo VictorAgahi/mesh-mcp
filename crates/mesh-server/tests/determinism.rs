@@ -397,7 +397,7 @@ fn concurrent_reloads_converge_to_full_build() {
     );
 }
 
-// ── Persistent index cache (plan 4 step 4.4) ───────────────────────────────
+// ── Persistent index cache ───────────────────────────────
 
 /// `AppState` with a file-backed persistent cache of `quota` bytes attached, then fully
 /// built through it, the way `run --standalone` and `meshd` boot.
@@ -500,7 +500,7 @@ fn cached_builds_and_reloads_match_uncached() {
     }
 }
 
-// ── Checkout independence (plan 4.12f) ──────────────────────────────────────
+// ── Checkout independence ──────────────────────────────────────
 
 /// Indexes `polyglot-shop` copied at `rel` under a fresh temp dir, with the
 /// example's own `mesh-mcp.toml` (six roots), and returns its fingerprint.

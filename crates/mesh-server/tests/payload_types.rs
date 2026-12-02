@@ -441,7 +441,7 @@ async fn credential_shaped_field_names_are_redacted_and_values_never_print() {
     }
 }
 
-// ---- Review round 1: imports, aliases, quoted keys, partial sides, ambiguity, names, reloads.
+// ---- Imports, aliases, quoted keys, partial sides, ambiguity, names, reloads.
 
 #[tokio::test]
 async fn payload_imports_resolve_through_the_import_only() {
@@ -709,7 +709,7 @@ async fn an_incremental_reload_updates_the_payload_rows() {
     );
 }
 
-// ---- Review round 2: placeholder defaults in payload-site topics.
+// ---- Placeholder defaults in payload-site topics.
 
 #[tokio::test]
 async fn a_placeholder_default_never_reaches_payload_facts_or_the_cache() {

@@ -1,4 +1,4 @@
-//! Plan 4 step 4.10 — kernel network sandbox of `meshd` (Linux only).
+//! Kernel network sandbox of `meshd` (Linux only).
 //!
 //! Confining a process is irreversible, and cargo runs every test of a binary
 //! as threads of one process: the confinement itself therefore runs in a child

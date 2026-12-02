@@ -413,7 +413,7 @@ fn a_producer_never_publishes_to_a_pattern() {
     );
 }
 
-// ---- Names that must never reach the graph (9.0 T8b review round 1) ---------------------------
+// ---- Names that must never reach the graph ---------------------------
 
 #[test]
 fn a_query_string_or_fragment_of_a_queue_url_or_arn_is_never_part_of_the_name() {
@@ -696,7 +696,7 @@ fn sarama_consumer_groups_and_franz_go_are_kafka() {
     assert!(sites(&extract(&other)).is_empty());
 }
 
-// ---- Kafka-shaped calls of receivers that are not clients of the new libraries (round 1) -------
+// ---- Kafka-shaped calls of receivers that are not clients of the new libraries -------
 
 const KAFKA_GO: &str = "kafka \"github.com/segmentio/kafka-go\"";
 const CONFLUENT: &str = "\"github.com/confluentinc/confluent-kafka-go/kafka\"";

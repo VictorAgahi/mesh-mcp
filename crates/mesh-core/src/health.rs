@@ -97,8 +97,8 @@ impl RejectedFile {
 /// guard (size, binary sniff, line length, nesting) and still failed a
 /// same-thread, uncontended retry.
 ///
-/// Beyond the counters, `rejected` names the files themselves (plan 4 step
-/// 4.1), so a tool can say *which* file in its scope it could not search:
+/// Beyond the counters, `rejected` names the files themselves,
+/// so a tool can say *which* file in its scope it could not search:
 /// sorted by path, one entry per path, at most [`MAX_REJECTED_FILES`]. Unlike
 /// the counters it is exact after an incremental reload — every path a reload
 /// reprocessed or deleted is replaced by that pass's own outcome
@@ -1183,7 +1183,7 @@ mod tests {
         assert_eq!(big.rejected[0].path, PathBuf::from("/r/000000"));
     }
 
-    /// Regression (step 4.1 review): `rejected_overflow` must not accumulate
+    /// Regression: `rejected_overflow` must not accumulate
     /// across every reload that ever pushed the list past the cap — the
     /// original `+=` did, since `normalize_rejected` runs on every
     /// `replace_rejected` call (one per incremental reload), drifting upward
