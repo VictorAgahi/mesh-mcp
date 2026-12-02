@@ -18,7 +18,7 @@ from [`../eda-known-limits.md`](../eda-known-limits.md) (16-repository run, olde
 | 12 | `platforms.yml` has never run | R1 |
 | 13 | Agent runs source the operator's shell profile (`cd` alias failed 10 Bash calls of the M1 runs, zsh globbing one call per M2 run); isolate the child shell in `run.py`, keep results outside the workspace's parent | level 3, R9 |
 | 14 | Level 2 pilot: MeshMCP called 0/6 on M1, M2 (both name the class). Decide the next adoption lever (a task without the name, the PreToolUse reminder of SHOULD, a different description) before spending more | T2, R9 |
-| 15 | A `${key}` set by one application only stays exact when a configuration file of that application's tree failed to parse, unless the failed file sits in the same directory (scoped keys are fixed, #182 round 4) | never false |
+| 15 | A `${key}` that no two files set differently stays exact when a configuration file of the site's application tree failed to parse, unless the failed file sits in the same directory (keys two files set differently are fixed by #182; found by its round 4 review) | never false |
 
 ## R8 decisions needed
 
@@ -87,5 +87,6 @@ self-update and no update check, so an 8.0.1 install never learns that 1.0.0 exi
 
 ## Housekeeping
 
+- `scripts/golden/response_sizes.py` fails under `python3 -I` (imports `score_events` from its own folder): run it without `-I`.
 - `p9/49-ask-mesh` (prototype, gate 3 results) exists only on this machine: push or drop.
 - Old worktrees, branches and `stash@{0}`: review, then remove.
