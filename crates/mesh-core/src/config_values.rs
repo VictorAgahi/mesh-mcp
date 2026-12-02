@@ -91,6 +91,8 @@ pub struct ConfigValues {
     /// Files that did not parse. A profile file in the same directory is read as weak: the
     /// base file that failed may hold the value that is really active.
     failed: std::collections::BTreeSet<PathBuf>,
+    /// Application roots of the failed files (non-empty only). Rebuilt by [`Self::rebuild`].
+    failed_roots: Vec<PathBuf>,
     /// Source files whose file index holds a `${...}` topic: re-folded when a config file
     /// changes, since their resolution may move without their own bytes changing.
     ref_files: HashSet<PathBuf>,
@@ -150,6 +152,12 @@ impl ConfigValues {
         self.scoped.clear();
         self.memo.clear();
         self.dropped_total = 0;
+        self.failed_roots = self
+            .failed
+            .iter()
+            .filter_map(|f| application_root(f).filter(|r| !r.as_os_str().is_empty()))
+            .map(Path::to_path_buf)
+            .collect();
         let mut kept = 0usize;
         let failed_dirs: HashSet<&Path> = self.failed.iter().filter_map(|p| p.parent()).collect();
         let mut origins: HashMap<CompactStr, Vec<(std::sync::Arc<Path>, CompactStr, bool)>> =
@@ -247,11 +255,7 @@ impl ConfigValues {
             .collect();
         // A configuration of the owner's tree that failed to parse may set this key: its value
         // is unknown, so nothing read here is exact.
-        let failed_in_tree = self.failed.iter().any(|f| {
-            application_root(f)
-                .filter(|r| !r.as_os_str().is_empty())
-                .is_some_and(|r| r.starts_with(tier_root))
-        });
+        let failed_in_tree = self.failed_roots.iter().any(|r| r.starts_with(tier_root));
         if !nearby.is_empty() || failed_in_tree {
             out.iter_mut().for_each(|(_, w)| *w = true);
             out.extend(nearby.into_iter().map(|v| (v, true)));
