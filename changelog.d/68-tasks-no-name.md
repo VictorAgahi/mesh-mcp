@@ -1,0 +1,1 @@
+- Add tasks M3 and M4 to `scripts/bench/agent-ab/tasks-multi/`: M1 and M2 asked by behaviour, naming no event class, with the same expected answers (checked by `selftest`), and `tasks.py prepare --tasks` to choose the set written to `tasks.json` (default M1 M2). No behaviour change of the product.

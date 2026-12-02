@@ -5,7 +5,7 @@ One workspace (a directory whose children are separate git repositories), two qu
 of those repositories. The truth was established by reading and grepping the sources at the pinned commit, never by
 asking mesh-mcp (evidence per item: README.md).
 
-    tasks.py prepare WORKSPACE [--clones DIR ...]   split repositories, mesh config and tasks.json
+    tasks.py prepare WORKSPACE [--clones DIR ...] [--tasks ID ...]   split repositories, mesh config and tasks.json
     tasks.py check TASK [ANSWER_FILE]               exit 0 when ANSWER.txt is exactly the expected set
     tasks.py selftest
 
@@ -14,6 +14,7 @@ Keep this file outside the task repositories: it holds the answers.
 import argparse
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -83,7 +84,32 @@ TASKS = [
                "for each repository that publishes this event and `subscribe RepositoryDirectory` for each "
                "repository that subscribes to it. Other classes whose names merely contain this name do not count.",
      "expected": ["publish Ordering.API", "subscribe Catalog.API", "subscribe WebApp", "subscribe Webhooks.API"]},
+    # Backlog 14 (user decision 2026-12-02): M1 and M2 asked by behaviour, naming no event class, same expected answers.
+    {"id": "M3", "family": "multi-repo", "same_as": "M1",
+     "mesh": "M1 without the starting class name: the agent must first find which event ends the grace period",
+     "prompt": INTRO + "The background order processor has just decided that the grace period of an order is over, and "
+               "the order is in status Submitted. Assume every item of the order has stock, the payment succeeds and "
+               "nothing else is triggered from outside. List every integration event that gets published afterwards, "
+               "directly or through later events, until nothing more is published, with the repository whose code "
+               "publishes it: the service whose own application code decides to publish that event, not the shared "
+               "event-bus library that carries it and not the domain-model repository where domain events are raised. "
+               "Do not list the event that announces the end of the grace period itself. Write one line per event, as "
+               "`RepositoryDirectory EventClassName`.",
+     "expected": ["Ordering.API OrderStatusChangedToAwaitingValidationIntegrationEvent",
+                  "Catalog.API OrderStockConfirmedIntegrationEvent",
+                  "Ordering.API OrderStatusChangedToStockConfirmedIntegrationEvent",
+                  "PaymentProcessor OrderPaymentSucceededIntegrationEvent",
+                  "Ordering.API OrderStatusChangedToPaidIntegrationEvent"]},
+    {"id": "M4", "family": "multi-repo", "same_as": "M2",
+     "mesh": "M2 without the class name: the agent must first find which event the ordering service publishes once an order is paid",
+     "prompt": INTRO + "A message is routed by the name of its event class. The integration event that the ordering "
+               "service publishes once it has recorded an order as paid (after the payment succeeded) is going to be "
+               "renamed. List the repositories whose code must change for that message to keep flowing between "
+               "services: write `publish RepositoryDirectory` for each repository that publishes this event and "
+               "`subscribe RepositoryDirectory` for each repository that subscribes to it.",
+     "expected": ["publish Ordering.API", "subscribe Catalog.API", "subscribe WebApp", "subscribe Webhooks.API"]},
 ]
+PILOT = {"level 2": ["M1", "M2"], "backlog 14": ["M3", "M4"]}
 
 
 def normalise(lines):
@@ -126,7 +152,7 @@ def split(source, dest, name):
     return git(dest, "rev-parse", "HEAD")
 
 
-def prepare(workspace, clones):
+def prepare(workspace, clones, ids):
     ws = Path(workspace).resolve()
     source = next((d / SOURCE["repo"] for d in clones if (d / SOURCE["repo"] / ".git").is_dir()), None)
     if source is None:
@@ -145,9 +171,15 @@ def prepare(workspace, clones):
                    "[engines.contracts]\nenabled = true\n")
     rows = [{"id": t["id"], "prompt": t["prompt"] + FORMAT, "repo": str(repos_dir), "repos": commits,
              "success_cmd": " ".join(map(shlex.quote, [sys.executable, str(Path(__file__).resolve()), "check", t["id"]])),
-             "mesh_config": str(cfg)} for t in TASKS]
+             "mesh_config": str(cfg)} for t in TASKS if t["id"] in ids]
     (ws / "tasks.json").write_text(json.dumps({"tasks": rows}, indent=2) + "\n")
     print(f"{ws / 'tasks.json'}: {len(rows)} tasks over {len(commits)} repositories")
+
+
+def named_classes(task):
+    """CamelCase identifiers of three or more words the prompt spells out (an event class or its stem), except the
+    answer-format placeholders."""
+    return sorted(set(re.findall(r"\b(?:[A-Z][a-z0-9]+){3,}\b", task["prompt"])) - {"RepositoryDirectory", "EventClassName"})
 
 
 def selftest():
@@ -159,7 +191,14 @@ def selftest():
         assert not verdict(t, "")[0], t["id"]
         assert len(normalise(t["expected"])) == len(t["expected"]), t["id"]
         assert "mesh" not in t["prompt"].lower(), t["id"]
-    assert [t["id"] for t in TASKS] == ["M1", "M2"]  # the pilot set: 2 tasks
+    assert [t["id"] for t in TASKS] == ["M1", "M2", "M3", "M4"]
+    by_id = {t["id"]: t for t in TASKS}
+    for t in TASKS:
+        if "same_as" in t:
+            assert t["expected"] == by_id[t["same_as"]]["expected"], t["id"]
+            assert not named_classes(t), (t["id"], named_classes(t))  # backlog 14: no event class in the prompt
+    assert named_classes(by_id["M1"]) and named_classes(by_id["M2"])  # the check sees a named class
+    assert all(len(ids) == 2 and set(ids) <= set(by_id) for ids in PILOT.values())  # a pilot set: 2 tasks, 6 runs
     dirs = set(SPLIT_COMMITS)
     for item in [x for t in TASKS for x in t["expected"]]:
         assert item.split()[0] in dirs or item.split()[1] in dirs, item
@@ -173,13 +212,15 @@ def main():
     p = sub.add_parser("prepare")
     p.add_argument("workspace")
     p.add_argument("--clones", nargs="+", type=Path, default=CLONES)
+    p.add_argument("--tasks", nargs="+", choices=[t["id"] for t in TASKS], default=PILOT["level 2"],
+                   help="tasks written to tasks.json (default: the level 2 pilot set M1 M2; backlog 14: M3 M4)")
     c = sub.add_parser("check")
     c.add_argument("task")
     c.add_argument("answer", nargs="?", default="ANSWER.txt")
     sub.add_parser("selftest")
     a = ap.parse_args()
     if a.cmd == "prepare":
-        return prepare(a.workspace, a.clones)
+        return prepare(a.workspace, a.clones, a.tasks)
     if a.cmd == "selftest":
         return selftest()
     task = next((t for t in TASKS if t["id"] == a.task), None)
