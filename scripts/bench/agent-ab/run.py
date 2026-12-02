@@ -247,14 +247,16 @@ def child_env(base=None):
     bash = shutil.which("bash", path=env.get("PATH"))
     if not bash:
         raise OSError("no bash on PATH")
-    env["CLAUDE_CODE_SHELL"] = bash
+    env["CLAUDE_CODE_SHELL"] = os.path.abspath(bash)  # which() can return ./bash for PATH=.:/bin
     return env
 
 
 def probe_cmd(shell):
-    """What the CLI does at start (2.1.334): `<shell> -c -l`, then source ~/.<bash|zsh>rc; then the two things that broke the pilot."""
+    """Modelled on the CLI's start (2.1.334, read from its binary): `<shell> -c -l`, source ~/.<bash|zsh>rc, with aliases
+    expanded (its snapshot sets expand_aliases; a plain non-interactive `type cd` would not report an alias); then the two
+    things that broke the pilot. A model of it, not the CLI itself."""
     rc = "zsh" if "zsh" in os.path.basename(shell) else "bash"
-    return [shell, "-l", "-c", f'source "$HOME/.{rc}rc" 2>/dev/null; type cd; echo --include=*.nomatch']
+    return [shell, "-l", "-c", f'source "$HOME/.{rc}rc" 2>/dev/null; shopt -s expand_aliases; type cd; echo --include=*.nomatch']
 
 
 def shell_probe(env):
@@ -271,14 +273,22 @@ def shell_probe(env):
 
 
 def results_guard(results, tasks):
-    """Refusal text when `results` sits in a task repository or in its parent (the agent can list a sibling file), else
-    None. Compared on realpath, so /tmp and /private/tmp, or a symlink spelling, are the same place."""
+    """Refusal text when `results` cannot be used safely, else None: it sits in a task repository or in its parent (the
+    agent can list a sibling file), its directory is missing, or it is a directory. The path and each existing ancestor are
+    compared to the guarded directories with samefile, so /tmp vs /private/tmp, symlinks and a case-insensitive filesystem
+    (`WS` vs `ws`) are one place."""
     res = Path(os.path.realpath(results))
     for t in tasks:
         repo = Path(os.path.realpath(t["repo"]))
         for root in (repo, repo.parent):
-            if res.is_relative_to(root):
-                return f"--results {res} is inside {root} (task {t['id']}): the agent under test can list it"
+            for p in (res, *res.parents):
+                try:
+                    if p.exists() and root.exists() and os.path.samefile(p, root):
+                        return f"--results {res} is inside {root} (task {t['id']}): the agent under test can list it"
+                except OSError:
+                    pass
+    if not res.parent.is_dir() or res.is_dir():
+        return f"--results {res}: its directory does not exist or it is a directory"
     return None
 
 
@@ -375,7 +385,11 @@ def selftest():
     assert unsafe_claude_args(["--settings", "x.json"]) and unsafe_claude_args(["--settings=x.json"])
     assert not unsafe_claude_args(["--permission-mode", "plan", "--allowedTools", "Read", "--max-turns", "5"])
     assert child_env({"PATH": os.environ["PATH"]})["CLAUDE_CODE_SHELL"].endswith("bash")
-    assert results_guard("/x/ws/r.jsonl", [{"id": "T", "repo": "/x/ws/repo"}]) and not results_guard("/x/other/r.jsonl", [{"id": "T", "repo": "/x/ws/repo"}])
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "ws" / "repo").mkdir(parents=True)
+        (Path(d) / "other").mkdir()
+        task = [{"id": "T", "repo": str(Path(d) / "ws" / "repo")}]
+        assert results_guard(str(Path(d) / "ws" / "r.jsonl"), task) and not results_guard(str(Path(d) / "other" / "r.jsonl"), task)
     print("selftest ok")
 
 
@@ -420,7 +434,8 @@ def main():
         return 3
     tasks = {t["id"]: t for t in load_tasks(args.tasks)}
     planned = plan_runs(list(tasks.values()), args.arms, args.reps)
-    done = done_keys(args.results, args.retry_errors)
+    refusal = results_guard(args.results, tasks.values())  # before done_keys: a directory as --results would crash it
+    done = set() if refusal else done_keys(args.results, args.retry_errors)
     todo = [r for r in planned if (r["task"], r["arm"], r["rep"]) not in done]
 
     print(f"plan: {len(tasks)} tasks x {len(args.arms)} arms x {args.reps} reps = {len(planned)} runs; "
@@ -435,7 +450,6 @@ def main():
         with tempfile.TemporaryDirectory(prefix="ab-") as w:
             print("example command (arm of the first run): " + " ".join(
                 repr(c) if " " in c else c for c in claude_cmd(todo[0]["arm"], args, tasks[todo[0]["task"]], w)))
-    refusal = results_guard(args.results, tasks.values())
     try:
         env = child_env()
         probe_ok, probe_detail = shell_probe(env)

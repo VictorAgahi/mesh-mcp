@@ -366,6 +366,11 @@ class ChildShell(unittest.TestCase):
         self.assertEqual(row["status"], "ok")
         self.assertTrue(self.called.read_text().endswith("bash"), self.called.read_text())
 
+    def nothing_written(self, results):
+        for p in (Path(results), Path(results).with_suffix(".audit.db")):
+            self.assertFalse(p.exists(), p)
+        self.assertFalse(self.called.exists())
+
     def go(self, results, home=None, repo=None, tasks_extra=()):
         tasks = self.d / "t.json"
         tasks.write_text(json.dumps({"tasks": [{"id": "T1", "prompt": "p", "repo": str(repo or self.repo)}, *tasks_extra]}))
@@ -392,15 +397,55 @@ class ChildShell(unittest.TestCase):
         link.symlink_to(self.repo.parent)  # another spelling of the same directory (/tmp vs /private/tmp on macOS)
         for results in (self.repo.parent / "r.jsonl", self.repo / "r.jsonl", link / "r.jsonl", link / "repo" / "sub" / "r.jsonl"):
             self.assertEqual(self.go(results), 3, results)
-            self.assertFalse(self.called.exists())
+            self.nothing_written(results)
         self.assertIsNotNone(run.results_guard(self.repo.parent.parent / "ws" / "x.jsonl", [{"id": "T", "repo": str(self.repo)}]))
+        (self.d / "ws2").mkdir()
         self.assertIsNone(run.results_guard(self.d / "ws2" / "x.jsonl", [{"id": "T", "repo": str(self.repo)}]))  # a sibling of the parent
 
     def test_every_task_repository_is_guarded(self):
         other = self.d / "other" / "repo2"
         other.mkdir(parents=True)
         self.assertEqual(self.go(self.d / "other" / "r.jsonl", tasks_extra=[{"id": "T2", "prompt": "p", "repo": str(other)}]), 3)
-        self.assertFalse(self.called.exists())
+        self.nothing_written(self.d / "other" / "r.jsonl")
+
+    def test_results_that_cannot_be_written_exit_3_without_a_traceback(self):
+        self.assertEqual(self.go(self.repo.parent), 3)  # the parent directory itself: done_keys used to crash on it
+        self.assertEqual(self.go(self.d / "nodir" / "r.jsonl"), 3)  # its directory does not exist
+        (self.d / "adir").mkdir()
+        self.assertEqual(self.go(self.d / "adir"), 3)  # a directory outside the parent
+        self.nothing_written(self.d / "nodir" / "r.jsonl")
+
+    def test_a_case_variant_of_the_parent_is_the_same_place(self):
+        if not (self.d / "WS").exists():
+            self.skipTest("case-sensitive filesystem")
+        self.assertEqual(self.go(self.d / "WS" / "r.jsonl"), 3)
+        self.nothing_written(self.d / "WS" / "r.jsonl")
+        self.assertIsNotNone(run.results_guard(self.d / "WS" / "REPO" / "r.jsonl", [{"id": "T", "repo": str(self.repo)}]))
+
+    def test_a_relative_bash_on_path_is_made_absolute(self):
+        bindir = self.d / "bin"
+        bindir.mkdir()
+        (bindir / "bash").symlink_to(shutil.which("bash"))
+        old = os.getcwd()
+        os.chdir(bindir)
+        try:
+            shell = run.child_env({"PATH": ".:/nonexistent"})["CLAUDE_CODE_SHELL"]
+        finally:
+            os.chdir(old)
+        self.assertEqual(shell, str(bindir / "bash"))
+
+    def test_a_cd_alias_in_a_bash_startup_file_fails_the_probe(self):
+        # the CLI's snapshot expands aliases, so the real child would get `z: command not found`
+        out = self.d / "elsewhere"
+        out.mkdir()
+        for name in (".bashrc", ".bash_profile", ".profile"):
+            bad = self.d / ("home" + name)
+            bad.mkdir()
+            (bad / name).write_text("alias cd=z\n")
+            ok, detail = run.shell_probe(run.child_env({**os.environ, "HOME": str(bad)}))
+            self.assertFalse(ok, (name, detail))
+            self.assertEqual(self.go(out / "r.jsonl", home=bad), 3, name)
+            self.nothing_written(out / "r.jsonl")
 
     def test_a_profile_that_breaks_the_probe_exits_3_with_nothing_spent(self):
         bad = self.d / "badhome"
