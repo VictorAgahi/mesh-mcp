@@ -893,8 +893,7 @@ impl FileIndex {
                 true,
                 pair,
                 &topic,
-                config,
-                scope,
+                (config, scope),
                 i,
                 &mut weak_nodes,
             ) {
@@ -909,8 +908,7 @@ impl FileIndex {
                 false,
                 pair,
                 &topic,
-                config,
-                scope,
+                (config, scope),
                 i,
                 &mut weak_nodes,
             ) {
@@ -940,8 +938,7 @@ impl FileIndex {
         producer: bool,
         pair: usize,
         topic: &CompactStr,
-        config: &ConfigValues,
-        site: Option<&Path>,
+        (config, site): (&ConfigValues, Option<&Path>),
         i: usize,
         weak: &mut BTreeSet<usize>,
     ) -> Vec<CompactStr> {
