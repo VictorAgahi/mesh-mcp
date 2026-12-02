@@ -14,7 +14,7 @@ from [`../eda-known-limits.md`](../eda-known-limits.md) (16-repository run, olde
 | 10 | R8: installs on 8.0.1 versus a 1.0.0: decisions in the R8 section below (numbering, cache schema in the file name, daemon meta name); install script, README, SETUP and repository name already fixed | release |
 | 11 | Flaky `meshd` test `never_cross_talk` (2 of 8) | R1 |
 | 12 | `platforms.yml` has never run | R1 |
-| 17 | Agent tasks the model has not memorised: the backlog 14 pilot (M3, M4 without the class name, 0/6 MeshMCP calls) shows the model recalls eShop's class names and greps them first (5 of 6 runs). Options: a less known repository, identifiers renamed consistently in the split, or questions no single identifier search answers; needs a user decision before any new task set | T2, R9 |
+| 17 | Value before routing (user decision 2026-12-02; arm F, #193). A free pass over the event corpus with the p9/base binary found no task where grep is weak and MeshMCP answers fully: python-kafka-microservices (topics from an `.ini` via a config dict) 0/10, kafka-for-developers-using-spring-boot (producer topic in a field, dead-letter topics) 2/5, a Kotlin spring-cloud-stream sample 0/5 by default; where MeshMCP is complete, `grep destination:` is too. No A/F run was paid: it could only show the tool's overhead. Next lever is recall on these shapes, a user decision (write-up: `~/.claude/plans/v9-TASKS17-PROPOSAL.md`, not in the repository) | T2, R9 |
 | 15 | A `${key}` that no two files set differently stays exact when a configuration file of the site's application tree failed to parse, unless the failed file sits in the same directory (keys two files set differently are fixed by #182; found by its round 4 review) | never false |
 
 ## R8 decisions needed
@@ -53,6 +53,13 @@ self-update and no update check, so an 8.0.1 install never learns that 1.0.0 exi
 
 ## SHOULD
 
+- `repro first`: production sources under a `.../e2e/...` package (`src/main/kotlin/kafka/e2e/`, spring-cloud-stream-samples
+  kafka-e2e-kotlin-sample) are classed as tests (`TEST_DIRS` has `e2e`, `crates/mesh-core/src/test_paths.rs:17`); a
+  directory under `src/main/` is production code.
+- `repro first`: `event_anomalies` header counts test-file sites that its rows and its own sentence leave out.
+- `repro first`: kafka-for-developers-using-spring-boot `LibraryEventsConsumerManualOffset.java:14` is read as a
+  consumer although its `@Component` is commented out, and its topic shows as `[REDACTED_SECRET: ...]` in
+  `event_anomalies`.
 - Recall: framework pattern packs detected from manifests: Eventuate Tram (L03, 52), Debezium, SmallRye, Pulsar,
   Camel (L13, 30), Kafka Streams rest (L02, 23), Dapr (L10, 21), Wolverine (L09, 14).
 - `doctor` suggests patterns for messaging-looking code nothing matched.
