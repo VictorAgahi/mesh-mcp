@@ -21,13 +21,17 @@ Total 0.51 $. **MeshMCP called in 0 of 6 runs** (target T2: 3 of 6). Every answe
 - All 6 transcripts contain the routing section and list the deferred `mcp__mesh-mcp__*` tools: the text was loaded
   and the tools were offered. The agents went straight to `grep` and file reads.
 - `outside_paths`: M1 rep 0 `../../Webhooks.API/...` is a sibling repository read from a sub-directory (inside the
-  workspace). M1 rep 1 listed the workspace's parent directory (`ls -la`), where the results file and the campaign log
-  sit; the transcript shows no read of them. Next campaign: keep results and logs outside the workspace's parent.
-- **Operator shell leaked into the runs.** Every Bash result starts with `(eval):1: command not found: z`, and
-  unquoted `--include=*.cs` failed with `no matches found`: the child Claude Code sources the operator's zsh profile
-  (an alias `cd=z`, zsh globbing). Agents retried, so tool counts and cost are inflated and the arms are not isolated
-  from the operator's machine. The 9.0 trials ran under the same profile. Fix in `run.py` before level 3 (a clean
-  shell profile for the child, for example an empty `ZDOTDIR`).
+  workspace). M1 rep 1 tried three times to list the workspace's parent directory, where the results file and the
+  campaign log sit; Claude Code refused all three (outside the allowed directories, or needs approval), so
+  `outside_paths` records attempts, not reads. No transcript mentions the results, the log, `tasks.json` or the routing
+  file. Next campaign: keep results and logs outside the workspace's parent anyway.
+- **Operator shell leaked into the runs.** The child Claude Code sources the operator's zsh profile: a command
+  starting with `cd` fails with `(eval):1: command not found: z` (an alias `cd=z`; M1 only: 7 of 8 Bash results in
+  rep 0, 2 of 13 in rep 1, 1 of 6 in rep 2), and an unquoted `--include=*` fails with `no matches found` (zsh
+  globbing, one call in each M2 run). Permission refusals (`acceptEdits`: 1 in M1 rep 0, 3 in M1 rep 1) also cost
+  calls. Agents retried, so tool counts and cost are inflated and the arm is not isolated from the operator's machine.
+  Whether the 9.0 trials were hit the same way was not checked. Fix in `run.py` before level 3 (a clean shell profile
+  for the child, for example an empty `ZDOTDIR`).
 
 ## Reading
 

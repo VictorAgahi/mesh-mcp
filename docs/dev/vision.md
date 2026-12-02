@@ -28,7 +28,7 @@ Not goals for 1.0.0: new languages, an eleventh tool, any claim of agent savings
 | Agent, forced use | cost +13%, duration -8%, tool calls -26% | same |
 
 The recall figures use a scanner corrected after reading MeshMCP output, so they favour it
-(`scripts/bench/eda/results/FRESH.md`). No agent measure exists on a multi-repository task.
+(`scripts/bench/eda/results/FRESH.md`). No savings measure exists on a multi-repository task; the level 2 pilot measured adoption only.
 
 ## Test protocol
 
