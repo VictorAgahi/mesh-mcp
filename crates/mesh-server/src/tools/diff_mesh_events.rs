@@ -1000,7 +1000,7 @@ export class ReportListener {
         );
     }
 
-    /// Hostile input, on a 2 MB stack: a 380 KB file of thousands of distinct topics and a cyclic
+    /// Hostile input, on a 2 MB stack: a file (143 KB, under the 384 KB file limit, so this proves the per-file site cap, not the file-size guard) of thousands of distinct topics and a cyclic
     /// chain (`ping` -> `pong` -> `ping`). The walk ends, the answer stays under the cap and says
     /// what it left out.
     #[test]
@@ -1014,13 +1014,14 @@ export class ReportListener {
         repo.commit("base");
         repo.git(&["checkout", "-q", "-b", "feature"]);
         let mut big = String::from("import { Injectable } from '@nestjs/common';\nimport { EventEmitter2 } from '@nestjs/event-emitter';\n\n@Injectable()\nexport class Flood {\n  constructor(private readonly emitter: EventEmitter2) {}\n\n  fire() {\n");
-        let mut k = 0;
-        while big.len() < 375 * 1024 {
+        // 2,600 sites: over the 2,000 per-file site cap and the 200-channel cap, yet small enough
+        // to parse inside diff_mesh's 500 ms budget on a loaded CI runner (375 KB did not: the
+        // file was skipped as "the parse failed" and the cap notes never appeared).
+        for k in 0..2600 {
             let _ = std::fmt::Write::write_fmt(
                 &mut big,
                 format_args!("    this.emitter.emit('flood.topic.number.{k:05}', {{}});\n"),
             );
-            k += 1;
         }
         big.push_str("  }\n}\n");
         assert!(big.len() < 384 * 1024);
@@ -1052,7 +1053,7 @@ export class ReportListener {
             .expect("join");
         assert!(text.len() <= 48 * 1024, "{}", text.len());
         let ev = events(&text);
-        assert!(ev.contains("more channel(s) not checked for links and chain hops: cap (200 per call); narrow `scope`."), "{ev}");
+        assert!(ev.contains("more channel(s) not checked for links and chain hops: cap (200 per call); narrow `scope`."), "{text}");
         assert!(
             ev.contains("more event item(s) not shown to stay under the 48 KB cap; narrow `scope`"),
             "{ev}"

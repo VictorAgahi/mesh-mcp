@@ -430,7 +430,7 @@ pub async fn run_uds_server(
 
 #[cfg(all(test, unix))]
 mod unix_tests {
-    use super::unix_impl::run_uds_server;
+    use super::unix_impl::{run_uds_server, run_uds_server_then};
     use crate::idle::ClientCounter;
     use mesh_core::{AppState, AuditLogger, BackgroundRescanEngine, Config};
     use std::path::PathBuf;
@@ -772,7 +772,7 @@ mod unix_tests {
     }
 
     /// Two workspaces, each with its own `meshd` bound to its own
-    /// `socket_path_for(workspace_id(..))`, must never answer for each
+    /// its own tempdir socket (distinct `socket_path_for` ids are asserted in the two-configs test), must never answer for each
     /// other — a client connected to workspace A's socket must only ever
     /// see workspace A's data, however similarly the two are named or
     /// configured (idempotence invariant I7).
@@ -780,12 +780,16 @@ mod unix_tests {
     async fn test_two_workspace_scoped_daemons_never_cross_talk() {
         let dir_a = tempdir().unwrap();
         let dir_b = tempdir().unwrap();
-        let sock_a = mesh_core::socket_path_for(&mesh_core::workspace_id(dir_a.path(), None));
-        let sock_b = mesh_core::socket_path_for(&mesh_core::workspace_id(dir_b.path(), None));
+        let id_a = mesh_core::workspace_id(dir_a.path(), None);
+        let id_b = mesh_core::workspace_id(dir_b.path(), None);
         assert_ne!(
-            sock_a, sock_b,
-            "two different workspaces must resolve to different sockets"
+            id_a, id_b,
+            "two different workspaces must have different ids"
         );
+        // Bound in the test's own directories, not under `$HOME`: another test swaps `HOME`
+        // and deletes its directory, which removed the socket directory under this one.
+        let sock_a = dir_a.path().join(format!("m-{id_a}.sock"));
+        let sock_b = dir_b.path().join(format!("m-{id_b}.sock"));
 
         let mk = |name: &str| -> Arc<AppState> {
             let config = Config::load_from_str(&format!(
@@ -803,18 +807,27 @@ mod unix_tests {
 
         let token = CancellationToken::new();
         let counter = ClientCounter::new();
+        let mut bound = Vec::new();
         for (sock, state) in [(&sock_a, state_a), (&sock_b, state_b)] {
             let sock = sock.clone();
             let state = state.clone();
             let token = token.clone();
             let counter = counter.clone();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            bound.push(rx);
             tokio::spawn(async move {
-                run_uds_server(&sock, state, token, counter, "test-ws", "0.0.0")
-                    .await
-                    .unwrap();
+                // Signalled once the socket is bound: a client may connect from then on.
+                run_uds_server_then(&sock, state, token, counter, "test-ws", "0.0.0", || {
+                    let _ = tx.send(());
+                    Ok(())
+                })
+                .await
+                .unwrap();
             });
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        for rx in bound {
+            rx.await.expect("server bound");
+        }
 
         let query = |sock_path: PathBuf| async move {
             let mut stream = connect(&sock_path).await;
