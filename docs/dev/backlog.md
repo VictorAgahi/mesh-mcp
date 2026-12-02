@@ -16,7 +16,7 @@ from [`../eda-known-limits.md`](../eda-known-limits.md) (16-repository run, olde
 | 7 | Rewrite the product instructions around the question ("what does X trigger, who reacts") | tool called 0/18 unprompted |
 | 8 | Recall: type registrations (`AddSubscription<E,H>`, `SubscribeToIntegrationEvent<T>`, `IConsumer<T>`) (L07, L08) | about 39 sites, T1 |
 | 9 | Recall: wrapper inference through the call graph, confidence heuristic (L12, L17) | about 24 sites, T1 |
-| 10 | R8: installs on 8.0.1 versus a 1.0.0; install script and tags; `releases/latest` serves the tagged v8.0.1 although README and SETUP say rolling build of `main`; the old repository name `VictorAgahi/causalmesh` is still in docs and `Cargo.toml` | release |
+| 10 | R8: installs on 8.0.1 versus a 1.0.0: decisions in the R8 section below (numbering, cache schema in the file name, daemon meta name); install script, README, SETUP and repository name already fixed | release |
 | 11 | Flaky `meshd` test `never_cross_talk` (2 of 8) | R1 |
 | 12 | `platforms.yml` has never run | R1 |
 

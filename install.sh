@@ -7,6 +7,7 @@ set -euo pipefail
 REPO="VictorAgahi/mesh-mcp"
 VERSION="${MESH_VERSION:-latest}"
 # Release tags are "vX.Y.Z"; "1.0.0" would 404 and silently fall through to a source build.
+VERSION="$(printf %s "$VERSION" | tr '[:upper:]' '[:lower:]')"
 case "$VERSION" in latest|v*) ;; *) VERSION="v${VERSION}" ;; esac
 
 BOLD="\033[1m"
@@ -157,6 +158,7 @@ else
     # A pinned version builds that tag; "latest" builds the default branch (no tag is known here).
     SRC_REF=()
     [ "$VERSION" = "latest" ] || SRC_REF=(--tag "$VERSION")
+    echo -e "${YELLOW}⚠ Building from source: no checksum is verified on this path.${RESET}"
     echo -e "⚙ Building and installing locally via Cargo..."
     cargo install --git "https://github.com/${REPO}.git" ${SRC_REF[@]+"${SRC_REF[@]}"} mesh-server --bin mesh-mcp --root "$HOME/.local"
     cargo install --git "https://github.com/${REPO}.git" ${SRC_REF[@]+"${SRC_REF[@]}"} mesh-daemon --bin meshd --root "$HOME/.local"
