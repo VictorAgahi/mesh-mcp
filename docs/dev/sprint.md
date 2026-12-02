@@ -1,4 +1,4 @@
-# Sprint 1 (proposed, not started)
+# Sprint 1 (done locally 2026-12-02 except the consume-site line; CI not run)
 
 **Goal.** Every statement `trace_flow` makes about its own limits and sites is true.
 

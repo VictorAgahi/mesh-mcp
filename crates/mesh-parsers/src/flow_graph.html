@@ -436,7 +436,6 @@ function drawChain() {
         depth: ["publishes " + n.topic + ": event depth reached, " + plural(n.n || 0, "consumer") + " not expanded", true],
         again: ["publishes " + n.topic + ": already traced above (cycle or join)", false],
         hop_limit: ["publishes " + n.topic + ": hop limit reached, consumers not expanded", true],
-        stopped: ["publishes " + n.topic + ": not expanded further", true],
       }[n.out];
       h("div", "out" + (o[1] ? " cut" : ""), o[0], d);
     });

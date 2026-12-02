@@ -349,11 +349,7 @@ fn outcome_row(topic: String, o: &FlowOutcome, more: usize, trace: &FlowTrace<'_
         FlowOutcome::NoCounterpart => ("none", 0, Vec::new()),
         FlowOutcome::DepthLimit(k) => ("depth", *k, Vec::new()),
         FlowOutcome::AlreadyTraced => ("again", 0, Vec::new()),
-        // The engine reports `HopLimit` for a topic it queued but did not expand; it is the hop
-        // cap only when the trace says it hit it, else (a cycle back to an event already on the
-        // chain) it is worded neutrally.
-        FlowOutcome::HopLimit if trace.capped => ("hop_limit", 0, Vec::new()),
-        FlowOutcome::HopLimit => ("stopped", 0, Vec::new()),
+        FlowOutcome::HopLimit => ("hop_limit", 0, Vec::new()),
     };
     Next {
         topic,

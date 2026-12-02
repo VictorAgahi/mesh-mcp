@@ -55,6 +55,11 @@ fn node(name: &str, kind: NodeKind, file: &str, line: usize) -> ContractNode {
 }
 
 fn build(files: &[F]) -> ContractGraph {
+    build_with(files, |_| {})
+}
+
+/// [`build`], with `extra` sites added before the one reconcile, as one indexing run does.
+fn build_with(files: &[F], extra: impl FnOnce(&mut ContractGraph)) -> ContractGraph {
     let mut g = ContractGraph::new();
     for file in files {
         let facts = CallFacts {
@@ -105,6 +110,7 @@ fn build(files: &[F]) -> ContractGraph {
             g.add_producer(id, topic);
         }
     }
+    extra(&mut g);
     g.reconcile_edges();
     g
 }
@@ -527,5 +533,108 @@ fn fan_out_caps_the_publishes_of_one_entry() {
             .any(|l| matches!(l, FlowLimit::FanOut(_, 20, 80))),
         "{:?}",
         t.limits
+    );
+}
+
+/// `files`, plus one callable-less consumer site subscribed to every topic of `topics`.
+fn with_multi_consumer(files: &[F], topics: &[&str]) -> ContractGraph {
+    build_with(files, |g| {
+        let id = g.add_node(node("multi", NodeKind::EventStream, "/w/src/multi.ts", 2));
+        for t in topics {
+            g.add_consumer(id, t);
+        }
+    })
+}
+
+/// `in` consumed by h, which publishes `x` and `y`; one site listens to both.
+fn join_of_two_topics() -> ContractGraph {
+    let h = f("h").consumes(2, "in").produces(4, "x").produces(5, "y");
+    with_multi_consumer(&[h], &["x", "y"])
+}
+
+#[test]
+fn a_counterpart_already_queued_is_not_the_hop_limit() {
+    let g = join_of_two_topics();
+    let t = trace(&g, "in", FlowDirection::Forward, FlowBounds::default());
+    assert!(!t.capped);
+    let outcomes: Vec<&FlowOutcome> = t
+        .hops
+        .iter()
+        .filter(|h| h.level == 1)
+        .map(|h| &h.next[0].outcome)
+        .collect();
+    assert_eq!(outcomes.len(), 2, "{t:#?}");
+    assert!(matches!(outcomes[0], FlowOutcome::Followed(v) if v.len() == 1));
+    assert_eq!(*outcomes[1], FlowOutcome::AlreadyTraced);
+}
+
+#[test]
+fn depth_limit_counts_a_counterpart_an_earlier_hop_left_unexpanded() {
+    let g = join_of_two_topics();
+    let bounds = FlowBounds::clamped(None, Some(1), None);
+    let t = trace(&g, "in", FlowDirection::Forward, bounds);
+    assert_eq!(t.unexpanded.len(), 1, "{t:#?}");
+    assert_eq!(t.hops[0].next[0].outcome, FlowOutcome::DepthLimit(1));
+    assert_eq!(t.hops[1].next[0].outcome, FlowOutcome::DepthLimit(1));
+}
+
+#[test]
+fn depth_limit_over_expanded_counterparts_only_is_already_traced() {
+    // The only consumer of `x` is the entry itself, already expanded.
+    let files = [f("p").consumes(2, "in").produces(4, "x")];
+    let g = build_with(&files, |g| {
+        let entry = g.topic_consumers["in"][0];
+        g.add_consumer(entry, "x");
+    });
+    let t = trace(
+        &g,
+        "in",
+        FlowDirection::Forward,
+        FlowBounds::clamped(None, Some(1), None),
+    );
+    assert_eq!(
+        t.hops[0].next[0].outcome,
+        FlowOutcome::AlreadyTraced,
+        "{t:#?}"
+    );
+}
+
+fn step_topics(t: &FlowTrace<'_>, kind: FlowStepKind) -> Vec<String> {
+    t.hops
+        .iter()
+        .flat_map(|h| &h.steps)
+        .filter(|s| s.kind == kind)
+        .filter_map(|s| s.topic.as_deref().map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn a_publish_heard_by_a_wildcard_keeps_its_own_subject() {
+    let files = [f("h").consumes(2, "in").produces(4, "orders.created")];
+    let g = with_multi_consumer(&files, &[">"]);
+    let t = trace(&g, "in", FlowDirection::Forward, FlowBounds::default());
+    assert_eq!(
+        step_topics(&t, FlowStepKind::Produce),
+        ["orders.created"],
+        "{t:#?}"
+    );
+}
+
+#[test]
+fn reverse_through_a_wildcard_names_the_producer_subject() {
+    let files = [
+        f("w").consumes(2, "orders.>").produces(4, "done"),
+        f("p").produces(4, "orders.created"),
+    ];
+    // A wildcard subscription is a subject one: not a Kafka consumer.
+    let g = build_with(&files, |g| {
+        let sub = g.topic_consumers["orders.>"][0];
+        g.nodes.get_mut(&sub).expect("consumer").kind = NodeKind::EventStream;
+    });
+    let t = trace(&g, "done", FlowDirection::Reverse, FlowBounds::default());
+    assert_eq!(
+        step_topics(&t, FlowStepKind::Produce),
+        ["done", "orders.created (covered by orders.>)"],
+        "{t:#?}"
     );
 }

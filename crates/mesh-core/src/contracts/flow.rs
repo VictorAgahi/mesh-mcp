@@ -821,12 +821,14 @@ impl ContractGraph {
         }
     }
 
-    /// The first topic a producer publishes onto, for its step label.
+    /// The topic a producer publishes onto, for its step label. A producer is also linked to
+    /// every wildcard hub that hears it: its own subject, a concrete one, is named first.
     fn produced_topic(&self, idx: &FlowIndex<'_>, p: NodeId) -> Option<CompactStr> {
-        idx.produces
-            .get(&p)
-            .and_then(|t| t.first())
-            .map(|&t| self.topic_label(t))
+        let hubs = idx.produces.get(&p)?;
+        let labels = || hubs.iter().map(|&t| self.topic_label(t));
+        labels()
+            .find(|l| !is_subject_pattern(l))
+            .or_else(|| labels().next())
     }
 
     /// Forward segments of the entry `s`: every publish its call walk reaches, or
@@ -1200,7 +1202,8 @@ impl ContractGraph {
             }
         }
         let mut hops: Vec<FlowHop<'g>> = Vec::new();
-        let mut unexpanded = Vec::new();
+        let mut unexpanded: Vec<&ContractNode> = Vec::new();
+        let mut unexpanded_ids: HashSet<NodeId> = HashSet::new();
         let mut chain_end = Vec::new();
         let mut reached = Vec::new();
         let mut topics = Vec::new();
@@ -1219,13 +1222,21 @@ impl ContractGraph {
                 }
             };
             let topic = match kind {
-                FlowStepKind::Consume | FlowStepKind::Produce => p.topic.clone().or_else(|| {
-                    let ts = match direction {
-                        FlowDirection::Forward => idx.consumes.get(&p.node.id),
-                        FlowDirection::Reverse => idx.produces.get(&p.node.id),
-                    };
-                    ts.and_then(|t| t.first()).map(|&t| self.topic_label(t))
+                FlowStepKind::Consume => p.topic.clone().or_else(|| {
+                    idx.consumes
+                        .get(&p.node.id)
+                        .and_then(|t| t.first())
+                        .map(|&t| self.topic_label(t))
                 }),
+                // Walking back, `p.topic` is the hub the walk came through, maybe a wildcard
+                // the producer does not name: `x (covered by >)`.
+                FlowStepKind::Produce => match &p.topic {
+                    Some(t) if p.level > 1 => {
+                        Some(self.wildcard_entry_label(p.node.id, direction, t))
+                    }
+                    Some(t) => Some(t.clone()),
+                    None => self.produced_topic(idx, p.node.id),
+                },
                 _ => None,
             };
             let within = if p.node.kind == NodeKind::Callable {
@@ -1235,10 +1246,9 @@ impl ContractGraph {
             };
             // An entry reached through a wildcard (its label says so) is a link by pattern.
             let mut start_confidence = self.topic_confidence(p.node.id);
-            if p.level == 1
-                && topic
-                    .as_deref()
-                    .is_some_and(|t| t.contains(" (covers ") || t.contains(" (covered by "))
+            if topic
+                .as_deref()
+                .is_some_and(|t| t.contains(" (covers ") || t.contains(" (covered by "))
             {
                 start_confidence = weakest(start_confidence, EdgeConfidence::Heuristic);
             }
@@ -1357,19 +1367,26 @@ impl ContractGraph {
                         for o in others {
                             if seen_entries.insert(o.id) {
                                 unexpanded.push(o);
+                                unexpanded_ids.insert(o.id);
                                 reached.push(o);
-                                n += 1;
                             }
+                            // One an earlier hop left out counts here too: still unexpanded.
+                            n += usize::from(unexpanded_ids.contains(&o.id));
                         }
                         next.push(FlowNext {
                             topic: label,
-                            outcome: FlowOutcome::DepthLimit(n),
+                            outcome: if n == 0 {
+                                FlowOutcome::AlreadyTraced
+                            } else {
+                                FlowOutcome::DepthLimit(n)
+                            },
                             more: 0,
                         });
                         continue;
                     }
                     let more = others.len().saturating_sub(bounds.fan_out);
                     others.truncate(bounds.fan_out);
+                    let queued = queue.len();
                     for o in others {
                         if seen_entries.insert(o.id) {
                             reached.push(o);
@@ -1382,9 +1399,16 @@ impl ContractGraph {
                             });
                         }
                     }
+                    // `Followed` left empty after the walk means the hop cap, so a topic
+                    // whose counterparts are all traced already must not use it.
+                    let outcome = if queue.len() == queued {
+                        FlowOutcome::AlreadyTraced
+                    } else {
+                        FlowOutcome::Followed(Vec::new())
+                    };
                     next.push(FlowNext {
                         topic: label,
-                        outcome: FlowOutcome::Followed(Vec::new()),
+                        outcome,
                         more,
                     });
                 }

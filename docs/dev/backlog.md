@@ -8,9 +8,8 @@ from [`../eda-known-limits.md`](../eda-known-limits.md) (16-repository run, olde
 
 | # | item | why |
 | --: | :-- | :-- |
-| 1 | `trace_flow` states false limits: "hop limit (2000)" not reached, "Depth limit reached: 0" | never false (sprint 1) |
-| 2 | `trace_flow` labels: `produce >` on a NATS wildcard; consume site is the method line, so 36% of proof lines miss the topic | never false (sprint 1) |
-| 3 | False path through `event-bus:1`; duplicated rows for one site (L20) | never false (sprint 1) |
+| 2 | Consume site line does not name the topic (552/1729 on the corpus: annotation above the signature, placeholder, variable). Needs a decision: keep the line, or add the topic line | cheap to read |
+| 3 | L20: no exact duplicate reproduced; `${...}` resolves to the value of every application, not the site's own | never false |
 | 4 | Compact `trace_flow`: distinct step sequences, file table, one proof line per step, limits stated (reuse the `p9/49-ask-mesh` prototype and its query set) | R5; one trace reached 47 KB |
 | 5 | Precision: an email address read as a topic (L19), Spring lifecycle events (L18) | never false |
 | 6 | Multi-repository agent tasks, truth established without MeshMCP | blocks level 2, level 3, R9 |
@@ -36,6 +35,8 @@ from [`../eda-known-limits.md`](../eda-known-limits.md) (16-repository run, olde
 
 ## COULD
 
+- `visualize_mesh` shows the NATS wildcard `orders.>` as `[REDACTED_SECRET]`.
+- A topic left out by `event_depth` reads "already traced" when a second hop publishes it.
 - `analyze_grpc` misses the Node server of CurrencyService.
 - vendure events carry the wrong broker label; imported constant `QUEUE_NAME` reported as `queue_name`.
 - Python producer reported on the function line.
