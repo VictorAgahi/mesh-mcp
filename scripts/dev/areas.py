@@ -40,7 +40,8 @@ def main():
         for t in tests:
             if t not in seen:
                 seen.add(t)
-                print(f"{name}\t{pb}\t{t}")
+                # "-" for no playbook: an empty field would collapse in affected.sh's `read`
+                print(f"{name}\t{pb or '-'}\t{t}")
 
 
 main()

@@ -85,9 +85,14 @@ pub struct ConfigValues {
     by_file: BTreeMap<PathBuf, Vec<ConfigEntry>>,
     /// key -> distinct (value, weak). Rebuilt by [`Self::rebuild`].
     index: HashMap<CompactStr, Vec<(CompactStr, bool)>>,
+    /// key -> (file, value, weak), only for a key that two files give different values: which
+    /// application a site belongs to decides which of them it reads ([`Self::resolve_at`]).
+    scoped: HashMap<CompactStr, Vec<(std::sync::Arc<Path>, CompactStr, bool)>>,
     /// Files that did not parse. A profile file in the same directory is read as weak: the
     /// base file that failed may hold the value that is really active.
     failed: std::collections::BTreeSet<PathBuf>,
+    /// Application roots of the failed files (non-empty only). Rebuilt by [`Self::rebuild`].
+    failed_roots: Vec<PathBuf>,
     /// Source files whose file index holds a `${...}` topic: re-folded when a config file
     /// changes, since their resolution may move without their own bytes changing.
     ref_files: HashSet<PathBuf>,
@@ -144,12 +149,22 @@ impl ConfigValues {
     /// Rebuilds the key index from the per-file entries, in path order (deterministic).
     pub fn rebuild(&mut self) {
         self.index.clear();
+        self.scoped.clear();
         self.memo.clear();
         self.dropped_total = 0;
+        self.failed_roots = self
+            .failed
+            .iter()
+            .filter_map(|f| application_root(f).filter(|r| !r.as_os_str().is_empty()))
+            .map(Path::to_path_buf)
+            .collect();
         let mut kept = 0usize;
         let failed_dirs: HashSet<&Path> = self.failed.iter().filter_map(|p| p.parent()).collect();
+        let mut origins: HashMap<CompactStr, Vec<(std::sync::Arc<Path>, CompactStr, bool)>> =
+            HashMap::new();
         for (path, entries) in &self.by_file {
             let sibling_failed = path.parent().is_some_and(|d| failed_dirs.contains(d));
+            let file: std::sync::Arc<Path> = std::sync::Arc::from(path.as_path());
             for e in entries {
                 if kept >= MAX_ENTRIES_TOTAL {
                     self.dropped_total += 1;
@@ -157,6 +172,11 @@ impl ConfigValues {
                 }
                 kept += 1;
                 let weak = e.weak || sibling_failed;
+                origins.entry(e.key.clone()).or_default().push((
+                    file.clone(),
+                    e.value.clone(),
+                    weak,
+                ));
                 let slot = self.index.entry(e.key.clone()).or_default();
                 match slot.iter_mut().find(|(v, _)| *v == e.value) {
                     // The same value from a strong file is a strong value.
@@ -165,6 +185,10 @@ impl ConfigValues {
                 }
             }
         }
+        self.scoped = origins
+            .into_iter()
+            .filter(|(_, o)| o.iter().any(|(_, v, _)| *v != o[0].1))
+            .collect();
         // A template or a default is no evidence against a deployed value: when a strong
         // value exists for a key, the weak ones are dropped.
         for slot in self.index.values_mut() {
@@ -172,6 +196,71 @@ impl ConfigValues {
                 slot.retain(|(_, weak)| !weak);
             }
         }
+    }
+
+    /// The values of `key` that the configuration owning `site` (the directory of a source
+    /// file) gives. A file owns a site when its application root ([`application_root`]) is an
+    /// ancestor of the site; the nearest owners win, so one application's site never reads
+    /// another application's value. Owners tied at that depth all count and two different
+    /// values among them stay weak. When the nearest owners hold only weak values (a template),
+    /// the strong values of the same application tree (a wider owner, or a file below the
+    /// owner's root, such as a deployment manifest) join them, weak. A strong value of a file
+    /// inside the owner's tree that does not own the site (a sibling module, a deployment folder)
+    /// joins too and makes every value weak, and so does a configuration file of that tree that
+    /// failed to parse (its value is unknown). `None` when no file owns the site: the caller
+    /// reads the workspace-wide values, every one weak.
+    fn scoped_values(&self, key: &str, site: &Path) -> Option<Vec<(&CompactStr, bool)>> {
+        let origins = self.scoped.get(key)?;
+        let rooted: Vec<(&Path, &CompactStr, bool)> = origins
+            .iter()
+            .filter_map(|(f, v, w)| {
+                // A relative path leaves an empty root, which would own every site.
+                let root = application_root(f).filter(|r| !r.as_os_str().is_empty())?;
+                Some((root, v, *w))
+            })
+            .collect();
+        let depth = |root: &Path| root.components().count();
+        let (tier_root, _, _) = rooted
+            .iter()
+            .filter(|(root, _, _)| site.starts_with(root))
+            .max_by_key(|(root, _, _)| depth(root))?;
+        let mut out: Vec<(&CompactStr, bool)> = Vec::new();
+        for (_, value, weak) in rooted.iter().filter(|(r, _, _)| r == tier_root) {
+            match out.iter_mut().find(|(v, _)| *v == *value) {
+                Some((_, w)) => *w &= *weak,
+                None => out.push((value, *weak)),
+            }
+        }
+        if out.iter().any(|(_, weak)| !weak) {
+            out.retain(|(_, weak)| !weak);
+        } else {
+            let same_tree = |r: &Path| tier_root.starts_with(r) || r.starts_with(tier_root);
+            let mut seen: HashSet<&CompactStr> = out.iter().map(|(v, _)| *v).collect();
+            for (_, value, _) in rooted.iter().filter(|(r, _, w)| !*w && same_tree(r)) {
+                if seen.insert(value) {
+                    out.push((value, true));
+                }
+            }
+        }
+        // A strong value of a file inside the winning root that does not own the site (a sibling
+        // module, a deployment folder) may be the real one: no longer exact. A set keeps this
+        // linear when one key has thousands of values.
+        let mut seen: HashSet<&CompactStr> = out.iter().map(|(v, _)| *v).collect();
+        let nearby: Vec<&CompactStr> = rooted
+            .iter()
+            .filter(|(r, v, w)| {
+                !*w && !site.starts_with(r) && r.starts_with(tier_root) && seen.insert(v)
+            })
+            .map(|(_, v, _)| *v)
+            .collect();
+        // A configuration of the owner's tree that failed to parse may set this key: its value
+        // is unknown, so nothing read here is exact.
+        let failed_in_tree = self.failed_roots.iter().any(|r| r.starts_with(tier_root));
+        if !nearby.is_empty() || failed_in_tree {
+            out.iter_mut().for_each(|(_, w)| *w = true);
+            out.extend(nearby.into_iter().map(|v| (v, true)));
+        }
+        Some(out)
     }
 
     /// Canonical lines of the retained entries, for the snapshot fingerprint.
@@ -204,19 +293,49 @@ impl ConfigValues {
     /// the caller keeps the placeholder as the (visible) topic. Answers are memoized per
     /// topic until the next [`Self::rebuild`].
     pub fn resolve(&self, topic: &str) -> Option<Resolved> {
+        self.resolve_at(topic, None)
+    }
+
+    /// [`Self::resolve`] for a site in directory `site`: a key that applications set to
+    /// different values is read from the nearest configuration (`scoped_values`).
+    pub fn resolve_at(&self, topic: &str, site: Option<&Path>) -> Option<Resolved> {
+        // A site-independent answer is memoized by topic alone, one that read a scoped key by
+        // directory and topic (no directory: the workspace-wide answer).
         if let Some(hit) = self.memo.get(topic) {
             return hit;
         }
-        let (resolved, _) = self.resolve_counted(topic);
-        self.memo.put(topic, &resolved);
+        let scoped_key = (!self.scoped.is_empty()).then(|| {
+            format!(
+                "{}\0{topic}",
+                site.map(|d| d.display().to_string()).unwrap_or_default()
+            )
+        });
+        if let Some(hit) = scoped_key.as_deref().and_then(|k| self.memo.get(k)) {
+            return hit;
+        }
+        let (resolved, _, depends_on_site) = self.resolve_counted_at(topic, site);
+        match scoped_key {
+            Some(k) if depends_on_site => self.memo.put(&k, &resolved),
+            _ => self.memo.put(topic, &resolved),
+        }
         resolved
     }
 
     /// [`Self::resolve`] without the memo, and the work it took (expansion steps).
     pub fn resolve_counted(&self, topic: &str) -> (Option<Resolved>, usize) {
+        let (resolved, steps, _) = self.resolve_counted_at(topic, None);
+        (resolved, steps)
+    }
+
+    /// The answer, its steps, and whether it read a key that depends on `site`.
+    fn resolve_counted_at(
+        &self,
+        topic: &str,
+        site: Option<&Path>,
+    ) -> (Option<Resolved>, usize, bool) {
         let mut work = Work::default();
         let mut visiting: Vec<&str> = Vec::new();
-        let topics = self.expand(topic, 0, &mut visiting, &mut work);
+        let topics = self.expand(topic, 0, site, &mut visiting, &mut work);
         // Every candidate, whatever produced it, must be a plain topic name.
         let resolved = if work.over {
             None
@@ -229,13 +348,14 @@ impl ConfigValues {
                 .filter(|topics| !topics.is_empty())
                 .map(|topics| Resolved { topics })
         };
-        (resolved, work.steps)
+        (resolved, work.steps, work.scoped)
     }
 
     fn expand<'a>(
         &'a self,
         text: &'a str,
         depth: usize,
+        site: Option<&Path>,
         visiting: &mut Vec<&'a str>,
         work: &mut Work,
     ) -> Option<Vec<(String, bool)>> {
@@ -252,7 +372,7 @@ impl ConfigValues {
             let end = body.find('}')?;
             let inner = &body[..end];
             rest = &body[end + 1..];
-            let alternatives = self.expand_key(inner, depth, visiting, work)?;
+            let alternatives = self.expand_key(inner, depth, site, visiting, work)?;
             if acc.len().saturating_mul(alternatives.len()) > MAX_ALTERNATIVES {
                 work.over = true;
                 return None;
@@ -279,6 +399,7 @@ impl ConfigValues {
         &'a self,
         inner: &'a str,
         depth: usize,
+        site: Option<&Path>,
         visiting: &mut Vec<&'a str>,
         work: &mut Work,
     ) -> Option<Vec<(String, bool)>> {
@@ -292,12 +413,19 @@ impl ConfigValues {
         // A default that is not a plain topic name (a credential, a URL with userinfo, ...)
         // is never used: the placeholder stays unresolved and visible as `${key}`.
         let default = default.filter(|d| plain_topic(d));
-        if let Some(values) = self.index.get(key) {
+        work.scoped |= self.scoped.contains_key(key);
+        let values = site
+            .and_then(|dir| self.scoped_values(key, dir))
+            .or_else(|| {
+                let slot = self.index.get(key)?;
+                Some(slot.iter().map(|(v, w)| (v, *w)).collect())
+            });
+        if let Some(values) = values {
             let ambiguous = values.len() > 1;
             visiting.push(key);
             let mut out: Vec<(String, bool)> = Vec::new();
             for (value, weak) in values {
-                let Some(expanded) = self.expand(value, depth + 1, visiting, work) else {
+                let Some(expanded) = self.expand(value, depth + 1, site, visiting, work) else {
                     if work.over {
                         visiting.pop();
                         return None;
@@ -311,7 +439,7 @@ impl ConfigValues {
                             visiting.pop();
                             return None;
                         }
-                        out.push((v, *weak || w || ambiguous));
+                        out.push((v, weak || w || ambiguous));
                     }
                 }
             }
@@ -336,12 +464,33 @@ impl ConfigValues {
     }
 }
 
+/// The directory a configuration file configures: its own, minus the conventional config
+/// folders (`config`, `resources`, `src/main`, `src/test`), so
+/// `app/src/main/resources/config/application.yml` configures `app`.
+fn application_root(file: &Path) -> Option<&Path> {
+    let name = |d: &Path| d.file_name().and_then(|n| n.to_str()).map(str::to_owned);
+    let mut dir = file.parent()?;
+    for conventional in [["config", "conf"], ["resources", "resources"]] {
+        if name(dir).is_some_and(|n| conventional.contains(&n.as_str())) {
+            dir = dir.parent()?;
+        }
+    }
+    if name(dir).is_some_and(|n| n == "main" || n == "test")
+        && dir.parent().and_then(name).is_some_and(|n| n == "src")
+    {
+        dir = dir.parent()?.parent()?;
+    }
+    Some(dir)
+}
+
 /// Expansion budget of one [`ConfigValues::resolve`] call.
 #[derive(Debug, Default)]
 struct Work {
     steps: usize,
     /// The budget or the candidate cap was exceeded: abandon the whole expansion.
     over: bool,
+    /// A key whose value depends on the site was read.
+    scoped: bool,
 }
 
 impl Work {
@@ -1061,6 +1210,192 @@ mod tests {
         let mut reg = PropertyRegistry::new();
         reg.ingest_properties_str(text);
         from_registry(&reg, false, false)
+    }
+
+    #[test]
+    fn a_key_two_applications_set_differently_is_read_from_the_nearest_configuration() {
+        let v = values(&[
+            (
+                "/w/a/src/main/resources/application.properties",
+                props("t=alpha"),
+            ),
+            (
+                "/w/b/src/main/resources/application.properties",
+                props("t=beta"),
+            ),
+        ]);
+        let at = |dir| topics(v.resolve_at("${t}", Some(Path::new(dir))));
+        assert_eq!(at("/w/a/src/main/java/p"), [("alpha".into(), false)]);
+        assert_eq!(at("/w/b/src/main/java/p"), [("beta".into(), false)]);
+        // No owner: both stay, weak.
+        let mut shared = at("/w/common/src/main/java");
+        shared.sort();
+        assert_eq!(shared, [("alpha".into(), true), ("beta".into(), true)]);
+        // No site: the workspace-wide answer.
+        assert_eq!(topics(v.resolve("${t}")).len(), 2);
+        // A key only one application sets is not scoped: another application still reads it.
+        let one = values(&[("/w/a/application.properties", props("u=x"))]);
+        assert_eq!(
+            topics(one.resolve_at("${u}", Some(Path::new("/w/b/src")))),
+            [("x".into(), false)]
+        );
+    }
+
+    #[test]
+    fn a_configuration_of_another_application_never_owns_the_site() {
+        let v = values(&[
+            (
+                "/w/apps/b/src/main/resources/application.properties",
+                props("t=beta"),
+            ),
+            (
+                "/w/legacy/c/src/main/resources/application.properties",
+                props("t=gamma"),
+            ),
+        ]);
+        // Site of an application that sets nothing: no owner, every value stays weak.
+        let mut got = topics(v.resolve_at("${t}", Some(Path::new("/w/apps/a/src/main/java/p"))));
+        got.sort();
+        assert_eq!(got, [("beta".into(), true), ("gamma".into(), true)]);
+        // `config/` and `src/main/resources/config/` configure their application too.
+        let v = values(&[
+            ("/w/a/config/application.yml", props("t=alpha")),
+            (
+                "/w/b/src/main/resources/config/application.yml",
+                props("t=beta"),
+            ),
+        ]);
+        let at = |dir| topics(v.resolve_at("${t}", Some(Path::new(dir))));
+        assert_eq!(at("/w/a/src/main/java"), [("alpha".into(), false)]);
+        assert_eq!(at("/w/b/src/main/java"), [("beta".into(), false)]);
+    }
+
+    #[test]
+    fn a_nearer_configuration_that_does_not_own_the_site_makes_the_owner_weak() {
+        let at = |v: &ConfigValues, dir| {
+            let mut got = topics(v.resolve_at("${t}", Some(Path::new(dir))));
+            got.sort();
+            got
+        };
+        // (a) a sibling module of the site sets another value than the root file.
+        let v = values(&[
+            ("/w/application.properties", props("t=root")),
+            (
+                "/w/a/a-boot/src/main/resources/application.properties",
+                props("t=alpha"),
+            ),
+        ]);
+        let both = [("alpha".into(), true), ("root".into(), true)];
+        assert_eq!(at(&v, "/w/a/a-web/src/main/java/p"), both);
+        // The sibling's own site is owned by it alone.
+        assert_eq!(
+            at(&v, "/w/a/a-boot/src/main/java/p"),
+            [("alpha".into(), false)]
+        );
+        // (b) a deployment folder inside the owner's tree.
+        let v = values(&[
+            ("/w/a/application.properties", props("t=alpha")),
+            ("/w/a/sub/deploy/app.properties", props("t=sub")),
+        ]);
+        assert_eq!(
+            at(&v, "/w/a/sub/src/main/java"),
+            [("alpha".into(), true), ("sub".into(), true)]
+        );
+        // A template inside the tree is no evidence against the owner's value.
+        let v = values(&[
+            ("/w/a/application.properties", props("t=alpha")),
+            ("/w/a/sub/.env.example", from_dotenv("t=tmpl", true)),
+            ("/w/b/application.properties", props("t=beta")),
+        ]);
+        assert_eq!(at(&v, "/w/a/other/src"), [("alpha".into(), false)]);
+    }
+
+    #[test]
+    fn a_configuration_of_the_owner_tree_that_failed_to_parse_makes_the_owner_weak() {
+        let failed_at = |failed: &str| {
+            let mut v = values(&[
+                ("/w/a/application.properties", props("t=alpha")),
+                ("/w/b/application.properties", props("t=beta")),
+            ]);
+            v.mark_failed(Path::new(failed));
+            v.rebuild();
+            topics(v.resolve_at("${t}", Some(Path::new("/w/a/sub/src/main/java"))))
+        };
+        // The site's own configuration is unknown: the ancestor's value is no longer exact.
+        let weak = [("alpha".into(), true)];
+        assert_eq!(
+            failed_at("/w/a/sub/src/main/resources/application.yml"),
+            weak
+        );
+        // A deployment folder of the tree, as for a parsed one.
+        assert_eq!(failed_at("/w/a/sub/deploy/application.yml"), weak);
+        // Another application's failure says nothing about this one.
+        assert_eq!(
+            failed_at("/w/b/src/main/resources/application.yml"),
+            [("alpha".into(), false)]
+        );
+    }
+
+    #[test]
+    fn a_relative_configuration_path_owns_no_site() {
+        let v = values(&[
+            ("application.properties", props("t=a")),
+            ("b/application.properties", props("t=b")),
+        ]);
+        let mut got = topics(v.resolve_at("${t}", Some(Path::new("x/src"))));
+        got.sort();
+        assert_eq!(got, [("a".into(), true), ("b".into(), true)]);
+    }
+
+    #[test]
+    fn a_template_of_the_owner_does_not_hide_a_wider_strong_value() {
+        let v = values(&[
+            (
+                "/w/a/.env.example",
+                from_dotenv("TOPIC=orders-example", true),
+            ),
+            ("/w/.env", from_dotenv("TOPIC=orders", false)),
+        ]);
+        let mut got = topics(v.resolve_at("${TOPIC}", Some(Path::new("/w/a/src"))));
+        got.sort();
+        assert_eq!(
+            got,
+            [("orders".into(), true), ("orders-example".into(), true)]
+        );
+        // Another application's strong value is not "wider": it never joins.
+        let v2 = values(&[
+            (
+                "/w/a/.env.example",
+                from_dotenv("TOPIC=orders-example", true),
+            ),
+            ("/w/b/.env", from_dotenv("TOPIC=orders-b", false)),
+        ]);
+        assert_eq!(
+            topics(v2.resolve_at("${TOPIC}", Some(Path::new("/w/a/src")))),
+            [("orders-example".into(), true)]
+        );
+        // A site outside `a` reads the root value only.
+        assert_eq!(
+            topics(v.resolve_at("${TOPIC}", Some(Path::new("/w/b/src")))),
+            [("orders".into(), false)]
+        );
+    }
+
+    #[test]
+    fn only_a_topic_reading_a_scoped_key_is_memoized_per_directory() {
+        let v = values(&[
+            ("/w/a/application.properties", props("t=alpha\nu=same")),
+            ("/w/b/application.properties", props("t=beta\nu=same")),
+        ]);
+        let memo = || v.memo.0.lock().unwrap().len();
+        for dir in ["/w/a/src", "/w/b/src", "/w/c/src"] {
+            v.resolve_at("${u}", Some(Path::new(dir)));
+        }
+        assert_eq!(memo(), 1, "one site-independent entry");
+        for dir in ["/w/a/src", "/w/b/src"] {
+            v.resolve_at("${t}", Some(Path::new(dir)));
+        }
+        assert_eq!(memo(), 3);
     }
 
     fn topics(r: Option<Resolved>) -> Vec<(String, bool)> {

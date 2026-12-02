@@ -835,8 +835,15 @@ impl FileIndex {
         // A call-site node named after its topic shows the resolved name when the
         // configuration gives exactly one.
         let mut nodes = self.nodes;
+        let site_dir = nodes
+            .first()
+            .and_then(|n| n.file_path.parent().map(Path::to_path_buf));
+        let scope = site_dir.as_deref();
         for n in nodes.iter_mut().filter(|n| n.name.contains("${")) {
-            if let Some(r) = config.resolve(&n.name).filter(|r| r.topics.len() == 1) {
+            if let Some(r) = config
+                .resolve_at(&n.name, scope)
+                .filter(|r| r.topics.len() == 1)
+            {
                 n.name = CompactStr::new(&r.topics[0].0);
             }
         }
@@ -886,7 +893,7 @@ impl FileIndex {
                 true,
                 pair,
                 &topic,
-                config,
+                (config, scope),
                 i,
                 &mut weak_nodes,
             ) {
@@ -901,7 +908,7 @@ impl FileIndex {
                 false,
                 pair,
                 &topic,
-                config,
+                (config, scope),
                 i,
                 &mut weak_nodes,
             ) {
@@ -931,7 +938,7 @@ impl FileIndex {
         producer: bool,
         pair: usize,
         topic: &CompactStr,
-        config: &ConfigValues,
+        (config, site): (&ConfigValues, Option<&Path>),
         i: usize,
         weak: &mut BTreeSet<usize>,
     ) -> Vec<CompactStr> {
@@ -942,7 +949,7 @@ impl FileIndex {
                 }
                 vec![t.clone()]
             }
-            None => Self::config_topics(topic, config, i, weak),
+            None => Self::config_topics(topic, config, site, i, weak),
         }
     }
 
@@ -951,13 +958,14 @@ impl FileIndex {
     fn config_topics(
         topic: &CompactStr,
         config: &ConfigValues,
+        site: Option<&Path>,
         i: usize,
         weak: &mut BTreeSet<usize>,
     ) -> Vec<CompactStr> {
         if !topic.contains("${") {
             return vec![topic.clone()];
         }
-        match config.resolve(topic) {
+        match config.resolve_at(topic, site) {
             Some(resolved) if !resolved.topics.is_empty() => resolved
                 .topics
                 .into_iter()
