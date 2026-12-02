@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -275,12 +276,23 @@ class Isolation(unittest.TestCase):
             self.assertIn("mcp__mesh-mcp__", run.FORCED)
 
     def test_arm_f_needs_the_mesh_binary(self):
-        with tempfile.TemporaryDirectory() as w, contextlib.redirect_stderr(io.StringIO()):
+        with tempfile.TemporaryDirectory() as w:
             tasks = Path(w) / "t.json"
             tasks.write_text(json.dumps({"tasks": [{"id": "T1", "prompt": "Q", "repo": w}]}))
-            with self.assertRaises(SystemExit):
-                sys.argv = ["run.py", "--tasks", str(tasks), "--arms", "A", "F", "--results", str(Path(w) / "r" / "x.jsonl")]
-                run.main()
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), mock.patch.object(sys, "argv", ["run.py", "--tasks", str(tasks), "--arms", "A", "F",
+                                                                                     "--results", str(Path(w) / "r" / "x.jsonl")]):
+                with self.assertRaises(SystemExit):
+                    run.main()
+            self.assertIn("arms B, C and F need --mesh-binary", err.getvalue())  # refused for the binary, not as an unknown arm
+
+    def test_an_f_row_records_the_forced_sentence(self):
+        with tempfile.TemporaryDirectory() as w:
+            bad = Path(w) / "missing"  # prepare_repo fails: the row is built without spending
+            row = run.execute({"task": "T1", "arm": "F", "rep": 0, "order": 0}, {"id": "T1", "prompt": "Q", "repo": str(bad)}, args("claude"))
+            self.assertEqual(row["forced"], run.FORCED)
+            row = run.execute({"task": "T1", "arm": "B", "rep": 0, "order": 0}, {"id": "T1", "prompt": "Q", "repo": str(bad)}, args("claude"))
+            self.assertNotIn("forced", row)
 
     def test_three_arms_rotate(self):
         runs = run.plan_runs([{"id": "T1"}], ["A", "B", "C"], 3)

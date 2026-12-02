@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Headless agent A/B runner (protocol: docs/pilot-scorecard.md).
 
-Runs a frozen task list through `claude -p` in two or three arms and appends one JSON
+Runs a frozen task list through `claude -p` in two to four arms and appends one JSON
 line per run to a results file:
   A = without MeshMCP (empty MCP config, --strict-mcp-config)
   B = with MeshMCP    (`mesh-mcp run --standalone`, isolated audit DB)
@@ -41,7 +41,7 @@ children are separate git repositories. The agent runs in the workspace (ANSWER.
 except a CLAUDE.md, which is refused; stray directories too). Without `mesh_config`, arms B, C and F index every child as a root.
 
 Order: the arms rotate across repetitions per task (two arms: A,B then B,A: ABBA;
-three: A,B,C then B,C,A then C,A,B).
+three: A,B,C then B,C,A then C,A,B; any count the same way).
 Resumable: a (task, arm, rep) already in the results file is skipped; rows
 with status != ok are re-run only with --retry-errors.
 Tool calls come from the stream-json transcript (--output-format stream-json,
@@ -358,6 +358,8 @@ def execute(run, task, args):
     carries usage keeps status ok so a rerun does not pay twice."""
     t0 = time.monotonic()
     row = dict(run, status="error", success=None, child_loaded=None, operator_leak=None, model=args.model, ts=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+    if run["arm"] == "F":
+        row["forced"] = FORCED  # a reworded sentence must not mix with older F rows unseen
     try:
         row["commit"] = prepare_repo(task, args.reset_worktree)
     except (subprocess.SubprocessError, OSError, RuntimeError) as e:
