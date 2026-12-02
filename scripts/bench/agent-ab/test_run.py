@@ -461,5 +461,166 @@ class ChildShell(unittest.TestCase):
         self.assertFalse(run.shell_probe(run.child_env({**os.environ, "HOME": str(bad)}))[0])
 
 
+FAKE_CONTEXT = """#!{py}
+import json, os, sys
+dump = {{"env": dict(os.environ), "argv": sys.argv[1:], "claude_md": None}}
+if os.path.exists("CLAUDE.md"):
+    dump["claude_md"] = open("CLAUDE.md").read()
+open({dump!r}, "w").write(json.dumps(dump))
+print(json.dumps({init}))
+if {cut!r}:
+    sys.stdout.write({cut!r})
+    sys.exit(0)
+print(json.dumps({{"type": "result", "is_error": False, "num_turns": 1, "usage": {{"input_tokens": 1}}, "result": "done"}}))
+"""
+
+CLEAN_INIT = {"type": "system", "subtype": "init", "plugins": [], "slash_commands": ["compact", "run", "init"],
+              "agents": ["Explore", "my-agent"], "skills": ["run", "init", "dataviz"], "mcp_servers": [{"name": "mesh-mcp", "status": "connected"}], "model": "m"}
+
+
+class ChildContext(unittest.TestCase):
+    """The child's context does not depend on how run.py was started: no session variables, no user layer."""
+
+    # names a Claude Code session exports, plus the secret one; values are built here, never literal
+    SESSION = {n: "v-" + n.lower() for n in (
+        "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "AI_AGENT", "TRACEPARENT", "CLAUDE_CODE_SYSTEM_PROMPT", "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_CHILD_NOTES_DIR")}
+    KEPT = {"PATH": os.environ["PATH"], "HOME": "/h", "CLAUDE_CODE_OAUTH_TOKEN": "t-" + "oauth", "CLAUDE_CODE_USE_BEDROCK": "1",
+            "CLAUDE_CODE_USE_VERTEX": "1", "CLAUDE_CODE_USE_FOUNDRY": "1", "CLAUDE_CONFIG_DIR": "/cfg", "ANTHROPIC_MODEL": "m"}
+
+    def test_session_variables_are_dropped_and_auth_is_kept(self):
+        env = run.child_env({**self.KEPT, **self.SESSION, "CLAUDE_CODE_SHELL": "/bin/zsh"})
+        self.assertEqual(set(env), set(self.KEPT) | {"CLAUDE_CODE_SHELL"})
+        self.assertTrue(env["CLAUDE_CODE_SHELL"].endswith("bash"))  # stripped first, then set: the operator's zsh does not survive
+        self.assertEqual({k: env[k] for k in self.KEPT}, self.KEPT)
+
+    def test_unknown_claude_code_variables_are_dropped_too(self):
+        env = run.child_env({"PATH": os.environ["PATH"], "CLAUDE_CODE_SOMETHING_NEW": "1", "CLAUDE_CODE_USE_BEDROCK_X": "1", "OTHER": "1"})
+        self.assertEqual(set(env), {"PATH", "OTHER", "CLAUDE_CODE_SHELL"})
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = Path(self.tmp.name)
+        self.dump = d / "dump.json"
+        self.repo = d / "repo"
+        self.repo.mkdir()
+        for c in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]):
+            subprocess.run(["git", "-C", str(self.repo), *c], check=True, capture_output=True)
+        self.routing = d / "routing.md"
+        self.routing.write_text("route here\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def fake(self, init, cut=""):
+        claude = Path(self.tmp.name) / "claude"
+        claude.write_text(FAKE_CONTEXT.format(py=sys.executable, dump=str(self.dump), init=repr(init), cut=cut))
+        claude.chmod(0o755)
+        return str(claude)
+
+    def run_arm(self, arm, init=CLEAN_INIT, cut="", **kw):
+        a = args(self.fake(init, cut), routing_file=str(self.routing), **kw)
+        old = dict(os.environ)
+        os.environ.update(self.SESSION)
+        try:
+            row = run.execute({"task": "T1", "arm": arm, "rep": 0, "order": 0}, {"id": "T1", "prompt": "p", "repo": str(self.repo)}, a)
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+        return row, json.loads(self.dump.read_text())
+
+    def test_the_child_gets_the_stripped_environment_and_the_isolation_flags_in_every_arm(self):
+        for arm in "ABC":
+            row, dump = self.run_arm(arm, exclude_claude_md=["/h/.claude/**"])
+            self.assertEqual(row["status"], "ok", arm)
+            self.assertEqual(sorted(set(self.SESSION) & set(dump["env"])), [], arm)
+            self.assertTrue(dump["env"]["CLAUDE_CODE_SHELL"].endswith("bash"), arm)
+            argv = dump["argv"]
+            self.assertEqual(argv[argv.index("--setting-sources") + 1], "project,local", arm)
+            self.assertIn("--include-hook-events", argv)
+            self.assertEqual(json.loads(argv[argv.index("--settings") + 1]), {"claudeMdExcludes": ["/h/.claude/**"]}, arm)
+            self.assertEqual(dump["claude_md"], "route here\n" if arm == "C" else None, arm)  # arm C keeps its routing CLAUDE.md
+
+    def test_a_clean_init_is_not_a_leak_and_the_rows_say_what_the_child_loaded(self):
+        row, _ = self.run_arm("B")
+        self.assertIs(row["operator_leak"], False)
+        self.assertEqual(row["child_loaded"], {"plugins": [], "skills": ["run", "init", "dataviz"], "slash_commands": ["compact", "run", "init"],
+                                               "agents": ["Explore", "my-agent"], "mcp_servers": ["mesh-mcp"], "hook_events": 0, "model": "m"})
+
+    def test_a_plugin_a_foreign_skill_a_namespaced_command_or_a_hook_is_a_leak(self):
+        plugin = dict(CLEAN_INIT, plugins=[{"name": "ponytail", "path": "/p", "source": "ponytail@ponytail"}])
+        skill = dict(CLEAN_INIT, skills=["run", "graphify"])
+        command = dict(CLEAN_INIT, slash_commands=["compact", "ponytail:ponytail"])
+        for init in (plugin, skill, command):
+            row, _ = self.run_arm("A", init)
+            self.assertIs(row["operator_leak"], True, init)
+        self.assertEqual(self.run_arm("A", plugin)[0]["child_loaded"]["plugins"], ["ponytail"])
+        hook = "\n".join(json.dumps(e) for e in (CLEAN_INIT, {"type": "system", "subtype": "hook_started", "hook_event": "PreToolUse"}))
+        loaded, leak = run.child_loaded(hook)
+        self.assertEqual((leak, loaded["hook_events"]), (True, 1))
+
+    def test_a_cut_off_last_line_does_not_null_the_leak_fields(self):
+        plugin = dict(CLEAN_INIT, plugins=[{"name": "ponytail"}])
+        row, _ = self.run_arm("A", plugin, cut='{"type": "assistant", "message": {"con')
+        self.assertIs(row["operator_leak"], True)
+        self.assertEqual(row["child_loaded"]["plugins"], ["ponytail"])
+        self.assertEqual(row["status"], "error")  # the usage parse still fails: the row is an error row, but it says what was loaded
+
+    def test_agents_are_recorded_and_never_a_leak(self):
+        row, _ = self.run_arm("A", dict(CLEAN_INIT, agents=["Explore", "operator-agent"]))
+        self.assertEqual(row["child_loaded"]["agents"], ["Explore", "operator-agent"])
+        self.assertIs(row["operator_leak"], False)
+
+    def test_flags_that_widen_the_context_are_refused_in_both_spellings(self):
+        for flag, value in (("--setting-sources", "user,project"), ("--plugin-dir", "/p"), ("--agents", "{}"),
+                            ("--append-system-prompt", "x"), ("--append-system-prompt-file", "/f"),
+                            ("--system-prompt", "x"), ("--system-prompt-file", "/f")):
+            self.assertEqual(run.unsafe_claude_args([flag, value]), [flag], flag)
+            self.assertEqual(run.unsafe_claude_args([f"{flag}={value}"]), [f"{flag}={value}"], flag)
+            self.assertEqual(run.unsafe_claude_args(["--max-turns", "5", flag, value]), [flag], flag)  # not hidden behind a decoy
+        for decoy in (["--max-turns", "5"], ["--model", "m"], ["--setting-sourcesx", "y"], ["--system-prompts", "y"]):
+            self.assertEqual(run.unsafe_claude_args(decoy), [], decoy)  # near misses still pass
+
+    def test_no_second_setting_sources_reaches_the_command(self):
+        for extra in (["--claude-arg=--setting-sources", "--claude-arg=user"], ["--claude-arg=--setting-sources=user,project,local"]):
+            tasks = Path(self.tmp.name) / "t.json"
+            tasks.write_text(json.dumps({"tasks": [{"id": "T1", "prompt": "p", "repo": str(self.repo)}]}))
+            sys.argv = ["run.py", "--tasks", str(tasks), "--results", str(Path(self.tmp.name) / "r.jsonl"), "--arms", "A", *extra]
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(run.main(), 3, extra)
+        with tempfile.TemporaryDirectory() as w:
+            cmd = run.claude_cmd("A", args("claude"), {"prompt": "p"}, w)
+        self.assertEqual(cmd.count("--setting-sources"), 1)
+
+    def test_without_an_init_event_both_fields_are_null(self):
+        self.assertEqual(run.child_loaded(""), (None, None))
+        self.assertEqual(run.child_loaded(json.dumps({"type": "result", "result": "x"})), (None, None))
+        row, _ = self.run_arm("A", dict(CLEAN_INIT, plugins=["p"]), output_format="json")  # json output: not parsed at all
+        self.assertEqual((row["child_loaded"], row["operator_leak"]), (None, None))
+
+    def test_the_dry_run_prints_the_dropped_names_and_never_a_value(self):
+        canary = "canary-" + "7f3a"
+        out = io.StringIO()
+        old = dict(os.environ)
+        os.environ.update(self.SESSION)
+        os.environ["CLAUDE_CODE_MESSAGING_TOKEN"] = canary
+        tasks = Path(self.tmp.name) / "t.json"
+        tasks.write_text(json.dumps({"tasks": [{"id": "T1", "prompt": "p", "repo": str(self.repo)}]}))
+        sys.argv = ["run.py", "--tasks", str(tasks), "--results", str(Path(self.tmp.name) / "r.jsonl"), "--arms", "A"]
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(run.main(), 0)
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+        text = out.getvalue()
+        self.assertIn("CLAUDE_CODE_MESSAGING_TOKEN", text)
+        self.assertIn("CLAUDECODE", text)
+        self.assertIn("setting sources: project,local", text)
+        self.assertNotIn(canary, text)
+        self.assertNotIn("v-claude_pid", text)
+
+
 if __name__ == "__main__":
     unittest.main()

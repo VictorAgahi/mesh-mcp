@@ -23,6 +23,8 @@ usage:
 
 The child's shell: every `claude` call gets CLAUDE_CODE_SHELL=<bash> (see child_env); --execute first runs a shell probe
 and checks that --results is outside every task repository and its parent; either failing exits 3 with nothing spent.
+The child's context: child_env drops the operator's session variables, claude_cmd passes --setting-sources project,local,
+and every row records what the child loaded (`child_loaded`, `operator_leak`).
 
 Tasks file (JSON, or the YAML subset of score_events.py; single-line prompts):
     {"tasks": [{"id": "T1", "prompt": "...", "repo": "/abs/path",
@@ -62,6 +64,20 @@ import score_events as se  # noqa: E402  (parse_yaml only)
 
 MESH_TOOL_PREFIX = "mcp__mesh-mcp__"
 SUCCESS_TIMEOUT_S = 600
+SETTING_SOURCES = "project,local"  # no user layer: ~/.claude settings, hooks, plugins, skills, CLAUDE.md stay out of every arm
+# Session variables a Claude Code session exports to its shells; the child must not inherit them. Every other
+# CLAUDE_CODE_* variable goes too, except the auth/provider/TLS names below (dropping one changes who bills the run).
+SESSION_VARS = ("CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "AI_AGENT", "TRACEPARENT")
+KEEP_CLAUDE_CODE = frozenset(f"CLAUDE_CODE_{n}" for n in (
+    "OAUTH_TOKEN", "OAUTH_REFRESH_TOKEN", "OAUTH_SCOPES", "OAUTH_CLIENT_ID", "USE_GATEWAY", "GATEWAY_TOKEN",
+    "USE_BEDROCK", "USE_VERTEX", "USE_FOUNDRY", "USE_MANTLE", "USE_ANTHROPIC_AWS", "USE_ANTHROPIC_GOOGLE_CLOUD",
+    "SKIP_BEDROCK_AUTH", "SKIP_VERTEX_AUTH", "SKIP_FOUNDRY_AUTH", "SKIP_MANTLE_AUTH", "SKIP_ANTHROPIC_AWS_AUTH",
+    "SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH", "CERT_STORE", "CLIENT_CERT", "CLIENT_KEY", "CLIENT_KEY_PASSPHRASE"))
+# The 15 skills a child of CLI 2.1.334 listed in all six pilot transcripts (skill_listing attachment, project/local sources only).
+BUILTIN_SKILLS_CLI = "2.1.334"
+BUILTIN_SKILLS = frozenset((
+    "dataviz", "update-config", "keybindings-help", "code-review", "simplify", "fewer-permission-prompts", "claude-approvals",
+    "loop", "schedule", "claude-api", "workflow-authoring", "run", "plugin-authoring", "init", "security-review"))
 
 
 def load_tasks(path):
@@ -136,8 +152,9 @@ def claude_cmd(arm, args, task, workdir):
     cmd = [args.claude, "-p", task["prompt"], "--output-format", args.output_format,
            "--mcp-config", str(mcp_config(arm, args, task, workdir)), "--strict-mcp-config",
            "--permission-mode", args.permission_mode]
+    cmd += ["--setting-sources", SETTING_SOURCES]
     if args.output_format == "stream-json":
-        cmd.append("--verbose")
+        cmd += ["--verbose", "--include-hook-events"]  # without it only SessionStart/Setup hooks are reported
     if args.model:
         cmd += ["--model", args.model]
     if args.max_budget_usd is not None:
@@ -191,6 +208,36 @@ def outside_paths(stdout, repo, children=()):
     return sorted(found)
 
 
+def child_loaded(stdout):
+    """({plugins, skills, slash_commands, agents, mcp_servers, hook_events, model}, operator_leak) from the stream-json
+    `system`/`init` event, or (None, None) when there is none (json output, a timeout before init). A leak is any plugin, any
+    skill outside BUILTIN_SKILLS, any plugin-namespaced command (`a:b`; the built-in command names are not known) or any hook
+    event. `agents` is recorded, never counted (no built-in list). The user CLAUDE.md, `model` and `effortLevel` are not in the
+    init event: operator_leak cannot see them, the guarantee there is `--setting-sources project,local` itself."""
+    init, hooks = None, 0
+    for line in stdout.splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("type") == "system" and e.get("subtype") == "init" and init is None:
+            init = e
+        elif e.get("type") == "system" and str(e.get("subtype", "")).startswith("hook_"):
+            hooks += 1
+    if init is None:
+        return None, None
+    name = lambda x: str(x.get("name", "")) if isinstance(x, dict) else str(x)  # noqa: E731
+    loaded = {"plugins": [name(p) for p in init.get("plugins") or []], "skills": [name(x) for x in init.get("skills") or []],
+              "slash_commands": [name(x) for x in init.get("slash_commands") or []],
+              "agents": [name(x) for x in init.get("agents") or []],
+              "mcp_servers": [name(x) for x in init.get("mcp_servers") or []], "hook_events": hooks, "model": init.get("model")}
+    leak = bool(loaded["plugins"] or hooks or any(x not in BUILTIN_SKILLS for x in loaded["skills"])
+                or any(":" in x for x in loaded["slash_commands"]))
+    return loaded, leak
+
+
 def row_from(run, result, tools, have_transcript):
     u = result.get("usage") or {}
     return {
@@ -240,10 +287,13 @@ def prepare_repo(task, reset):
 
 
 def child_env(base=None):
-    """The environment of every `claude` call: the operator's own plus CLAUDE_CODE_SHELL=<bash>. The CLI keeps that
-    path when it contains bash or zsh and is executable (else SHELL), so the agent's Bash tool never runs under the
-    operator's zsh profile (`alias cd=z`, NOMATCH). Raises OSError when no bash is on PATH."""
-    env = dict(os.environ if base is None else base)
+    """The environment of every `claude` call: the operator's own minus its Claude Code session variables, plus
+    CLAUDE_CODE_SHELL=<bash>. The session variables (SESSION_VARS and every CLAUDE_CODE_* outside KEEP_CLAUDE_CODE) are
+    stripped first, then CLAUDE_CODE_SHELL is set: the CLI keeps that path when it contains bash or zsh and is executable
+    (else SHELL), so the agent's Bash tool never runs under the operator's zsh profile (`alias cd=z`, NOMATCH). Raises
+    OSError when no bash is on PATH."""
+    env = {k: v for k, v in (os.environ if base is None else base).items()
+           if k not in SESSION_VARS and (not k.startswith("CLAUDE_CODE_") or k in KEEP_CLAUDE_CODE)}
     bash = shutil.which("bash", path=env.get("PATH"))
     if not bash:
         raise OSError("no bash on PATH")
@@ -301,7 +351,7 @@ def execute(run, task, args):
     the `claude` call (success_cmd, parsing) are recorded in `error`, and a row that
     carries usage keeps status ok so a rerun does not pay twice."""
     t0 = time.monotonic()
-    row = dict(run, status="error", success=None, model=args.model, ts=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
+    row = dict(run, status="error", success=None, child_loaded=None, operator_leak=None, model=args.model, ts=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
     try:
         row["commit"] = prepare_repo(task, args.reset_worktree)
     except (subprocess.SubprocessError, OSError, RuntimeError) as e:
@@ -322,6 +372,8 @@ def execute(run, task, args):
         try:
             p = subprocess.run(claude_cmd(run["arm"], args, task, workdir), cwd=task["repo"], capture_output=True,
                                text=True, timeout=args.timeout, stdin=subprocess.DEVNULL, env=child_env())
+            if args.output_format == "stream-json":  # first: tolerant of a cut-off last line, which parse_output is not
+                row["child_loaded"], row["operator_leak"] = child_loaded(p.stdout)
             result, tools, have = parse_output(p.stdout)
             row.update(row_from(run, result, tools, have))
             row["outside_paths"] = outside_paths(p.stdout, task["repo"], task.get("repos") or ())
@@ -329,6 +381,8 @@ def execute(run, task, args):
                 row["status"] = "error"
         except subprocess.TimeoutExpired as e:
             row["status"] = "timeout"
+            if args.output_format == "stream-json":
+                row["child_loaded"], row["operator_leak"] = child_loaded(_text(e.stdout))
             try:  # keep whatever usage the partial transcript carries
                 row.update(row_from(run, *parse_output(_text(e.stdout))), status="timeout")
             except (ValueError, OSError):
@@ -351,6 +405,9 @@ def execute(run, task, args):
 
 UNSAFE_ENV = "MESH_AB_ALLOW_UNSAFE_CLAUDE_ARGS"
 SAFE_MODES = ("default", "plan")
+# Flags that widen the child's context past what claude_cmd built: --setting-sources is built in, a later copy would win.
+WIDENING = ("--setting-sources", "--plugin-dir", "--agents", "--append-system-prompt", "--append-system-prompt-file",
+            "--system-prompt", "--system-prompt-file")
 
 
 def unsafe_claude_args(argv):
@@ -358,7 +415,7 @@ def unsafe_claude_args(argv):
     bad, a = [], list(argv or [])
     for i, x in enumerate(a):
         flag, _, val = x.partition("=")
-        if flag in ("--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--settings"):  # settings can set permissions.defaultMode
+        if flag in ("--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--settings") + WIDENING:  # settings can set permissions.defaultMode
             bad.append(x)
         elif flag == "--permission-mode":
             if (val or (a[i + 1] if i + 1 < len(a) else "")) not in SAFE_MODES:
@@ -385,6 +442,9 @@ def selftest():
     assert unsafe_claude_args(["--settings", "x.json"]) and unsafe_claude_args(["--settings=x.json"])
     assert not unsafe_claude_args(["--permission-mode", "plan", "--allowedTools", "Read", "--max-turns", "5"])
     assert child_env({"PATH": os.environ["PATH"]})["CLAUDE_CODE_SHELL"].endswith("bash")
+    assert "CLAUDECODE" not in child_env({"PATH": os.environ["PATH"], "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "x"})
+    init = json.dumps({"type": "system", "subtype": "init", "skills": ["init", "ponytail:ponytail"], "plugins": []})
+    assert child_loaded(init)[1] is True and child_loaded(init.replace("ponytail:ponytail", "run"))[1] is False and child_loaded("")[0] is None
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / "ws" / "repo").mkdir(parents=True)
         (Path(d) / "other").mkdir()
@@ -450,6 +510,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="ab-") as w:
             print("example command (arm of the first run): " + " ".join(
                 repr(c) if " " in c else c for c in claude_cmd(todo[0]["arm"], args, tasks[todo[0]["task"]], w)))
+    env = {}
     try:
         env = child_env()
         probe_ok, probe_detail = shell_probe(env)
@@ -457,6 +518,10 @@ def main():
         probe_ok, probe_detail = False, str(e)
     print(f"results path: {os.path.realpath(args.results)} ({'ok' if not refusal else 'REFUSED: ' + refusal})")
     print(f"shell probe: {'ok' if probe_ok else 'FAILED'} ({probe_detail})")
+    if env:
+        dropped = sorted(k for k in os.environ if k not in env)
+        print(f"child environment: {len(dropped)} operator variables dropped (names only): {', '.join(dropped) or 'none'}; "
+              f"setting sources: {SETTING_SOURCES}")
     if not args.execute:
         print("dry run: nothing executed (pass --execute and set MESH_AB_APPROVED_RUNS to run)")
         return 0
