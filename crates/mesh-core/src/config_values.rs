@@ -196,8 +196,11 @@ impl ConfigValues {
     /// another application's value. Owners tied at that depth all count and two different
     /// values among them stay weak. When the nearest owners hold only weak values (a template),
     /// the strong values of the same application tree (a wider owner, or a file below the
-    /// owner's root, such as a deployment manifest) join them, weak. `None` when no file owns
-    /// the site: the caller reads the workspace-wide values, every one weak.
+    /// owner's root, such as a deployment manifest) join them, weak. A strong value of a file
+    /// inside the owner's tree that does not own the site (a sibling module, a deployment folder)
+    /// joins too and makes every value weak, and so does a configuration file of that tree that
+    /// failed to parse (its value is unknown). `None` when no file owns the site: the caller
+    /// reads the workspace-wide values, every one weak.
     fn scoped_values(&self, key: &str, site: &Path) -> Option<Vec<(&CompactStr, bool)>> {
         let origins = self.scoped.get(key)?;
         let rooted: Vec<(&Path, &CompactStr, bool)> = origins
@@ -224,30 +227,34 @@ impl ConfigValues {
             out.retain(|(_, weak)| !weak);
         } else {
             let same_tree = |r: &Path| tier_root.starts_with(r) || r.starts_with(tier_root);
+            let mut seen: HashSet<&CompactStr> = out.iter().map(|(v, _)| *v).collect();
             for (_, value, _) in rooted.iter().filter(|(r, _, w)| !*w && same_tree(r)) {
-                if !out.iter().any(|(v, _)| *v == *value) {
+                if seen.insert(value) {
                     out.push((value, true));
                 }
             }
         }
         // A strong value of a file inside the winning root that does not own the site (a sibling
-        // module, a deployment folder) may be the real one: no longer exact.
+        // module, a deployment folder) may be the real one: no longer exact. A set keeps this
+        // linear when one key has thousands of values.
+        let mut seen: HashSet<&CompactStr> = out.iter().map(|(v, _)| *v).collect();
         let nearby: Vec<&CompactStr> = rooted
             .iter()
             .filter(|(r, v, w)| {
-                !*w && !site.starts_with(r)
-                    && r.starts_with(tier_root)
-                    && !out.iter().any(|(o, _)| o == v)
+                !*w && !site.starts_with(r) && r.starts_with(tier_root) && seen.insert(v)
             })
             .map(|(_, v, _)| *v)
             .collect();
-        if !nearby.is_empty() {
+        // A configuration of the owner's tree that failed to parse may set this key: its value
+        // is unknown, so nothing read here is exact.
+        let failed_in_tree = self.failed.iter().any(|f| {
+            application_root(f)
+                .filter(|r| !r.as_os_str().is_empty())
+                .is_some_and(|r| r.starts_with(tier_root))
+        });
+        if !nearby.is_empty() || failed_in_tree {
             out.iter_mut().for_each(|(_, w)| *w = true);
-            for v in nearby {
-                if !out.iter().any(|(o, _)| *o == v) {
-                    out.push((v, true));
-                }
-            }
+            out.extend(nearby.into_iter().map(|v| (v, true)));
         }
         Some(out)
     }
@@ -1297,6 +1304,32 @@ mod tests {
             ("/w/b/application.properties", props("t=beta")),
         ]);
         assert_eq!(at(&v, "/w/a/other/src"), [("alpha".into(), false)]);
+    }
+
+    #[test]
+    fn a_configuration_of_the_owner_tree_that_failed_to_parse_makes_the_owner_weak() {
+        let failed_at = |failed: &str| {
+            let mut v = values(&[
+                ("/w/a/application.properties", props("t=alpha")),
+                ("/w/b/application.properties", props("t=beta")),
+            ]);
+            v.mark_failed(Path::new(failed));
+            v.rebuild();
+            topics(v.resolve_at("${t}", Some(Path::new("/w/a/sub/src/main/java"))))
+        };
+        // The site's own configuration is unknown: the ancestor's value is no longer exact.
+        let weak = [("alpha".into(), true)];
+        assert_eq!(
+            failed_at("/w/a/sub/src/main/resources/application.yml"),
+            weak
+        );
+        // A deployment folder of the tree, as for a parsed one.
+        assert_eq!(failed_at("/w/a/sub/deploy/application.yml"), weak);
+        // Another application's failure says nothing about this one.
+        assert_eq!(
+            failed_at("/w/b/src/main/resources/application.yml"),
+            [("alpha".into(), false)]
+        );
     }
 
     #[test]
