@@ -106,7 +106,7 @@ TASKS = [
                "service publishes once it has recorded an order as paid (after the payment succeeded) is going to be "
                "renamed. List the repositories whose code must change for that message to keep flowing between "
                "services: write `publish RepositoryDirectory` for each repository that publishes this event and "
-               "`subscribe RepositoryDirectory` for each repository that subscribes to it.",
+               "`subscribe RepositoryDirectory` for each repository that subscribes to it. Domain events do not count.",
      "expected": ["publish Ordering.API", "subscribe Catalog.API", "subscribe WebApp", "subscribe Webhooks.API"]},
 ]
 PILOT = {"level 2": ["M1", "M2"], "backlog 14": ["M3", "M4"]}
