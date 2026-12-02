@@ -642,10 +642,11 @@ async fn same_file_guesses_are_one_block_per_consume_site() {
         text.contains("- 3 produce `x.three` at `hub main.ts:6`: continues in hop 3.1-3.3"),
         "{text}"
     );
-    // The second level is a group too; its topics were all expanded before.
+    // The second level is a group too; its topics were all expanded before, at the sites of block 1-3:
+    // one line names that block (ticket 64: `a_block_of_already_traced_sites_...`).
     assert!(text.contains("### Hop 3.1-3.3 (level 2"), "{text}");
     assert!(
-        text.contains("- 3.1 produce `x.one` at `hub main.ts:4`: already traced\n"),
+        text.contains("3 publish site(s), the same sites as the block `Hop 1-3` (`offset: 0`), every one `already traced`\n"),
         "{text}"
     );
     // The members are not printed a second time as hops of their own.
@@ -1162,4 +1163,183 @@ async fn a_block_that_fits_the_page_is_not_announced_as_too_big() {
     .await;
     assert!(text.len() < 5000 && text.len() > 3000, "{}", text.len());
     assert!(!text.contains("exceeds the page budget"), "{text}");
+}
+
+// ---- ticket 64: a block of already traced sites points at the earlier block; the cut is the engine's ----
+
+/// A second file whose handler publishes two topics the hub already expanded, at other sites.
+const OTHER_SITES: &str = "subscribe('q', ['x.three'], onOther);
+function onOther(e) {
+  publish('x.one', e);
+  publish('x.two', e);
+}
+";
+
+#[tokio::test]
+async fn a_block_of_already_traced_sites_names_the_earlier_block_instead_of_repeating_it() {
+    let (_dir, state) = rooted_workspace(&[
+        ("hub", &[("main.ts", SWITCH_HANDLER)]),
+        ("other", &[("main.ts", OTHER_SITES)]),
+    ]);
+    let text = common::plain(&call(&state, "trace_flow", json!({ "target": "in.topic" })).await);
+    // The hub's own consume site lists the sites of block 1-3 again, every one already traced: one line.
+    assert!(text.contains("### Hop 3.1-3.3 (level 2"), "{text}");
+    assert!(
+        text.contains("3 publish site(s), the same sites as the block `Hop 1-3` (`offset: 0`), every one `already traced`\n"),
+        "{text}"
+    );
+    assert!(!text.contains("- 3.1 produce"), "{text}");
+    assert!(!text.contains("- 3.3 produce"), "{text}");
+    // The earlier block keeps the lines, with what each one led to.
+    assert!(
+        text.contains(
+            "- 2 produce `x.two` at `hub main.ts:5`: no consumer statically resolved (chain end)\n"
+        ) || text.contains("- 2 produce `x.two` at `hub main.ts:5`: continues in hop"),
+        "{text}"
+    );
+    // Decoy: the other file's sites are not the hub's: its block is printed with its lines.
+    assert!(
+        text.contains("produce `x.one` at `other main.ts:3`: already traced\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("produce `x.two` at `other main.ts:4`: already traced\n"),
+        "{text}"
+    );
+    // The legend says what the reference line means.
+    assert!(
+        text.contains("names that block instead of repeating them"),
+        "{text}"
+    );
+}
+
+/// The engine expands a topic at the first hop that reaches it breadth-first, and the page lists hops
+/// depth-first: `shared.topic` is reached by `d` (level 2, listed last) before `e` (level 3, listed
+/// first). `already traced` stays on `e`, the hop the engine cut, and `d` keeps the expansion.
+#[tokio::test]
+async fn already_traced_sits_on_the_hop_the_engine_cut_not_on_the_first_one_printed() {
+    let (_dir, state) = rooted_workspace(&[
+        ("a", &[("main.ts", &relay("in.topic", "a.topic"))]),
+        ("b", &[("main.ts", &relay("in.topic", "b.topic"))]),
+        ("c", &[("main.ts", &relay("a.topic", "mid.topic"))]),
+        ("d", &[("main.ts", &relay("b.topic", "shared.topic"))]),
+        ("e", &[("main.ts", &relay("mid.topic", "shared.topic"))]),
+        ("f", &[("main.ts", &relay("shared.topic", "end.topic"))]),
+    ]);
+    let text = common::plain(&call(&state, "trace_flow", json!({ "target": "in.topic" })).await);
+    // The engine cut `e` (hop 1.1.1): it says so and names the hop below that reached the topic.
+    assert!(
+        text.contains("### Hop 1.1.1 (level 3, heuristic; chain heuristic)\n1. consume `mid.topic` at `e main.ts:2`, in `setup` (`e main.ts:1`) [heuristic]\n2. produce `shared.topic` at `e main.ts:3` [heuristic]\n-> `shared.topic`: already traced (first reached in hop 2.1, below)\n"),
+        "{text}"
+    );
+    // `d` (hop 2.1) is the first hop of the topic for the engine: it carries the expansion.
+    assert!(
+        text.contains("2. produce `shared.topic` at `d main.ts:3` [heuristic]\n-> `shared.topic`: continues in hop 2.1.1\n"),
+        "{text}"
+    );
+    // Only the cut hop says `already traced` (and the legend names it): nothing else does.
+    assert_eq!(text.matches("already traced").count(), 2, "{text}");
+}
+
+/// A copy of a sequence says `already traced` where its own hop was cut, and only there: of three
+/// hops with the same steps the first (the engine's first for the topic) carries the expansion.
+#[tokio::test]
+async fn copies_say_already_traced_only_where_their_own_hop_was_cut() {
+    let (_dir, state) = rooted_workspace(&[
+        ("a", &[("main.ts", &relay("in.topic", "out.topic"))]),
+        ("b", &[("main.ts", &relay("in.topic", "out.topic"))]),
+        ("c", &[("main.ts", &relay("out.topic", "end.topic"))]),
+    ]);
+    let text = common::plain(&call(&state, "trace_flow", json!({ "target": "in.topic" })).await);
+    assert!(
+        text.contains("-> `out.topic`: continues in hop 1.1\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Hop 2 (level 1, heuristic; chain heuristic) = S1: `b main.ts:2` (in `b main.ts:1`) | `b main.ts:3` -> already traced\n"),
+        "{text}"
+    );
+    assert_eq!(text.matches("already traced").count(), 2, "{text}");
+}
+
+/// A block a `fan_out` cut touched keeps its own lines and its cut: the reference line has no room
+/// for "+K more not followed".
+#[tokio::test]
+async fn a_block_cut_by_fan_out_is_never_shortened_to_a_reference() {
+    let handler = SWITCH_HANDLER.replace("['in.topic', 'x.three']", "['in.topic', 'x.one']");
+    let (_dir, state) = rooted_workspace(&[("hub", &[("main.ts", &handler)])]);
+    let text = common::plain(
+        &call(
+            &state,
+            "trace_flow",
+            json!({ "target": "in.topic", "fan_out": 2 }),
+        )
+        .await,
+    );
+    assert!(text.contains("### Hop 1.1-1.2 (level 2"), "{text}");
+    assert!(
+        text.contains("- 1.1 produce `x.one` at `main.ts:4`: already traced\n"),
+        "{text}"
+    );
+    assert!(!text.contains("the same sites as the block"), "{text}");
+    // Hop 2 expanded `x.two`; it is printed in the block above, so nothing is "below".
+    assert!(
+        text.contains("- 1.2 produce `x.two` at `main.ts:5`: already traced\n"),
+        "{text}"
+    );
+    assert_eq!(
+        text.matches("+1 more not followed (fan_out 2)").count(),
+        2,
+        "{text}"
+    );
+}
+
+/// The first hop to reach a topic carries its outcome whatever that is: here a chain end. The cut
+/// hop points at it, and does not call it an expansion.
+#[tokio::test]
+async fn a_cut_points_at_the_first_hop_even_when_that_hop_is_a_chain_end() {
+    let (_dir, state) = rooted_workspace(&[
+        ("a", &[("main.ts", &relay("in.topic", "mid.topic"))]),
+        ("b", &[("main.ts", &relay("in.topic", "dead.topic"))]),
+        ("c", &[("main.ts", &relay("mid.topic", "dead.topic"))]),
+    ]);
+    let text = common::plain(&call(&state, "trace_flow", json!({ "target": "in.topic" })).await);
+    assert!(
+        text.contains("-> `dead.topic`: already traced (first reached in hop 2, below)\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("-> `dead.topic`: no consumer statically resolved (chain end)\n"),
+        "{text}"
+    );
+    assert!(!text.contains("expanded in hop"), "{text}");
+}
+
+/// A block folded into a reference keeps the pointer of a member whose first-reaching hop is listed
+/// below it.
+#[tokio::test]
+async fn a_folded_block_keeps_the_pointers_of_its_members() {
+    let handler = SWITCH_HANDLER.replace("['in.topic', 'x.three']", "['mid.topic', 'x.two']");
+    let (_dir, state) = rooted_workspace(&[
+        ("a", &[("main.ts", &relay("in.topic", "a.topic"))]),
+        ("c", &[("main.ts", &relay("a.topic", "mid.topic"))]),
+        ("hub", &[("main.ts", &handler)]),
+        ("q", &[("main.ts", &relay("in.topic", "q.topic"))]),
+        ("z", &[("main.ts", &relay("q.topic", "x.one"))]),
+    ]);
+    let text = common::plain(
+        &call(
+            &state,
+            "trace_flow",
+            json!({ "target": "in.topic", "event_depth": 5 }),
+        )
+        .await,
+    );
+    assert!(
+        text.contains("3 publish site(s), the same sites as the block `Hop 1.1.1-1.1.3` (`offset: 2`), every one `already traced`; 1.1.2.1 (first reached in hop 2.1, below)\n"),
+        "{text}"
+    );
+    // Decoy: the members that do not point anywhere add nothing to the line.
+    assert!(!text.contains("1.1.2.2 (first"), "{text}");
+    assert!(!text.contains("- 1.1.2.1 produce"), "{text}");
 }

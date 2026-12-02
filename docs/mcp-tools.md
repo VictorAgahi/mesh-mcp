@@ -1114,7 +1114,10 @@ with `(in L)` when its enclosing callable is on another line; a callee declarati
 site, `|` between steps), then its end and what follows it. No place is dropped: every hop keeps its
 id, its places and its own outcome (a cut is said on the hop that carries it, never folded into the
 sequence). A copy says `already traced` where the engine says so: a topic is expanded once per
-answer, so only the first hop of a sequence carries the topic's own outcome.
+answer, at the first hop that reaches it breadth-first (whatever that hop's own outcome: a chain end,
+a bound, or its consumers), so only that hop carries the topic's own outcome. The page lists hops
+depth-first: when the hop that reached the topic first is listed after the hop that was cut, the cut
+hop says `already traced (first reached in hop 2.1, below)`.
 
 Calls are resolved without a type checker, from the calls layer (`Callable` nodes and `Calls`
 edges, `contracts/calls.rs`): TypeScript / NestJS / Angular (9.0 T2a), Java / Spring, Go and Python
@@ -1136,7 +1139,11 @@ its `path:line` and what follows it (`continues in hop 1.1.1.1-1.1.1.4`, `no con
 resolved (chain end)`, `already traced`; a run of three or more consecutive ids is written `a-b`).
 Nothing is dropped: the hops keep their ids and counts (`Hops: N` counts hops, not blocks), the topics
 keep their own expansion (once per answer), and a `fan_out` cut on that consume site is said on the
-block (`+K more not followed (fan_out F)`). A group needs two or more same-file hops; a hop with a
+block (`+K more not followed (fan_out F)`). A block whose publishes are all `already traced` and that
+lists the same sites (places, topics, confidences) as an earlier block says so in one line instead of
+repeating the lines: `..., 7 publish site(s), the same sites as the block `Hop 7.1-7.7` (`offset: 16`),
+every one `already traced``; its hop ids stay in its heading, a member's `(first reached in hop X, below)` pointer follows the line, and a block a `fan_out` cut touched keeps
+its lines. A group needs two or more same-file hops; a hop with a
 resolved call path keeps the numbered-step format, and so does a single same-file hop. A page that
 starts inside a group (`offset` of a hop that is not the first) prints the whole group, and a page
 never ends inside one. A group's members are separated by the hops that continue them, so a page can
@@ -1201,7 +1208,7 @@ notes; a later page says so and prints only its hops and the `Files` it uses.
 ```markdown
 ## Flow trace for `POST /orders` (forward)
 *Entry: route `POST /orders`, 1 entry site(s). Bounds (clamped): event_depth 3, call_depth 6, fan_out 20. Hops: 4; weakest chain confidence: ambiguous.*
-*Places are `F<n>:<line>`, the files under `Files`. A hop runs from an entry site (consumer, route, handler) through resolved calls (`call`: callee declaration, `at` the call site) to a publish; hop 1.2 continues hop 1 through the topic it publishes. Confidence per step: exact / heuristic / ambiguous; a hop is as strong as its weakest step, a chain as its weakest hop. `already traced`: the topic was expanded earlier in this answer (cycle or join).*
+*Places are `F<n>:<line>`, the files under `Files`. A hop runs from an entry site (consumer, route, handler) through resolved calls (`call`: callee declaration, `at` the call site) to a publish; hop 1.2 continues hop 1 through the topic it publishes. Confidence per step: exact / heuristic / ambiguous; a hop is as strong as its weakest step, a chain as its weakest hop. `already traced`: the topic was first reached at another hop (cycle or join).*
 
 Files:
 F1 src/order.controller.ts
