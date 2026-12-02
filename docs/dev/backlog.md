@@ -11,7 +11,6 @@ from [`../eda-known-limits.md`](../eda-known-limits.md) (16-repository run, olde
 | 2 | Consume site line does not name the topic (552/1729 on the corpus: annotation above the signature, placeholder, variable). Needs a decision: keep the line, or add the topic line | cheap to read |
 | 3 | L20: no exact duplicate reproduced; `${...}` resolves to the value of every application, not the site's own | never false |
 | 4 | Compact `trace_flow`: distinct step sequences, file table, one proof line per step, limits stated (reuse the `p9/49-ask-mesh` prototype and its query set) | R5; one trace reached 47 KB |
-| 5 | Precision: an email address read as a topic (L19), Spring lifecycle events (L18) | never false |
 | 6 | Multi-repository agent tasks, truth established without MeshMCP | blocks level 2, level 3, R9 |
 | 7 | Rewrite the product instructions around the question ("what does X trigger, who reacts") | tool called 0/18 unprompted |
 | 8 | Recall: type registrations (`AddSubscription<E,H>`, `SubscribeToIntegrationEvent<T>`, `IConsumer<T>`) (L07, L08) | about 39 sites, T1 |

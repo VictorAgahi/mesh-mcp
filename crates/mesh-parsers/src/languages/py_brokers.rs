@@ -127,9 +127,16 @@ pub(crate) struct Scan {
     sites: Vec<Site>,
     claims: HashMap<(usize, usize), Claim>,
     capped: bool,
+    /// An import line of the file names a broker library.
+    brokered: bool,
 }
 
 impl Scan {
+    /// Whether the file imports a broker library at all.
+    pub(crate) fn brokered(&self) -> bool {
+        self.brokered
+    }
+
     /// The claim on `call`, if this pass recognised it.
     pub(crate) fn claim(&self, call: Node) -> Option<Claim> {
         self.claims
@@ -171,6 +178,103 @@ const PREFILTER: &[&str] = &[
     ".produce(",
     ".send_and_wait(",
 ];
+
+/// Libraries whose import lets the shape-based reader take a generic `send` / `publish` receiver
+/// as a producer (matched as a substring of the import line; an unbound `notifications.send("a@b.c", ...)` is not one).
+const BROKER_LIBS: &[&str] = &[
+    "pika",
+    "kombu",
+    "redis",
+    "valkey",
+    "aiormq",
+    "aiobotocore",
+    "hbmqtt",
+    "nats",
+    "boto3",
+    "pubsub",
+    "kafka",
+    "faust",
+    "pulsar",
+    "paho",
+    "aiomqtt",
+    "asyncio_mqtt",
+    "gmqtt",
+    "amqtt",
+    "zmq",
+    "stomp",
+    "amqp",
+    "servicebus",
+    "eventhub",
+];
+
+/// The file with the inside of every string and every comment removed (newlines kept), read by one
+/// character scan: normal code, `'` / `"` strings with backslash escapes that end at the line end
+/// when unterminated, triple-quoted strings of either kind, `#` comments to the end of the line.
+/// A triple-quoted string left open at the end of the file hides only what follows it. String
+/// prefixes (`r`, `b`, `f`) are code and stay.
+fn code_outside_strings(content: &str) -> String {
+    let s = content.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        let c = s[i];
+        match c {
+            b'#' => {
+                while i < s.len() && s[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'\'' | b'"' => {
+                if s.get(i + 1) == Some(&c) && s.get(i + 2) == Some(&c) {
+                    i += 3;
+                    while i < s.len() {
+                        if s[i] == b'\\' {
+                            i += 2;
+                        } else if s[i] == c && s.get(i + 1) == Some(&c) && s.get(i + 2) == Some(&c)
+                        {
+                            i += 3;
+                            break;
+                        } else {
+                            if s[i] == b'\n' {
+                                out.push(b'\n');
+                            }
+                            i += 1;
+                        }
+                    }
+                } else {
+                    i += 1;
+                    while i < s.len() && s[i] != b'\n' {
+                        if s[i] == b'\\' && s.get(i + 1) != Some(&b'\n') {
+                            i += 2;
+                        } else if s[i] == c {
+                            i += 1;
+                            break;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                }
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Whether the code of the file (outside strings and comments, see [`code_outside_strings`]) has
+/// an `import` / `from` statement line, at any indentation and with any alias, that contains a
+/// [`BROKER_LIBS`] name as a substring (`from app.redis_utils import x` counts). Not modelled: a
+/// statement after a `;` and a backslash continuation.
+fn imports_broker(content: &str) -> bool {
+    code_outside_strings(content).lines().any(|l| {
+        let l = l.trim_start();
+        (l.starts_with("import ") || l.starts_with("from "))
+            && BROKER_LIBS.iter().any(|lib| l.contains(lib))
+    })
+}
 
 /// Methods a call is read for at all, so the receiver evaluation runs on few calls.
 const CALL_NAMES: &[&str] = &[
@@ -1586,6 +1690,7 @@ pub(crate) fn scan(tree: &Tree, content: &str) -> Scan {
         sites: out.sites,
         claims: out.claims,
         capped,
+        brokered: imports_broker(content),
     }
 }
 

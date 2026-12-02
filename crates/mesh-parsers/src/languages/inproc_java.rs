@@ -25,6 +25,27 @@ use tree_sitter::{Node, Tree};
 
 const PUBLISH_SIGNATURE: &str = "spring-event publishEvent";
 
+/// Spring and Spring Boot lifecycle events: the framework publishes them, no user code does, so
+/// they are noise in a topic graph (known limit L18). Matched by simple name; a user event of
+/// another name is kept.
+const LIFECYCLE: &[&str] = &[
+    "ContextRefreshedEvent",
+    "ContextStartedEvent",
+    "ContextStoppedEvent",
+    "ContextClosedEvent",
+    "ApplicationStartingEvent",
+    "ApplicationEnvironmentPreparedEvent",
+    "ApplicationContextInitializedEvent",
+    "ApplicationPreparedEvent",
+    "ApplicationStartedEvent",
+    "ApplicationReadyEvent",
+    "ApplicationFailedEvent",
+    "AvailabilityChangeEvent",
+    "WebServerInitializedEvent",
+    "ServletWebServerInitializedEvent",
+    "ReactiveWebServerInitializedEvent",
+];
+
 /// Event types that hear every event: they name no class a producer could match.
 const CATCH_ALL: &[&str] = &["Object", "ApplicationEvent", "PayloadApplicationEvent"];
 
@@ -61,7 +82,8 @@ fn simple_type(node: Node, source: &[u8]) -> Option<String> {
 }
 
 fn event_class(node: Node, source: &[u8]) -> Option<String> {
-    simple_type(node, source).filter(|n| !CATCH_ALL.contains(&n.as_str()))
+    simple_type(node, source)
+        .filter(|n| !CATCH_ALL.contains(&n.as_str()) && !LIFECYCLE.contains(&n.as_str()))
 }
 
 /// Last segment of an annotation name (`org.springframework...EventListener`).

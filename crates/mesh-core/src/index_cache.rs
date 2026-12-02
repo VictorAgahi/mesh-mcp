@@ -167,7 +167,8 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// v37: a credential-looking literal is no longer a topic name (9.0 T31).
 /// v38: a Kafka Streams `Owner.NAME` whose owner name a file declares twice resolves nothing (9.0 T32).
 /// v39: Celery tasks on an app imported from another file (9.0 T33): `FileIndex` gained `celery`.
-const SCHEMA_VERSION: u8 = 39;
+/// v40: no topic for an email address, a generic Python `send` / `publish` without a broker import, or a Spring lifecycle event (L18, L19).
+const SCHEMA_VERSION: u8 = 40;
 
 /// How long a cache statement waits for another connection's lock (other processes of the
 /// same workspace share the database) before failing with `SQLITE_BUSY`.

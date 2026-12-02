@@ -31,6 +31,8 @@ With a regex recipe (`recipes/ftgo-application.toml`): ftgo 0 -> 34 of 50 sites;
 | L01 | Java Kafka producer through a template variable not named `kafkaTemplate` (sample-spring-kafka-microservices: 6 of 10 truth sites found after the fix, 2 before; kafka overall 4/66 -> 9/66; the 4 still lost are Kafka Streams, L02) | T21: the receiver is resolved by declared type (`KafkaTemplate`, `KafkaOperations`, `ReactiveKafkaProducerTemplate`, `KafkaProducer`), any variable name; the scorer loses one false positive (BillingSaga) |
 | L-T23 | `${KEY:default}` topics behaved differently by broker: Kafka kept a plain-shaped default as a weak name (so `${k:hunter2-prod}` reached the graph), the JVM, Go and Python brokers stripped it | T23: one rule, `[engines.contracts] placeholder_defaults = "strip"` (default) or `"keep"`; 0 topic-position defaults in 16 public repos, no recall at stake |
 | L06 | Axon: `@EventHandler`, `@CommandHandler`, `apply(...)`, gateways (class-name events, no string topics) | T27 (#150): 237/237 on digital-restaurant, its only corpus repository; read as in-process channels named by the message class (`docs/parser-support.md` 3.14) |
+| L18 | Spring lifecycle events (`ApplicationStartedEvent`, `ApplicationReadyEvent`, `ContextRefreshedEvent`...) read as consumers (spring-petclinic-microservices, OtterJet) | Dropped by simple name in `inproc_java.rs` (`LIFECYCLE`); user-defined events keep their topic; 2 false extras gone, 0 lost |
+| L19 | Python: `send("stock@made.com", ...)` read as a producer (cosmicpython-code) | A generic `send` / `publish` needs a broker library import in the file, and a name containing `@` (outside a URL) is never a topic; 1 false extra gone, 0 lost |
 
 ## Open limits
 
@@ -59,10 +61,9 @@ Mesh-side precision defects found by the benchmark (sites mesh-mcp reports that 
 
 | ID | Defect | Count | Anchor | Today | Recipe | Proposed ticket | Size |
 | :-- | :-- | --: | :-- | :-- | :-- | :-- | :-- |
-| L18 | Spring `@EventListener(ApplicationStartedEvent.class)`: read as a consumer by design (T4 reads every `@EventListener`), but a framework lifecycle event is noise in a topic graph | 0 (extra) | spring-petclinic-microservices:.../genai/VectorStoreController.java:49 | reported as consumer `applicationstartedevent` | n/a | decide whether to drop Spring lifecycle event types (ApplicationStarted/Ready/Context*Event) | S |
-| L19 | Python: an email address string read as a topic (`send("stock@made.com", ...)`) | 0 (extra) | cosmicpython-code:src/allocation/service_layer/handlers.py:63 | reported as producer `stock@made.com`, exact | n/a | require a broker import for generic `send`/`publish` receivers; reject names containing `@` | S |
 | L20 | The same site reported several times (one row per name x4) | 0 (extra) | digital-restaurant:.../configuration/AMQPMessageSourceConfiguration.java:21 (12 rows for 3 names) | duplicated rows | n/a | dedupe sites by (file, line, role, name) in the graph or the renderer | S |
 | L21 | NestJS `queryBus.execute(new GetHeroesQuery())` and `@QueryHandler`: read as events on purpose (T4 records queries with commands and events, `docs/parser-support.md` 3.5); the benchmark truth leaves queries out because they are request/response | 0 (extra) | nest-cqrs-example:src/heroes/heroes.controller.ts:22 | reported as producer/consumer `getheroesquery` | n/a | decision: keep queries as topics (user: all event-related things count as topics) and make the truth include them | S |
+| L22 | Python: a generic `send` / `publish` on a producer built in a sibling module, in a file that imports no broker library (`from app.events import publisher`), is no longer read (gate added with L19) | 0 (none in the 54-repo corpus) | n/a | not read | n/a | cross-file receiver resolution if a field report shows one | S |
 
 ## Notes for ticket writers
 

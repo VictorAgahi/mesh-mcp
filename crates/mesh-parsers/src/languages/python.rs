@@ -1,5 +1,6 @@
 use super::py_brokers::{self, Claim};
 use super::py_celery::CeleryGate;
+use mesh_core::member_consts::literal_is_credential;
 use mesh_core::CelerySite;
 use mesh_core::{Broker, CompactStr, ContractNode, FilePath, NodeKind, RepoId};
 use std::collections::HashSet;
@@ -344,7 +345,15 @@ impl PythonExtractor {
                     // class of this file) is not the shape-based Kafka reader's.
                     if matches!(claim, None | Some(Claim::Broker(Broker::Kafka))) {
                         Self::detect_event_call(
-                            node, source, idx, producers, consumers, root, celery, waiting,
+                            node,
+                            source,
+                            idx,
+                            producers,
+                            consumers,
+                            root,
+                            celery,
+                            waiting,
+                            brokers.brokered(),
                         );
                     }
                     if let Some(Claim::Broker(b)) = claim {
@@ -596,6 +605,7 @@ impl PythonExtractor {
         root: Node,
         celery: &CeleryGate,
         waiting: &mut Vec<CelerySite>,
+        brokered: bool,
     ) {
         let Some(func) = node.child_by_field_name("function") else {
             return;
@@ -633,7 +643,17 @@ impl PythonExtractor {
                         }
                     }
                     "produce" | "send" | "send_and_wait" | "publish" => {
-                        if let Some(topic) = Self::first_arg_value(args, source, "topic", root) {
+                        // `send` / `publish` are everyday method names: without a broker
+                        // import, or with an `@` (an email address), the string is no topic. A
+                        // credential-shaped literal always passes, so the refusal counts it.
+                        let generic = matches!(method, "send" | "publish");
+                        if let Some(topic) = Self::first_arg_value(args, source, "topic", root)
+                            .filter(|t| {
+                                !generic
+                                    || literal_is_credential(t)
+                                    || (brokered && !t.contains('@'))
+                            })
+                        {
                             producers.push((enclosing, CompactStr::new(topic)));
                         }
                     }
