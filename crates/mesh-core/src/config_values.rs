@@ -190,29 +190,39 @@ impl ConfigValues {
         }
     }
 
-    /// The values of `key` that the configuration nearest to `site` (the directory of a source
-    /// file) gives: the files sharing the longest directory prefix with it, so one application's
-    /// site never reads another application's value. Files tied at that depth all count, and
-    /// two different values among them stay weak: the owner cannot be told apart.
+    /// The values of `key` that the configuration owning `site` (the directory of a source
+    /// file) gives. A file owns a site when its application root ([`application_root`]) is an
+    /// ancestor of the site; the nearest owners win, so one application's site never reads
+    /// another application's value. Owners tied at that depth all count and two different
+    /// values among them stay weak. When the nearest owners hold only weak values (a template),
+    /// the strong values of wider owners join them, weak. `None` when no file owns the site:
+    /// the caller reads the workspace-wide values, every one weak.
     fn scoped_values(&self, key: &str, site: &Path) -> Option<Vec<(&CompactStr, bool)>> {
         let origins = self.scoped.get(key)?;
-        let depth = |f: &Path| {
-            let dir = f.parent().unwrap_or(f);
-            dir.components()
-                .zip(site.components())
-                .take_while(|(a, b)| a == b)
-                .count()
-        };
-        let best = origins.iter().map(|(f, _, _)| depth(f)).max()?;
+        let owners: Vec<(usize, &CompactStr, bool)> = origins
+            .iter()
+            .filter_map(|(f, v, w)| {
+                let root = application_root(f)?;
+                site.starts_with(root)
+                    .then(|| (root.components().count(), v, *w))
+            })
+            .collect();
+        let best = owners.iter().map(|(d, _, _)| *d).max()?;
         let mut out: Vec<(&CompactStr, bool)> = Vec::new();
-        for (_, value, weak) in origins.iter().filter(|(f, _, _)| depth(f) == best) {
-            match out.iter_mut().find(|(v, _)| *v == value) {
+        for (_, value, weak) in owners.iter().filter(|(d, _, _)| *d == best) {
+            match out.iter_mut().find(|(v, _)| *v == *value) {
                 Some((_, w)) => *w &= *weak,
                 None => out.push((value, *weak)),
             }
         }
         if out.iter().any(|(_, weak)| !weak) {
             out.retain(|(_, weak)| !weak);
+        } else {
+            for (_, value, _) in owners.iter().filter(|(d, _, w)| *d < best && !*w) {
+                if !out.iter().any(|(v, _)| *v == *value) {
+                    out.push((value, true));
+                }
+            }
         }
         Some(out)
     }
@@ -253,25 +263,40 @@ impl ConfigValues {
     /// [`Self::resolve`] for a site in directory `site`: a key that applications set to
     /// different values is read from the nearest configuration (`scoped_values`).
     pub fn resolve_at(&self, topic: &str, site: Option<&Path>) -> Option<Resolved> {
-        let site = site.filter(|_| !self.scoped.is_empty());
-        let memo_key = match site {
-            Some(dir) => format!("{}\0{topic}", dir.display()),
-            None => topic.to_string(),
-        };
-        if let Some(hit) = self.memo.get(&memo_key) {
+        // A site-independent answer is memoized by topic alone, one that read a scoped key by
+        // directory and topic (no directory: the workspace-wide answer).
+        if let Some(hit) = self.memo.get(topic) {
             return hit;
         }
-        let (resolved, _) = self.resolve_counted_at(topic, site);
-        self.memo.put(&memo_key, &resolved);
+        let scoped_key = (!self.scoped.is_empty()).then(|| {
+            format!(
+                "{}\0{topic}",
+                site.map(|d| d.display().to_string()).unwrap_or_default()
+            )
+        });
+        if let Some(hit) = scoped_key.as_deref().and_then(|k| self.memo.get(k)) {
+            return hit;
+        }
+        let (resolved, _, depends_on_site) = self.resolve_counted_at(topic, site);
+        match scoped_key {
+            Some(k) if depends_on_site => self.memo.put(&k, &resolved),
+            _ => self.memo.put(topic, &resolved),
+        }
         resolved
     }
 
     /// [`Self::resolve`] without the memo, and the work it took (expansion steps).
     pub fn resolve_counted(&self, topic: &str) -> (Option<Resolved>, usize) {
-        self.resolve_counted_at(topic, None)
+        let (resolved, steps, _) = self.resolve_counted_at(topic, None);
+        (resolved, steps)
     }
 
-    fn resolve_counted_at(&self, topic: &str, site: Option<&Path>) -> (Option<Resolved>, usize) {
+    /// The answer, its steps, and whether it read a key that depends on `site`.
+    fn resolve_counted_at(
+        &self,
+        topic: &str,
+        site: Option<&Path>,
+    ) -> (Option<Resolved>, usize, bool) {
         let mut work = Work::default();
         let mut visiting: Vec<&str> = Vec::new();
         let topics = self.expand(topic, 0, site, &mut visiting, &mut work);
@@ -287,7 +312,7 @@ impl ConfigValues {
                 .filter(|topics| !topics.is_empty())
                 .map(|topics| Resolved { topics })
         };
-        (resolved, work.steps)
+        (resolved, work.steps, work.scoped)
     }
 
     fn expand<'a>(
@@ -352,6 +377,7 @@ impl ConfigValues {
         // A default that is not a plain topic name (a credential, a URL with userinfo, ...)
         // is never used: the placeholder stays unresolved and visible as `${key}`.
         let default = default.filter(|d| plain_topic(d));
+        work.scoped |= self.scoped.contains_key(key);
         let values = site
             .and_then(|dir| self.scoped_values(key, dir))
             .or_else(|| {
@@ -402,12 +428,33 @@ impl ConfigValues {
     }
 }
 
+/// The directory a configuration file configures: its own, minus the conventional config
+/// folders (`config`, `resources`, `src/main`, `src/test`), so
+/// `app/src/main/resources/config/application.yml` configures `app`.
+fn application_root(file: &Path) -> Option<&Path> {
+    let name = |d: &Path| d.file_name().and_then(|n| n.to_str()).map(str::to_owned);
+    let mut dir = file.parent()?;
+    for conventional in [["config", "conf"], ["resources", "resources"]] {
+        if name(dir).is_some_and(|n| conventional.contains(&n.as_str())) {
+            dir = dir.parent()?;
+        }
+    }
+    if name(dir).is_some_and(|n| n == "main" || n == "test")
+        && dir.parent().and_then(name).is_some_and(|n| n == "src")
+    {
+        dir = dir.parent()?.parent()?;
+    }
+    Some(dir)
+}
+
 /// Expansion budget of one [`ConfigValues::resolve`] call.
 #[derive(Debug, Default)]
 struct Work {
     steps: usize,
     /// The budget or the candidate cap was exceeded: abandon the whole expansion.
     over: bool,
+    /// A key whose value depends on the site was read.
+    scoped: bool,
 }
 
 impl Work {
@@ -1156,6 +1203,74 @@ mod tests {
             topics(one.resolve_at("${u}", Some(Path::new("/w/b/src")))),
             [("x".into(), false)]
         );
+    }
+
+    #[test]
+    fn a_configuration_of_another_application_never_owns_the_site() {
+        let v = values(&[
+            (
+                "/w/apps/b/src/main/resources/application.properties",
+                props("t=beta"),
+            ),
+            (
+                "/w/legacy/c/src/main/resources/application.properties",
+                props("t=gamma"),
+            ),
+        ]);
+        // Site of an application that sets nothing: no owner, every value stays weak.
+        let mut got = topics(v.resolve_at("${t}", Some(Path::new("/w/apps/a/src/main/java/p"))));
+        got.sort();
+        assert_eq!(got, [("beta".into(), true), ("gamma".into(), true)]);
+        // `config/` and `src/main/resources/config/` configure their application too.
+        let v = values(&[
+            ("/w/a/config/application.yml", props("t=alpha")),
+            (
+                "/w/b/src/main/resources/config/application.yml",
+                props("t=beta"),
+            ),
+        ]);
+        let at = |dir| topics(v.resolve_at("${t}", Some(Path::new(dir))));
+        assert_eq!(at("/w/a/src/main/java"), [("alpha".into(), false)]);
+        assert_eq!(at("/w/b/src/main/java"), [("beta".into(), false)]);
+    }
+
+    #[test]
+    fn a_template_of_the_owner_does_not_hide_a_wider_strong_value() {
+        let v = values(&[
+            (
+                "/w/a/.env.example",
+                from_dotenv("TOPIC=orders-example", true),
+            ),
+            ("/w/.env", from_dotenv("TOPIC=orders", false)),
+        ]);
+        let mut got = topics(v.resolve_at("${TOPIC}", Some(Path::new("/w/a/src"))));
+        got.sort();
+        assert_eq!(
+            got,
+            [("orders".into(), true), ("orders-example".into(), true)]
+        );
+        // A site outside `a` reads the root value only.
+        assert_eq!(
+            topics(v.resolve_at("${TOPIC}", Some(Path::new("/w/b/src")))),
+            [("orders".into(), false)]
+        );
+    }
+
+    #[test]
+    fn only_a_topic_reading_a_scoped_key_is_memoized_per_directory() {
+        let v = values(&[
+            ("/w/a/application.properties", props("t=alpha\nu=same")),
+            ("/w/b/application.properties", props("t=beta\nu=same")),
+        ]);
+        let memo = || v.memo.0.lock().unwrap().len();
+        for dir in ["/w/a/src", "/w/b/src", "/w/c/src"] {
+            v.resolve_at("${u}", Some(Path::new(dir)));
+        }
+        assert_eq!(memo(), 1, "one site-independent entry");
+        for dir in ["/w/a/src", "/w/b/src"] {
+            v.resolve_at("${t}", Some(Path::new(dir)));
+        }
+        assert_eq!(memo(), 3);
     }
 
     fn topics(r: Option<Resolved>) -> Vec<(String, bool)> {
