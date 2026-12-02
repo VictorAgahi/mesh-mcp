@@ -30,13 +30,18 @@ const TEST_DIRS: &[&str] = &[
     "__testing__",
 ];
 
+/// The directories under `src/main/` that hold JVM sources or resources.
+const JVM_SOURCE_ROOTS: &[&str] = &["java", "kotlin", "scala", "groovy", "resources"];
+
 /// Whether `path` is test code: a file named like a test in any supported
 /// language (`*.spec.ts`, `*.test.js`, `*_test.go`, `test_*.py`, `*Test.java`,
 /// `*_spec.rb`, …) or any file under a test-only directory (`__tests__/`,
 /// `test/`, `e2e/`, `test-utils/`, …).
 pub fn is_test_path(path: &Path) -> bool {
-    // A directory under `src/main/` is production code whatever it is called: the Kotlin and
-    // Java package `kafka.e2e` lives in `src/main/kotlin/kafka/e2e/`. The segments before it
+    // A directory under a JVM source root (`src/main/{java,kotlin,scala,groovy,resources}/`) is
+    // production code whatever it is called: the Kotlin and Java package `kafka.e2e` lives in
+    // `src/main/kotlin/kafka/e2e/`. Other `src/main/` layouts (Electron, JHipster) keep their
+    // `__mocks__` / `fixtures` / `test` directories as tests. The segments before the root
     // still count (`e2e/app/src/main/...`), and so do file names.
     let names: Vec<&str> = path
         .components()
@@ -46,9 +51,15 @@ pub fn is_test_path(path: &Path) -> bool {
         })
         .collect();
     let production_from = names
-        .windows(2)
-        .position(|w| w[0].eq_ignore_ascii_case("src") && w[1].eq_ignore_ascii_case("main"))
-        .map_or(names.len(), |i| i + 2);
+        .windows(3)
+        .position(|w| {
+            w[0].eq_ignore_ascii_case("src")
+                && w[1].eq_ignore_ascii_case("main")
+                && JVM_SOURCE_ROOTS
+                    .iter()
+                    .any(|r| r.eq_ignore_ascii_case(w[2]))
+        })
+        .map_or(names.len(), |i| i + 3);
     let in_test_dir = names[..production_from.min(names.len())]
         .iter()
         .any(|n| TEST_DIRS.iter().any(|d| d.eq_ignore_ascii_case(n)));
@@ -171,13 +182,17 @@ mod tests {
     }
 
     #[test]
-    fn e2e_stays_test_code_outside_and_above_src_main() {
+    fn e2e_and_test_dirs_stay_test_code_outside_a_jvm_source_root() {
         for p in [
             "e2e/app/src/main/kotlin/App.kt",
             "src/e2e/kotlin/kafka/Flow.kt",
             "src/test/kotlin/kafka/e2e/App.kt",
             "svc/e2e/orders.ts",
             "src/main/kotlin/kafka/e2e/OrderFlowTest.kt",
+            "app/src/main/__mocks__/kafka.ts",
+            "app/src/main/__tests__/setup.ts",
+            "src/main/webapp/app/fixtures/seed.ts",
+            "src/main/test/helpers.ts",
             "src/main/kotlin/kafka/e2e/orders.spec.ts",
         ] {
             assert!(is_test_path(Path::new(p)), "{p}");
