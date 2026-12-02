@@ -1164,7 +1164,7 @@ mod tests {
     fn ini_files_are_read_as_section_dot_key() {
         let pw = ["pass", "word"].concat();
         let text = format!(
-            "# c\n[kafka-topics]\nin_a = alpha\nin_b: beta\n; skip = no\nlist =\n    cont\n\n\
+            "# c\n[kafka-topics]\nin_a = alpha\nin_b: beta\n; skip = no\nlist =\n    cont = nope\n\n\
              [db]\n{pw} = zz9\nname = orders\n"
         );
         let got: Vec<(String, String)> = from_ini(&text, false)
