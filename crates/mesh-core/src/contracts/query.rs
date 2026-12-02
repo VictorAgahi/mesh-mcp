@@ -1088,7 +1088,7 @@ impl ContractGraph {
         flow
     }
 
-    /// Impact matrix of a change to `target` (plan 4 step 4.6a): the gRPC
+    /// Impact matrix of a change to `target`: the gRPC
     /// handlers and clients of the proto method/service it names (resolved like
     /// [`Self::analyze_grpc`]) plus the async producers, topics, consumers and
     /// sagas of the events it names ([`Self::analyze_impact_with_depth`]), each

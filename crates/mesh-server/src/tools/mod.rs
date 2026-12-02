@@ -132,7 +132,7 @@ impl ToolRegistry {
     }
 
     /// Whether `name` is one of the tools `call_tool` actually dispatches —
-    /// checked before `respond`'s `still_indexing` gate (plan 4 step 4.12e), so
+    /// checked before `respond`'s `still_indexing` gate, so
     /// an unknown tool name gets the protocol-level `-32602` it would get once
     /// indexed, not a retry-able "still indexing" that never stops being wrong.
     pub fn is_known_tool(name: &str) -> bool {
@@ -259,8 +259,8 @@ impl ToolRegistry {
     }
 
     /// Bounds how much of a skill file's `description:`/`# H1` line the hint can
-    /// quote: an unbounded value here fed straight into the 48 KB output budget
-    /// (step 4.1 review), leaving no reliable headroom for the diagnostics note
+    /// quote: an unbounded value here fed straight into the 48 KB output budget,
+    /// leaving no reliable headroom for the diagnostics note
     /// tools reserve room for.
     const SKILL_TITLE_MAX_BYTES: usize = 200;
 
@@ -292,7 +292,7 @@ impl ToolRegistry {
     }
 
     /// Audits a call refused before it ever reaches `T::run` — invalid arguments
-    /// or an RSAH governance refusal (plan 4 step 4.12b). Both used to leave
+    /// or an RSAH governance refusal. Both used to leave
     /// `invoke` through an early `return` ahead of the audit write at the end of
     /// the `spawn_blocking` block below, so a refused call left no trace in the
     /// audit log at all: exactly the failures an auditor most wants recorded.
@@ -343,7 +343,7 @@ impl ToolRegistry {
         state: Arc<AppState>,
         session: Arc<str>,
     ) -> Result<Result<String, ToolError>, ToolError> {
-        // Plan 4 step 4.8: wall-clock latency of the whole call (argument parsing,
+        // Wall-clock latency of the whole call (argument parsing,
         // governance, tool body, output capping), persisted next to its audit row.
         let started = std::time::Instant::now();
         let args: T::Args = match serde_json::from_value(arguments.clone()) {
@@ -421,7 +421,7 @@ impl ToolRegistry {
 
             // Surface the team's own playbook for this area, so the agent reads the
             // house rules before acting instead of inferring them from the code.
-            // Plan 4 step 4.1 review: prepended, like the Git-operation note below,
+            // Prepended, like the Git-operation note below,
             // instead of appended — a tool's own trailing note (e.g. smart_search's
             // and find_dependents's rejected-file note, step 4.1) is the thing that
             // must survive the 48 KB cap unclipped, so nothing else may sit after it.
@@ -434,7 +434,7 @@ impl ToolRegistry {
                     }
                 }
 
-                // Plan 4 step 4.2: while a Git operation holds reloads back, say which
+                // While a Git operation holds reloads back, say which
                 // (complete) index generation answered. Prepended, so the 48 KB cap below
                 // can never cut it off.
                 if let Some(note) = mesh_core::FileWatcherService::git_operation_note(&state) {
@@ -513,7 +513,7 @@ fn micros_since(started: std::time::Instant) -> u64 {
     u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX)
 }
 
-/// Persists the latency of the call audited as `entry_seq` (plan 4 step 4.8). The
+/// Persists the latency of the call audited as `entry_seq`. The
 /// duration is taken before the audit write, so the SQLite insert is not part of it.
 fn record_latency(state: &AppState, entry_seq: u64, duration_us: u64) {
     if let Err(e) = state.audit.record_tool_latency(entry_seq, duration_us) {
@@ -640,7 +640,7 @@ mod tests {
         assert!(utf8.len() <= 51);
     }
 
-    /// Regression (step 4.1 review): an unbounded `description:` line in a skill
+    /// Regression: an unbounded `description:` line in a skill
     /// file fed straight into the 48 KB output budget, leaving no reliable
     /// headroom for a tool's own trailing diagnostics note (`NON_RESULT_RESERVE_BYTES`
     /// only budgets for a *bounded* hint). `render_skill_hint`'s total size must stay
@@ -750,7 +750,7 @@ mod tests {
             .collect()
     }
 
-    /// Regression (step 4.12b review): invalid arguments and an RSAH governance
+    /// Regression: invalid arguments and an RSAH governance
     /// refusal both left `invoke` through an early `return`, before the audit
     /// write at the end of the `spawn_blocking` block — so neither ever reached
     /// the audit log, exactly the failures an auditor most wants recorded.
@@ -914,7 +914,7 @@ roots = ["."]
         assert!(text.contains("read services/proto-registry/auth.proto"));
     }
 
-    /// Regression (step 4.1 review): a tool's own trailing note (e.g.
+    /// Regression: a tool's own trailing note (e.g.
     /// `smart_search`'s and `find_dependents`'s rejected-file note, whose size
     /// callers reserve room for and which is documented to be "appended last,
     /// whole") must still be the true tail of the payload when a project skill

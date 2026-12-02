@@ -52,7 +52,7 @@ pub struct MeshSnapshot {
     /// The workspace roots this snapshot was indexed from, indexed by
     /// `RepoId`. Not content: `fingerprint()` uses them only to write every
     /// file path relative to its root, so the same tree checked out in two
-    /// directories (or on two machines) fingerprints the same (plan 4.12f).
+    /// directories (or on two machines) fingerprints the same.
     /// Set by the indexer and re-stamped by `AppState::install_snapshot`.
     pub roots: Arc<[PathBuf]>,
 }
@@ -198,13 +198,13 @@ pub struct AppState {
     pub reload_lock: Mutex<()>,
     /// `smart_search` result pages, invalidated on every snapshot generation bump.
     pub search_cache: SearchCache,
-    /// This workspace's persistent index cache (plan 4 step 4.4), opened once at boot by
+    /// This workspace's persistent index cache, opened once at boot by
     /// [`AppState::open_index_cache`] and shared by the boot scan and every later reload, so
     /// reloads both hit it (a branch switch back to already-seen content) and keep it under
     /// its quota. Empty when opening failed or in tests: indexing then parses everything.
     pub index_cache: OnceLock<PersistentIndexCache>,
     /// `index_cache` counters as of the last recorded indexing pass, so each
-    /// `install_snapshot` persists only its own pass's lookups (plan 4 step 4.8).
+    /// `install_snapshot` persists only its own pass's lookups.
     recorded_cache_stats: Mutex<CacheStats>,
     /// Digest of what each import-alias config (`tsconfig*.json`, `jsconfig*.json`,
     /// `package.json`) held when it last governed a reload; absent means unknown. An
@@ -273,7 +273,7 @@ impl AppState {
             .is_none_or(|p| p.cryptographic_audit_trail)
     }
 
-    /// Persists one start of this process (plan 4 step 4.8: `stats` counts `meshd`
+    /// Persists one start of this process (`stats` counts `meshd`
     /// restarts from these rows). Best-effort, like every audit write.
     fn record_process_start(&self) {
         if !self.audit_enabled() {
@@ -294,7 +294,7 @@ impl AppState {
         }
     }
 
-    /// Persists the index cache lookups made since the previous call (plan 4 step 4.8):
+    /// Persists the index cache lookups made since the previous call:
     /// `PersistentIndexCache::stats()` is in-memory only, so without this the hit rate
     /// would die with the process. A pass with no lookup writes nothing.
     fn record_index_cache_pass(&self) {

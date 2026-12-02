@@ -145,7 +145,7 @@ roots = ["."]
         assert_eq!(state.snapshot().contract_graph.node_count(), 4);
     }
 
-    /// Plan 4 step 4.2, end to end on the real OS watcher: while `.git/index.lock` exists, file
+    /// End to end on the real OS watcher: while `.git/index.lock` exists, file
     /// changes are held (no generation installed, tools answer from the old one with a note);
     /// once the lock is gone and `HEAD` has settled, everything is reloaded in exactly one new
     /// generation. The Git directory is synthetic (no `git` binary needed) but laid out exactly
@@ -257,10 +257,10 @@ roots = ["."]
         );
     }
 
-    /// On macOS (Plan 4 step 4.2) the directory *is* covered by the root's recursive FSEvents
+    /// On macOS the directory *is* covered by the root's recursive FSEvents
     /// stream, and the same guarantee comes from the in-memory event filter instead.
     ///
-    /// P2 step 3.3: registration-time filtering must mean an excluded directory never even gets
+    /// Registration-time filtering must mean an excluded directory never even gets
     /// a watch — not just that its events are filtered downstream. `node_modules` is in the
     /// default `exclude_patterns`, so a file written there after the watcher has started must
     /// never trigger a reload at all (unlike `test_file_watcher_live_reload`'s file written
@@ -320,13 +320,13 @@ roots = ["."]
         );
     }
 
-    /// P2 step 3.3: per-directory registration doesn't automatically track new subdirectories
+    /// Per-directory registration doesn't automatically track new subdirectories
     /// the way a single recursive watch did — `FileWatcherService::spawn`'s event loop must
     /// dynamically register a watch on a directory created after startup, or a whole new
     /// service directory added post-boot (e.g. `git checkout` of a branch that adds one) would
     /// silently never be watched.
     ///
-    /// Since Plan 4 step 4.2 macOS no longer registers per directory (one recursive FSEvents
+    /// macOS no longer registers per directory (one recursive FSEvents
     /// stream per root covers new directories natively; this test passes there in ~1s), so
     /// the dynamic path exercised here is the Linux/Windows one.
     ///
@@ -417,7 +417,7 @@ roots = ["."]
         );
     }
 
-    /// Plan 4 step 4.2 review: a directory renamed inside a recursively watched root is reported
+    /// A directory renamed inside a recursively watched root is reported
     /// by FSEvents as one event per *directory* (the old and the new name), never one per file
     /// it contains — the same shape as an FSEvents `MustScanSubDirs` (dropped events) hint.
     /// Neither may be discarded by the extension filter: the files under the new name must be

@@ -268,7 +268,7 @@ mod tests {
         assert_eq!(r2.status, "GOVERNANCE_BLOCKED");
     }
 
-    /// Regression test for the ultrareview finding on PR #6: `init --auto`
+    /// Regression test for a review finding: `init --auto`
     /// emits short, generic guarded keys (`"proto"`, `"k8s"`, `"deploy"`,
     /// agnostic to any specific repo's directory-naming convention) —
     /// `evaluate_guard` must not treat these as bare substrings, or any path

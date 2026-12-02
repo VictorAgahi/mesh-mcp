@@ -4,7 +4,7 @@
 //! `~/.cache/mesh-mcp/workspaces/<cache_family_id>/index-cache.db`
 //! ([`crate::identity::cache_family_id`]), shared by every worktree and config file of that
 //! repository; a workspace outside Git keeps its own directory named by
-//! [`crate::socket::workspace_id`] (plan 4 step 4.4). The file outlives an upgrade, but a
+//! [`crate::socket::workspace_id`]. The file outlives an upgrade, but a
 //! record is only ever read back by the binary version that wrote it (the version is part
 //! of every key); rows of a version no longer running age out through LRU eviction.
 //!
@@ -22,7 +22,7 @@
 //! elsewhere in the workspace. Caching the pre-numbering per-file fragment sidesteps that
 //! entirely — global `NodeId`s are still (re-)assigned fresh on every fold, cache hit or not.
 //!
-//! **Size bound (step 4.4).** Every database has a byte quota (`[cache] max_size_mb`, 2048 by
+//! **Size bound.** Every database has a byte quota (`[cache] max_size_mb`, 2048 by
 //! default). It is checked when the database is opened and after every [`put_batch`] that
 //! wrote more than [`QUOTA_CHECK_MIN_WRITES`] entries (or left database + WAL over quota, a
 //! stat-only check). Over quota, the least recently used
@@ -82,10 +82,10 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// (so a database written by another layout is dropped and recreated on open instead of
 /// being migrated — this is a disposable cache).
 /// v2: pattern / AsyncAPI / OpenAPI nodes carry their real declaration line instead
-/// of a placeholder `1` (P2 step 3.4 review).
+/// of a placeholder `1`.
 /// v3: one database per workspace, `file_index_access.last_accessed_at` LRU side table,
-/// `auto_vacuum = INCREMENTAL` (plan 4 step 4.4).
-/// v4: `file_index_access.payload_rowid`, the LRU tie-breaker (step 4.4 review).
+/// `auto_vacuum = INCREMENTAL`.
+/// v4: `file_index_access.payload_rowid`, the LRU tie-breaker.
 /// v5: TypeScript module imports attached once to top-level declarations, bare
 /// packages kept (7.0.1).
 /// v6: TypeScript top-level functions/enums/types/consts, re-exports, TSX grammar,
@@ -289,7 +289,7 @@ impl PersistentIndexCache {
     /// Runs `PRAGMA quick_check` on the SQLite database at `path`, which must already
     /// exist (never creates one — a fresh, empty database would trivially pass, and
     /// this must never be the reason one gets created). Used for both this cache and
-    /// `AuditLogger`'s database (plan 4 step 4.7), so it lives here rather than as a
+    /// `AuditLogger`'s database, so it lives here rather than as a
     /// method tied to one or the other. `Ok(true)` is "ok", `Ok(false)` a reported
     /// corruption, `Err` a failure to even open the file (itself a strong corruption
     /// signal).
@@ -358,7 +358,7 @@ impl PersistentIndexCache {
     }
 
     /// Marker file naming the canonical `base_dir` a workspace id's cache
-    /// belongs to (plan 4 step 4.7). `workspace_id` folds in this binary's
+    /// belongs to. `workspace_id` folds in this binary's
     /// version, so upgrading leaves the previous version's directory under
     /// `workspaces/` behind with nothing pointing back to it; `doctor --fix`
     /// reads this marker to recognize "an old-version leftover for the
@@ -1060,7 +1060,7 @@ mod tests {
         );
     }
 
-    /// Plan 4 step 4.4 exit criterion: inserting past a 10 MB test quota brings the database
+    /// Inserting past a 10 MB test quota brings the database
     /// (file + WAL) back to at most 80 % of the quota, evicting least recently used entries
     /// first.
     #[cfg(unix)]
@@ -1160,7 +1160,7 @@ mod tests {
         );
     }
 
-    /// Regression (CI flake after step 4.4): 1 500 entries against a 1 MiB quota, the shape
+    /// Regression (CI flake): 1 500 entries against a 1 MiB quota, the shape
     /// of `mesh-server`'s `partially_evicted_cache_indexes_exactly_like_no_cache`. With fixed
     /// 1 000-entry batches, whether one batch reached the 80 % target depended on the payload
     /// size (the absolute paths inside it): a few bytes short and the second batch deleted
@@ -1194,7 +1194,7 @@ mod tests {
         }
     }
 
-    /// Regression (Windows CI flake after step 4.4): a `TRUNCATE` checkpoint waits, through
+    /// Regression (Windows CI flake): a `TRUNCATE` checkpoint waits, through
     /// the busy handler, for every reader of an older snapshot and blocks new writers while
     /// it waits. Run with the 5 s `busy_timeout`, one process's quota check held the write
     /// lock for up to 5 s and another process's cache write (same 5 s budget) gave up with

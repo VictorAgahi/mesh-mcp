@@ -33,7 +33,7 @@ struct RawRpcCall {
     /// (`const client = new XClient(...)`). ts-proto clients are routinely
     /// built once at module level, where no declaration encloses the call
     /// site — dropping those was the whole otel-demo `frontend -> *` recall
-    /// gap (Plan 4 step 4.5). When nothing encloses the construction, the
+    /// gap. When nothing encloses the construction, the
     /// call is attributed instead to every declaration that *references*
     /// the binding (the methods that actually issue the RPCs), never to a
     /// node synthesized for the purpose: a construction whose target turns
@@ -933,7 +933,7 @@ impl TypeScriptExtractor {
             }
             // ts-proto / grpc-js generated clients: `new AdServiceClient(addr, creds)`
             // with `AdServiceClient` imported is a client-construction call
-            // site, recorded like `getService<...>` above (Plan 4 step 4.5).
+            // site, recorded like `getService<...>` above.
             "new_expression" => {
                 if let Some(ctor) = node.child_by_field_name("constructor") {
                     if let Some(service_name) =
@@ -3387,7 +3387,7 @@ export default AdGateway();
         graph
     }
 
-    /// Plan 4 step 4.5 — a module-level construction resolving to a declared
+    /// A module-level construction resolving to a declared
     /// service is attributed to the declaration that uses the client
     /// (`listAds`), never to the binding itself. Since 7.0.1 top-level
     /// `const`s are declarations, so `client` is a node — but no call is
@@ -3410,7 +3410,7 @@ export default AdGateway();
         );
     }
 
-    /// Review finding (PR #39): a module-level `new XClient()` that resolves
+    /// Review finding: a module-level `new XClient()` that resolves
     /// to no declared service — an SDK client, react-query's `QueryClient` —
     /// leaves no trace: no `CallsRpc`, no `Imports` edge (its binding is an
     /// ordinary declaration since 7.0.1, nothing more).
@@ -4018,8 +4018,6 @@ export class C {
         );
     }
 
-    // ---- 7.1.4 review round ------------------------------------------------
-
     /// `Enum.MEMBER` from a package that is not indexed must not resolve to an
     /// unrelated constant that happens to be called `MEMBER`.
     #[test]
@@ -4323,8 +4321,6 @@ export class Gw {
             "wrapped"
         );
     }
-
-    // ---- 7.1.4 second review round -----------------------------------------
 
     /// Same method name, different service: a real cross-service call made
     /// from a handler stays a (heuristic) client.

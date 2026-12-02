@@ -1,4 +1,4 @@
-//! Event-driven YAML deserializer with an explicit per-file budget (plan 4.9).
+//! Event-driven YAML deserializer with an explicit per-file budget.
 //!
 //! `serde_yaml` 0.9 loads a document's *whole* event list (one heap-allocated
 //! event per scalar/collection, plus its position) before any visitor runs. Measured

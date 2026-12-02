@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-//! 9.0 T8a review round 1, through the whole stack (index, graph, tools):
+//! JVM broker review cases, through the whole stack (index, graph, tools):
 //! - a placeholder default of a JVM broker site is never a channel name, in the graph or in any
 //!   tool answer (T6, commandment 5);
 //! - a same-file re-emit never crosses from one broker to another.

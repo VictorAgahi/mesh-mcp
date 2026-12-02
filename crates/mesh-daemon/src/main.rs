@@ -58,7 +58,7 @@ struct Args {
     idle_poll_millis: u64,
 
     /// Seconds to wait for a first client to ever connect before shutting down as an orphaned
-    /// daemon (0 = disabled). Always active by default (P2 step 3.3) since `ensure_daemon_running`
+    /// daemon (0 = disabled). Always active by default since `ensure_daemon_running`
     /// auto-spawns `meshd` ad-hoc with no supervisor; set to 0 for manual/interactive debugging
     /// runs where you intend to attach a client more than 60s after starting this by hand.
     #[arg(long, default_value = "60")]
@@ -172,7 +172,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     registry.spawn_sweeper(idle_poll);
 
     // ── Idle watchdog ─────────────────────────────────────────────────────────
-    // Always spawned (P2 step 3.3): the startup-grace deadline is an
+    // Always spawned: the startup-grace deadline is an
     // unconditional-by-default guard against an orphaned daemon (`mesh-mcp`
     // auto-spawns `meshd` ad-hoc, no launchd/systemd). Each view is dropped after
     // `idle_timeout` with no session; the daemon exits once it has no client and
@@ -223,7 +223,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // succeeds: a losing side of a bind race must never overwrite the winner's
     // record with its own, already-exiting PID.
     //
-    // Plan 4 step 4.10: once the socket is bound, confine the whole process
+    // Once the socket is bound, confine the whole process
     // (every thread, via TSYNC) so the kernel refuses any AF_INET/AF_INET6
     // socket — see `sandbox`'s module docs for scope, limits and failure policy.
     #[cfg(unix)]

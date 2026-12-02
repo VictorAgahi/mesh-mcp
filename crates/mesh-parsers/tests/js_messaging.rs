@@ -576,8 +576,6 @@ fn a_redis_producer_and_a_nats_free_consumer_meet_on_one_topic_in_the_graph() {
     assert!(consumes, "orders:created -> sub.ts");
 }
 
-// ---- review round 1 (PR #82) ------------------------------------------------------------
-
 #[test]
 fn a_nest_hybrid_controller_does_not_turn_responses_and_emitters_into_topics() {
     let fi = index(
@@ -831,8 +829,6 @@ fn a_bull_queue_is_consumed_where_process_is_called() {
     assert_eq!(events(&fi), vec![ev('C', "emails"), ev('P', "emails")]);
 }
 
-// ---- review round 2 (PR #82) ------------------------------------------------------------
-
 /// Runs `f` on a thread with the default 2 MB stack (the indexer's pools use no larger one): an unbounded recursion on a
 /// hostile file would abort the process (SIGABRT), not fail an assertion.
 fn on_small_stack<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> R {
@@ -956,8 +952,6 @@ fn a_for_loop_variable_hides_a_module_constant() {
     );
     assert_eq!(events(&fi), vec![ev('P', "module-level")]);
 }
-
-// ---- review round 3 (PR #82) ------------------------------------------------------------
 
 #[test]
 fn long_expression_chains_in_a_broker_file_stay_linear() {

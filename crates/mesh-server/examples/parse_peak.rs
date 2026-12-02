@@ -1,4 +1,4 @@
-//! Per-file parse memory probe for plan 4.9 (not part of the shipped binary).
+//! Per-file parse memory probe (not part of the shipped binary).
 //!
 //! `cargo run --release -p mesh-server --example parse_peak -- <mode> <file>`
 //! under `/usr/bin/time -l` reads the "peak memory footprint" of one parser on

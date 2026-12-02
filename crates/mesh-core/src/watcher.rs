@@ -52,7 +52,7 @@ enum WatchMode {
     /// macOS: one recursive FSEvents stream per root. Excluded directories *are* reported by the
     /// kernel, so `.gitignore`/`exclude_patterns` are applied in memory to every event.
     Recursive,
-    /// Linux/Windows: one non-recursive watch per non-excluded directory (P2 step 3.3), new
+    /// Linux/Windows: one non-recursive watch per non-excluded directory, new
     /// directories registered dynamically. Excluded directories are never watched at all.
     PerDirectory,
     /// Polling fallback: recursive per root, filtered in memory like `Recursive`.
@@ -234,11 +234,11 @@ impl FileWatcherService {
 
     /// Linux/Windows only: above this many individually watchable directories across all roots,
     /// `spawn` gives up on per-directory native registration and falls back to
-    /// `POLL_FALLBACK_INTERVAL` polling (P2 step 3.3). The cap protects against
+    /// `POLL_FALLBACK_INTERVAL` polling. The cap protects against
     /// `fs.inotify.max_user_watches`, which some CI/container images and older distro defaults
     /// leave far below the 8192+ many desktop distros now ship.
     ///
-    /// macOS has no such cap any more (Plan 4 step 4.2): it used to be 200, because `notify`'s
+    /// macOS has no such cap any more: it used to be 200, because `notify`'s
     /// FSEvents backend stops and restarts its whole event stream on every `.watch()` call
     /// (`FsEventWatcher::stop()` busy-waits for the stream's runloop to go idle — measured at
     /// over 11 s per call under load), so per-directory registration was unaffordable and any
@@ -251,8 +251,8 @@ impl FileWatcherService {
     /// purpose: polling a huge tree every 150ms would itself be real, avoidable CPU/IO cost.
     pub const POLL_FALLBACK_INTERVAL: Duration = Duration::from_secs(2);
 
-    /// The note prepended to a tool's text result while a Git operation holds reloads back
-    /// (Plan 4 step 4.2): the answer still comes, immediately, from the last complete snapshot,
+    /// The note prepended to a tool's text result while a Git operation holds reloads back:
+    /// the answer still comes, immediately, from the last complete snapshot,
     /// and says which one. `None` when no operation is in progress for this `state`.
     pub fn git_operation_note(state: &AppState) -> Option<String> {
         if ACTIVE_GIT_HOLDS.load(Ordering::Acquire) == 0 {
@@ -398,7 +398,7 @@ impl FileWatcherService {
     /// `test_file_watcher_live_reload` failing intermittently). `meshd`'s `main()` wraps this
     /// call in `tokio::task::spawn_blocking` so the synchronous work never blocks its runtime.
     ///
-    /// Every debounced batch goes through, in this order (Plan 4 step 4.2):
+    /// Every debounced batch goes through, in this order:
     /// 1. events inside a resolved Git directory feed the Git gate — *before* any exclusion
     ///    filter, which ignores `.git/` unconditionally and would otherwise swallow the lock and
     ///    `HEAD` events;

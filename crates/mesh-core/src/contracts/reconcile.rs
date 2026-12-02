@@ -680,8 +680,8 @@ impl ContractGraph {
             // The standard gRPC health-checking protocol is infrastructure every
             // server exposes, not a service-to-service dependency: an edge to
             // it (a readiness probe in a test, a `NewHealthClient` in a
-            // sidecar) is noise in every blast-radius answer (Plan 4 step 4.5:
-            // otel-demo's spurious `checkout -> health`).
+            // sidecar) is noise in every blast-radius answer
+            // (otel-demo's spurious `checkout -> health`).
             if Self::is_grpc_health_fqcn(target_str) {
                 continue;
             }

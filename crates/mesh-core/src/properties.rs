@@ -238,7 +238,7 @@ impl PropertyRegistry {
     }
 
     /// [`Self::canonical_lines`] with each owning file written relative to its
-    /// most specific workspace root (plan 4.12f).
+    /// most specific workspace root.
     pub fn canonical_lines_rooted(&self, roots: &[PathBuf]) -> Vec<String> {
         let mut lines: Vec<String> = self
             .flat_properties
@@ -394,7 +394,7 @@ impl PropertyRegistry {
     /// `(dotted.key, value)` pairs through a serde visitor — no
     /// `serde_yaml::Value` tree and no buffered event list: the events come one
     /// at a time from [`crate::yaml_stream`], whose per-file alias budget also
-    /// bounds anchor/alias expansion (plan 4.9). Only the first document is read:
+    /// bounds anchor/alias expansion. Only the first document is read:
     /// in a multi-document Spring file (`---` profile sections) it is the default
     /// profile, and merging later profile documents over it would report
     /// profile-specific overrides as the base value. (`serde_yaml::from_str`,
@@ -789,7 +789,7 @@ anchors:
         }
     }
 
-    /// Plan 4.9: an alias fan-out that `serde_yaml` would flatten into
+    /// An alias fan-out that `serde_yaml` would flatten into
     /// anchor-size x alias-count pairs is refused by the per-file budget, and
     /// the refused file ingests nothing.
     #[test]
@@ -809,7 +809,7 @@ anchors:
         assert_eq!(reg.len(), 0);
     }
 
-    /// Plan 4.9: a fan-out small enough for the alias budget but replayed under
+    /// A fan-out small enough for the alias budget but replayed under
     /// long prefixes is cut by the flattened-output budget, atomically.
     #[test]
     fn flattened_output_over_budget_ingests_nothing() {

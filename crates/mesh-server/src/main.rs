@@ -258,8 +258,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Compares an already-running daemon's recorded version (plan 4 step 4.7:
-/// written by `meshd` itself at startup, `mesh_core::socket::write_daemon_meta`)
+/// Compares an already-running daemon's recorded version
+/// (written by `meshd` itself at startup, `mesh_core::socket::write_daemon_meta`)
 /// against this `mesh-mcp` binary's own, and warns once if they differ — a
 /// daemon left over from before an upgrade otherwise keeps serving an older
 /// snapshot format or behavior with no visible sign why. Silent (not an
@@ -317,7 +317,7 @@ fn check_sibling_meshd_version(meshd_path: &Path) -> Result<(), String> {
 
 // ── Proxy helpers ─────────────────────────────────────────────────────────────
 
-/// Rotates and opens this workspace's `meshd` auto-spawn log (P2 step 3.3), replacing the old
+/// Rotates and opens this workspace's `meshd` auto-spawn log, replacing the old
 /// `Stdio::null()` — a daemon spawned ad-hoc by `ensure_daemon_running`/
 /// `ensure_daemon_running_windows` has no supervisor capturing its output, so a crash or panic
 /// *before* its own `tracing` subscriber initializes (or one bypassing it entirely, e.g. a
@@ -425,7 +425,7 @@ fn daemon_output_stdio(workspace_id: &str) -> (std::process::Stdio, std::process
 /// workspace spawn one daemon: the others wait for the lock, then find that
 /// daemon alive. Both waits are bounded; on timeout the caller falls back to
 /// standalone mode with a warning. `meshd` opens its socket first and ingests
-/// in the background (P0 step 1.8), so binding is independent of workspace size.
+/// in the background, so binding is independent of workspace size.
 #[cfg(unix)]
 async fn ensure_daemon_running(
     sock_path: &Path,
@@ -517,14 +517,14 @@ enum ProxyEnd {
     DaemonClosed,
 }
 
-/// Logged on stderr when the daemon dies mid-session (plan 4 step 4.13 (b),
-/// option (i)): the zero-copy proxy has no framing, so it cannot answer the
+/// Logged on stderr when the daemon dies mid-session
+/// (option (i)): the zero-copy proxy has no framing, so it cannot answer the
 /// requests in flight — it closes stdout, and this says why.
 #[cfg(any(unix, windows))]
 const DAEMON_LOST_MESSAGE: &str = "meshd closed the connection mid-session";
 
 /// Logged on stderr when the proxy's own connection fails right after
-/// `ensure_daemon_running` succeeded (plan 4 step 4.13 (a)).
+/// `ensure_daemon_running` succeeded.
 #[cfg(any(unix, windows))]
 const POST_ENSURE_FALLBACK_MESSAGE: &str =
     "meshd answered its liveness check but the proxy connection failed";
@@ -533,7 +533,7 @@ const POST_ENSURE_FALLBACK_MESSAGE: &str =
 /// with a readable cause, then the process exits with status 1: tokio reads
 /// stdin on a blocking thread that the runtime waits for on shutdown, so merely
 /// returning left the process alive with stdout open while the client still
-/// held stdin — a hang instead of an EOF (plan 4 step 4.13 (b), option (i)).
+/// held stdin — a hang instead of an EOF.
 #[cfg(any(unix, windows))]
 fn finish_proxy_session(end: &ProxyEnd, endpoint: &str, workspace_id: &str) {
     if *end == ProxyEnd::DaemonClosed {
@@ -798,8 +798,8 @@ async fn run_standalone(config_path: Option<&Path>) -> Result<(), Box<dyn std::e
     let rescan = Arc::new(BackgroundRescanEngine::new()?);
     let state = Arc::new(AppState::new(config, allowed_roots, audit, rescan));
 
-    // Persistent, content-hash-keyed cache of tree-sitter `FileIndex` fragments (P2 step 3.2),
-    // one database per workspace under its quota (plan 4 step 4.4); see
+    // Persistent, content-hash-keyed cache of tree-sitter `FileIndex` fragments,
+    // one database per workspace under its quota; see
     // `AppState::open_index_cache` for why a failure to open it does not fail the boot.
     let index_cache = state.open_index_cache(
         &base_dir,
@@ -942,7 +942,7 @@ mod proxy_tests {
     use super::{bridge, try_proxy_unix, ProxyAttempt, ProxyEnd};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    /// Plan 4 step 4.13 (a): the daemon answered `ensure_daemon_running`, then
+    /// The daemon answered `ensure_daemon_running`, then
     /// went away before the proxy connected. The session falls back to
     /// standalone instead of ending on an EOF.
     #[tokio::test]

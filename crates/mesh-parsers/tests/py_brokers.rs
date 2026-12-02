@@ -751,8 +751,6 @@ fn hostile_files_cost_a_bounded_walk_on_a_small_stack() {
     handle.join().unwrap();
 }
 
-// ---- 9.0 T8c fix round 1 ------------------------------------------------------------------
-
 /// `X0 = "exp.q"` then `depth` copies of `Xk = Xk-1` for each of `levels` levels: a name resolved
 /// per path costs `depth ^ levels`.
 fn chain_of_copies(levels: usize, depth: usize) -> String {

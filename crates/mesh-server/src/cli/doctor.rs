@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 pub struct DoctorCommand;
 
 /// One doctor finding. Every section produces these, so `--json` renders the
-/// whole report (7.0.0 only rendered the repairable checks of plan 4 step 4.7:
+/// whole report (7.0.0 only rendered the repairable checks:
 /// socket permissions, a stale daemon version, a corrupt or legacy cache, an
 /// orphaned per-version workspace directory — the ones `--fix` can act on).
 #[derive(Debug, Clone, serde::Serialize)]
@@ -809,11 +809,11 @@ impl DoctorCommand {
         // 6b. A degenerate workspace root (`/`, a drive root, HOME with no config).
         checks.extend(Self::workspace_root_check(config_path));
 
-        // 7. Index health (plan 4 step 4.1): the files a search can never
+        // 7. Index health: the files a search can never
         // return, with the same reasons and sizes the tools' notes give.
         checks.push(Self::index_health_check(config_path));
 
-        // 8. Repairable health (plan 4 step 4.7): socket permissions, daemon
+        // 8. Repairable health: socket permissions, daemon
         // version drift, corrupt or legacy caches, orphaned per-version
         // workspace directories — the checks `--fix` can act on.
         checks.extend(Self::run_repairable_checks(config_path, fix));
@@ -1039,7 +1039,7 @@ impl DoctorCommand {
             // A stale record survives a crash, an unclean shutdown, or a
             // reboot — not just the instant between this check and the signal
             // below — so `meta.pid` may since have been reused by an unrelated
-            // process (step 4.7 review). `terminate_process` is only ever
+            // process. `terminate_process` is only ever
             // called once `daemon_is_reachable` also confirms *something* is
             // live on this exact workspace's socket right now: a PID-reuse
             // coincidence would additionally have to bind that exact,
@@ -1289,7 +1289,7 @@ impl DoctorCommand {
         }
     }
 
-    /// Plan 4 step 4.10: whether the running `meshd` actually confined itself.
+    /// Whether the running `meshd` actually confined itself.
     /// By default it only logs a warning and keeps serving when the kernel
     /// refuses its seccomp filter, so this is where the degraded mode shows.
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables, clippy::ptr_arg))]
@@ -1387,7 +1387,7 @@ impl DoctorCommand {
     }
 
     /// Never offers a fix: a corrupt audit trail is evidence, not a disposable
-    /// cache — `doctor --fix` reports it and stops there (plan 4 step 4.7).
+    /// cache — `doctor --fix` reports it and stops there.
     fn check_audit_db(checks: &mut Vec<DoctorCheck>) {
         let path = AuditLogger::default_db_path();
         if !path.exists() {

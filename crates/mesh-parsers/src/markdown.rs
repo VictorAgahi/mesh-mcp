@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 pub const MAX_OUTPUT_BYTES: usize = 48 * 1024; // 48 KB hard limit
 
 /// Headroom kept out of a page's own budget for content `ToolRegistry::invoke` adds
-/// around it (step 4.1 review): the bounded project-skill hint and the Git-operation
+/// around it: the bounded project-skill hint and the Git-operation
 /// note, both prepended, plus slack for the header. Neither is passed into this crate,
 /// so this is an upper bound on their combined size, not an exact count.
 pub const NON_RESULT_RESERVE_BYTES: usize = 1536;
@@ -235,7 +235,7 @@ impl MarkdownFormatter {
     /// (`idx` is 0-based within the page).
     pub fn format_search_entry(idx: usize, r: &SearchResult) -> String {
         let snippet = r.snippet.trim();
-        // Plan 4 step 4.12c: a snippet showing Markdown, a doc comment with an
+        // A snippet showing Markdown, a doc comment with an
         // example, or a raw string containing its own ```` ``` ```` line closed
         // this fence early, splitting the snippet across the entry boundary. The
         // fence is now longer than the longest run of backticks the snippet
@@ -722,7 +722,7 @@ impl MarkdownFormatter {
         out
     }
 
-    /// Renders one page of an [`ImpactMatrix`] (plan 4 step 4.6a) as a compact
+    /// Renders one page of an [`ImpactMatrix`] as a compact
     /// Markdown table, paged like [`Self::format_search_page`]: rows from
     /// `offset`, at most `limit` of them and never more than fit the 48 KB
     /// payload budget; the footer names the exact `offset` of the next page.
@@ -1916,7 +1916,7 @@ mod tests {
         }
     }
 
-    /// Plan 4 step 4.6a: pages stop at `limit` or at the byte budget, whichever
+    /// Pages stop at `limit` or at the byte budget, whichever
     /// comes first, and the footer's offset resumes exactly after the last row.
     #[test]
     fn impact_matrix_pages_by_limit_and_by_byte_budget() {
@@ -1992,7 +1992,7 @@ mod tests {
         assert!(formatted.contains("export class Auth {}"));
     }
 
-    /// Regression (step 4.12c review): a snippet showing Markdown, a doc-comment
+    /// Regression: a snippet showing Markdown, a doc-comment
     /// example, or a raw string that itself contains a ```` ``` ```` line closed
     /// the entry's own fence early, splitting the snippet in two. The fence must
     /// now always be longer than the longest run of backticks inside the snippet.

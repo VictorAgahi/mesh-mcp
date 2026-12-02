@@ -14,8 +14,8 @@
 //! tags (`!Tag {..}`), so every view here unwraps a tagged node to its content
 //! too.
 //!
-//! The views are driven by [`from_yaml`], i.e. `mesh_core::yaml_stream`
-//! (plan 4.9): libyaml events pulled one at a time rather than `serde_yaml`'s
+//! The views are driven by [`from_yaml`], i.e. `mesh_core::yaml_stream`:
+//! libyaml events pulled one at a time rather than `serde_yaml`'s
 //! whole-document event list (24-29x a 1.5 MB spec), and a per-file budget on
 //! anchor/alias expansion (an alias fan-out used to grow `paths` as anchor size x
 //! alias count: a 30 KB `openapi.yaml` measured at 1.85 GB).
@@ -421,7 +421,7 @@ components: {schemas: {User: {type: object}}}
         }
     }
 
-    /// Plan 4.9 security bound: one anchored mapping replayed under many paths
+    /// Security bound: one anchored mapping replayed under many paths
     /// is refused by the per-file budget instead of materializing
     /// anchor-size x alias-count method keys.
     #[test]

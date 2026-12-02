@@ -241,8 +241,6 @@ async fn layered_go_chain_through_constructor_anchored_sites() {
     }
 }
 
-// ---- Fix round 1 (review of c3adbda) ----
-
 fn temp_workspace(files: &[(&str, &str)]) -> (tempfile::TempDir, Arc<AppState>) {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(
@@ -655,8 +653,6 @@ async fn reverse_same_file_guesses_are_one_block_too() {
         "{text}"
     );
 }
-
-// ---- 9.0 T19 fix round 1 ----
 
 /// Files at nested paths under one root (`roots = ["."]`), default config.
 fn nested_workspace(files: &[(&str, &str)]) -> (tempfile::TempDir, Arc<AppState>) {

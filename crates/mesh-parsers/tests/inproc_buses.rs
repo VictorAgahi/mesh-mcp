@@ -511,8 +511,6 @@ fn a_reverse_trace_ends_at_the_schedule_that_starts_the_flow() {
     assert_eq!(produced, vec!["report.done".to_string()]);
 }
 
-// ---- fix round 1 ------------------------------------------------------------------------
-
 const MIXED: &str = "import { Kafka } from 'kafkajs';\n\
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';\n\
 const consumer = new Kafka({ brokers: [] }).consumer({ groupId: 'g' });\n\
