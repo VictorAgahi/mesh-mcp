@@ -44,7 +44,7 @@ graph LR
 ### Tool 1: `smart_search`
 
 #### Description
-Finds **declared symbols** in the in-memory contract graph and returns them AST-decapitated
+Where is this symbol declared, and what is its signature? Finds **declared symbols** in the in-memory contract graph and returns them AST-decapitated
 (function bodies stripped) to save context window.
 
 The query is a plain **case-insensitive substring match on symbol names**, not a regular
@@ -201,7 +201,7 @@ func (h *BillingHandler) ProcessPayment(ctx context.Context, req *pb.PaymentRequ
 ### Tool 2: `find_dependents`
 
 #### Description
-Reverse dependency search across repository and microservice boundaries. Identifies the
+Who imports or uses this package, module or symbol, and what depends on it? Reverse dependency search across repository and microservice boundaries. Identifies the
 declarations, files and services that import a package (or any subpath of it: `@scope/pkg/sub`
 counts for `@scope/pkg`), import a declared symbol's package, or call an RPC — one result per
 dependent declaration by default, per file with `granularity: "file"`, per `(repo, package)` with
@@ -308,7 +308,7 @@ failure), a note lists up to 20 of those source files so the agent can read them
 ### Tool 3: `analyze_grpc`
 
 #### Description
-Comprehensive end-to-end tracing for gRPC service architectures. Correlates Protobuf definitions, Java/Go/Rust server implementations, and client stubs across all repositories.
+Who calls this gRPC method, which handler serves it, and does this `.proto` change break the wire format? End-to-end tracing for gRPC service architectures. Correlates Protobuf definitions, Java/Go/Rust server implementations, and client stubs across all repositories.
 
 It then checks the `.proto` that defines the target for **wire-format breaking changes** against a
 Git base (see [Wire-format check](#wire-format-check) below).
@@ -326,7 +326,7 @@ for the method's service in a file where no call to this method was resolved —
 client is not held in a typed field, whose calls are all recorded — are listed as "may call", even
 when other clients were found: the client list is never presented as complete when it may not be.
 
-**Negative Constraints**: A 0 means no literal call site or registration in any indexed workspace root (a method built at runtime, or a root that is not indexed, is not seen); every row gives a path:line to check, and rows marked heuristic or ambiguous deserve a targeted read. This is the tool for 'who calls this gRPC method / RPC client call sites'. DO NOT USE for message brokers or asynchronous event streams (use analyze_impact). DO NOT pass a file path or a `--option` as `base`.
+**Negative Constraints**: A 0 means no literal call site or registration in any indexed workspace root (a method built at runtime, or a root that is not indexed, is not seen); every row gives a path:line to check, and rows marked heuristic or ambiguous deserve a targeted read. DO NOT USE for message brokers or asynchronous event streams (use analyze_impact). DO NOT pass a file path or a `--option` as `base`.
 
 #### JSON Schema
 ```json
@@ -485,9 +485,9 @@ the trace is still valid there, only the comparison is impossible.
 ### Tool 4: `analyze_impact`
 
 #### Description
-Impact matrix of a change. For an HTTP route written `VERB /path` (verb in GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS, any case): the handler(s) it resolves to, with file:line and root, plus the graph edges that touch the handler node (events it produces or consumes, RPCs it calls). For a proto/gRPC method or service: its server handlers and clients, resolved like `analyze_grpc` (`Implements` / `CallsRpc` edges). For an event, topic, queue or saga: its producers, topics, consumers and sagas — direct hits by default, or transitively through `depth` causal hops of real Produces/Consumes edges. Each row is classified `EXTERNAL` or `INTERNAL` and carries the confidence of its edge (`exact` / `heuristic` / `ambiguous`).
+Who publishes this event and which consumers does a change to it reach, and which handler takes this HTTP route (the handler only, not its callers)? Impact matrix of a change. For an HTTP route written `VERB /path` (verb in GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS, any case): the handler(s) it resolves to, with file:line and root, plus the graph edges that touch the handler node (events it produces or consumes, RPCs it calls). For a proto/gRPC method or service: its server handlers and clients, resolved like `analyze_grpc` (`Implements` / `CallsRpc` edges). For an event, topic, queue or saga: its producers, topics, consumers and sagas — direct hits by default, or transitively through `depth` causal hops of real Produces/Consumes edges. Each row is classified `EXTERNAL` or `INTERNAL` and carries the confidence of its edge (`exact` / `heuristic` / `ambiguous`).
 
-**Negative Constraints**: Every row gives a path:line to check; rows marked heuristic or ambiguous deserve a targeted read. Coverage is literal call sites in the indexed roots: 'No producer statically resolved' with a consumer present means NOT STATICALLY RESOLVED (the publisher may use a runtime-resolved name, a registry or config, or live in an unindexed root), never 'nobody produces it'; the same holds for consumers. A 'Depth limit reached' note is a depth stop, a 'Chain end' note may hide a runtime-resolved hop. DO NOT USE for the generated-stub trace or the `.proto` wire-format check (use analyze_grpc). It does NOT report test coverage: the graph does not link tests to the code they cover.
+**Negative Constraints**: Every row gives a path:line to check; rows marked heuristic or ambiguous deserve a targeted read. Coverage is literal call sites in the indexed roots: 'No producer statically resolved' with a consumer present means NOT STATICALLY RESOLVED (the publisher may use a runtime-resolved name, a registry or config, or live in an unindexed root), never 'nobody produces it'; the same holds for consumers. A 'Depth limit reached' note is a depth stop, a 'Chain end' note may hide a runtime-resolved hop. DO NOT USE for the generated-stub trace, the `.proto` wire-format check or 'who calls this gRPC method' (use analyze_grpc). It does NOT report test coverage: the graph does not link tests to the code they cover, and does NOT find the callers of an HTTP route.
 
 #### Unresolved flow notes
 The index records literal call sites only. A stream, topic or event type that a publisher takes
@@ -653,7 +653,7 @@ Real output on `examples/polyglot-shop` for `analyze_impact(target: "ProcessPaym
 ### Tool 5: `search_docs`
 
 #### Description
-Search architecture decision records (ADRs), RFCs, and markdown documentation with integrated prompt-injection sanitization.
+What do the architecture documents say about this concept? Search architecture decision records (ADRs), RFCs, and markdown documentation with integrated prompt-injection sanitization.
 
 **Negative Constraints**: DO NOT USE to search application source code (use smart_search).
 
@@ -704,7 +704,7 @@ This is a fixed list, not a classifier: a reworded instruction is not caught.
 ### Tool 6: `visualize_mesh`
 
 #### Description
-Renders a **per-service aggregated** topology: every contract folds into its service (one per
+Which services talk to which, and how does one event travel between them? Renders a **per-service aggregated** topology: every contract folds into its service (one per
 workspace root when there are several roots, one per package otherwise), every cross-service edge
 into one weighted link per `(from, to, kind)` (`CallsRpc ×7 (ambiguous)` — the weakest folded
 confidence is shown), and event-bus topics stay first-class nodes. The raw contract graph is never
@@ -1009,7 +1009,7 @@ other roots could be compared it is listed as "Root not compared" and the call s
 `base`, a repository with no `origin/HEAD`, `origin/main` or `main` (or no merge-base with it)
 falls back to `HEAD`, which the root line says. A detached `HEAD` works like a branch.
 
-**Negative Constraints**: This is the tool for 'what does my branch change in the mesh / what will this change break'. Body-only edits are counted, never listed. The time budget is about 20 s, checked between files: files, .proto and elements it does not reach are counted and named, never dropped. DO NOT USE to trace one known symbol, RPC or topic (use find_dependents, analyze_grpc or analyze_impact). DO NOT pass a file path or a `--option` as `base`.
+**Negative Constraints**: Body-only edits are counted, never listed. The time budget is about 20 s, checked between files: files, .proto and elements it does not reach are counted and named, never dropped. DO NOT USE to trace one known symbol, RPC or topic (use find_dependents, analyze_grpc or analyze_impact). DO NOT pass a file path or a `--option` as `base`.
 
 #### JSON Schema
 ```json
@@ -1079,7 +1079,7 @@ shortened:
 ### Tool 8: `trace_flow`
 
 #### Description
-End-to-end event flow chains, hop by hop (9.0). The entry is an event / topic, an HTTP route
+What does this event, route, handler or scheduled method trigger, and what ends up publishing this event? End-to-end event flow chains, hop by hop (9.0). The entry is an event / topic, an HTTP route
 (`VERB /path`), a handler or a scheduled method (`Class.method`). A **hop** runs from an entry site
 (a consumer, a route, a handler) through every resolved intra-repository call to each publish it
 reaches; the topic published continues the chain at its consumers, one **event level** further.
@@ -1231,7 +1231,7 @@ F7 src/shipment.publisher.ts
 ### Tool 9: `event_anomalies`
 
 #### Description
-Workspace event anomaly report in one call (9.0), over the event graph. Six classes, plus one
+Where does the event graph look wrong? A workspace event anomaly report in one call (9.0), over the event graph. Six classes, plus one
 that keeps the report honest:
 
 | Class | A row is... |
@@ -1356,7 +1356,7 @@ from a module with another name is missed.
 ### Tool 10: `export_asyncapi`
 
 #### Description
-AsyncAPI 3.0 view of the event graph (9.0 T12), in two modes. Surface decision: a tool of its own,
+What is the event graph as an AsyncAPI 3.0 document, and how does a declared AsyncAPI file differ from the code? An AsyncAPI 3.0 view of the event graph (9.0 T12), in two modes. Surface decision: a tool of its own,
 not a class of `event_anomalies` or a section of `analyze_impact`. Its answer is a *document*
 (one valid AsyncAPI 3.0 file in a fenced block, with its own paging rule: a page is a complete
 standalone document of fewer channels, never a cut one), and its `diff` mode reads a second source

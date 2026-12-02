@@ -335,7 +335,7 @@ project-scope `.mcp.json`. It only adds or replaces the
 `mesh-mcp` entry: other servers are kept, and a file that is not valid JSON is left untouched.
 
 It also writes a short routing section into `CLAUDE.md` and `AGENTS.md` at the workspace root
-(which tool answers which question, results as a verifiable `path:line` starting point, and a
+(the questions an agent asks and the tool that answers each, results as a verifiable `path:line` starting point, and a
 `ToolSearch select:` line in `CLAUDE.md` only), between `<!-- mesh-mcp:begin … -->` and
 `<!-- mesh-mcp:end -->`. Re-running replaces the section in place and leaves the rest of each file
 alone; a half-marked file is left untouched with a warning. In one small bench (`CHANGELOG.md` 7.0.19) a project file

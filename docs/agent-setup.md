@@ -154,7 +154,7 @@ finds `.agents/mesh-mcp.toml` in its working directory and starts or reuses a ba
   warning), and generates `.agents/mesh-mcp.toml` only if none exists.
 
   It also writes a short routing section into `CLAUDE.md` and `AGENTS.md` at the workspace root
-  (which tool answers which question, results as a verifiable `path:line` starting point, and the
+  (the questions an agent asks and the tool that answers each, results as a verifiable `path:line` starting point, and the
   `ToolSearch select:` line in `CLAUDE.md` only). The section sits between
   `<!-- mesh-mcp:begin … -->` and `<!-- mesh-mcp:end -->`; re-running `init` replaces it in place and
   never touches the rest of either file. If `.agents/skills/mesh-mcp/SKILL.md` exists, the section
