@@ -209,9 +209,11 @@ def outside_paths(stdout, repo, children=()):
 
 
 def child_loaded(stdout):
-    """({plugins, skills, slash_commands, mcp_servers, hook_events, model}, operator_leak) from the stream-json `system`/`init`
-    event, or (None, None) when there is none (json output, a timeout before init). A leak is any plugin, any skill outside
-    BUILTIN_SKILLS, any plugin-namespaced command (`a:b`; the built-in command names are not known) or any hook event."""
+    """({plugins, skills, slash_commands, agents, mcp_servers, hook_events, model}, operator_leak) from the stream-json
+    `system`/`init` event, or (None, None) when there is none (json output, a timeout before init). A leak is any plugin, any
+    skill outside BUILTIN_SKILLS, any plugin-namespaced command (`a:b`; the built-in command names are not known) or any hook
+    event. `agents` is recorded, never counted (no built-in list). The user CLAUDE.md, `model` and `effortLevel` are not in the
+    init event: operator_leak cannot see them, the guarantee there is `--setting-sources project,local` itself."""
     init, hooks = None, 0
     for line in stdout.splitlines():
         if not line.startswith("{"):
@@ -229,6 +231,7 @@ def child_loaded(stdout):
     name = lambda x: str(x.get("name", "")) if isinstance(x, dict) else str(x)  # noqa: E731
     loaded = {"plugins": [name(p) for p in init.get("plugins") or []], "skills": [name(x) for x in init.get("skills") or []],
               "slash_commands": [name(x) for x in init.get("slash_commands") or []],
+              "agents": [name(x) for x in init.get("agents") or []],
               "mcp_servers": [name(x) for x in init.get("mcp_servers") or []], "hook_events": hooks, "model": init.get("model")}
     leak = bool(loaded["plugins"] or hooks or any(x not in BUILTIN_SKILLS for x in loaded["skills"])
                 or any(":" in x for x in loaded["slash_commands"]))
@@ -369,19 +372,19 @@ def execute(run, task, args):
         try:
             p = subprocess.run(claude_cmd(run["arm"], args, task, workdir), cwd=task["repo"], capture_output=True,
                                text=True, timeout=args.timeout, stdin=subprocess.DEVNULL, env=child_env())
+            if args.output_format == "stream-json":  # first: tolerant of a cut-off last line, which parse_output is not
+                row["child_loaded"], row["operator_leak"] = child_loaded(p.stdout)
             result, tools, have = parse_output(p.stdout)
             row.update(row_from(run, result, tools, have))
             row["outside_paths"] = outside_paths(p.stdout, task["repo"], task.get("repos") or ())
-            if args.output_format == "stream-json":
-                row["child_loaded"], row["operator_leak"] = child_loaded(p.stdout)
             if p.returncode != 0 and row["status"] == "ok":
                 row["status"] = "error"
         except subprocess.TimeoutExpired as e:
             row["status"] = "timeout"
+            if args.output_format == "stream-json":
+                row["child_loaded"], row["operator_leak"] = child_loaded(_text(e.stdout))
             try:  # keep whatever usage the partial transcript carries
                 row.update(row_from(run, *parse_output(_text(e.stdout))), status="timeout")
-                if args.output_format == "stream-json":
-                    row["child_loaded"], row["operator_leak"] = child_loaded(_text(e.stdout))
             except (ValueError, OSError):
                 pass
         except (ValueError, OSError, subprocess.SubprocessError) as e:
@@ -402,6 +405,9 @@ def execute(run, task, args):
 
 UNSAFE_ENV = "MESH_AB_ALLOW_UNSAFE_CLAUDE_ARGS"
 SAFE_MODES = ("default", "plan")
+# Flags that widen the child's context past what claude_cmd built: --setting-sources is built in, a later copy would win.
+WIDENING = ("--setting-sources", "--plugin-dir", "--agents", "--append-system-prompt", "--append-system-prompt-file",
+            "--system-prompt", "--system-prompt-file")
 
 
 def unsafe_claude_args(argv):
@@ -409,7 +415,7 @@ def unsafe_claude_args(argv):
     bad, a = [], list(argv or [])
     for i, x in enumerate(a):
         flag, _, val = x.partition("=")
-        if flag in ("--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--settings"):  # settings can set permissions.defaultMode
+        if flag in ("--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--settings") + WIDENING:  # settings can set permissions.defaultMode
             bad.append(x)
         elif flag == "--permission-mode":
             if (val or (a[i + 1] if i + 1 < len(a) else "")) not in SAFE_MODES:
@@ -512,9 +518,10 @@ def main():
         probe_ok, probe_detail = False, str(e)
     print(f"results path: {os.path.realpath(args.results)} ({'ok' if not refusal else 'REFUSED: ' + refusal})")
     print(f"shell probe: {'ok' if probe_ok else 'FAILED'} ({probe_detail})")
-    dropped = sorted(k for k in os.environ if k not in env) if env else []
-    print(f"child environment: {len(dropped)} operator variables dropped (names only): {', '.join(dropped) or 'none'}; "
-          f"setting sources: {SETTING_SOURCES}")
+    if env:
+        dropped = sorted(k for k in os.environ if k not in env)
+        print(f"child environment: {len(dropped)} operator variables dropped (names only): {', '.join(dropped) or 'none'}; "
+              f"setting sources: {SETTING_SOURCES}")
     if not args.execute:
         print("dry run: nothing executed (pass --execute and set MESH_AB_APPROVED_RUNS to run)")
         return 0

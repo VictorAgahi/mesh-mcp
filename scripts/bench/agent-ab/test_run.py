@@ -468,11 +468,14 @@ if os.path.exists("CLAUDE.md"):
     dump["claude_md"] = open("CLAUDE.md").read()
 open({dump!r}, "w").write(json.dumps(dump))
 print(json.dumps({init}))
+if {cut!r}:
+    sys.stdout.write({cut!r})
+    sys.exit(0)
 print(json.dumps({{"type": "result", "is_error": False, "num_turns": 1, "usage": {{"input_tokens": 1}}, "result": "done"}}))
 """
 
 CLEAN_INIT = {"type": "system", "subtype": "init", "plugins": [], "slash_commands": ["compact", "run", "init"],
-              "skills": ["run", "init", "dataviz"], "mcp_servers": [{"name": "mesh-mcp", "status": "connected"}], "model": "m"}
+              "agents": ["Explore", "my-agent"], "skills": ["run", "init", "dataviz"], "mcp_servers": [{"name": "mesh-mcp", "status": "connected"}], "model": "m"}
 
 
 class ChildContext(unittest.TestCase):
@@ -510,14 +513,14 @@ class ChildContext(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def fake(self, init):
+    def fake(self, init, cut=""):
         claude = Path(self.tmp.name) / "claude"
-        claude.write_text(FAKE_CONTEXT.format(py=sys.executable, dump=str(self.dump), init=repr(init)))
+        claude.write_text(FAKE_CONTEXT.format(py=sys.executable, dump=str(self.dump), init=repr(init), cut=cut))
         claude.chmod(0o755)
         return str(claude)
 
-    def run_arm(self, arm, init=CLEAN_INIT, **kw):
-        a = args(self.fake(init), routing_file=str(self.routing), **kw)
+    def run_arm(self, arm, init=CLEAN_INIT, cut="", **kw):
+        a = args(self.fake(init, cut), routing_file=str(self.routing), **kw)
         old = dict(os.environ)
         os.environ.update(self.SESSION)
         try:
@@ -543,7 +546,7 @@ class ChildContext(unittest.TestCase):
         row, _ = self.run_arm("B")
         self.assertIs(row["operator_leak"], False)
         self.assertEqual(row["child_loaded"], {"plugins": [], "skills": ["run", "init", "dataviz"], "slash_commands": ["compact", "run", "init"],
-                                               "mcp_servers": ["mesh-mcp"], "hook_events": 0, "model": "m"})
+                                               "agents": ["Explore", "my-agent"], "mcp_servers": ["mesh-mcp"], "hook_events": 0, "model": "m"})
 
     def test_a_plugin_a_foreign_skill_a_namespaced_command_or_a_hook_is_a_leak(self):
         plugin = dict(CLEAN_INIT, plugins=[{"name": "ponytail", "path": "/p", "source": "ponytail@ponytail"}])
@@ -556,6 +559,39 @@ class ChildContext(unittest.TestCase):
         hook = "\n".join(json.dumps(e) for e in (CLEAN_INIT, {"type": "system", "subtype": "hook_started", "hook_event": "PreToolUse"}))
         loaded, leak = run.child_loaded(hook)
         self.assertEqual((leak, loaded["hook_events"]), (True, 1))
+
+    def test_a_cut_off_last_line_does_not_null_the_leak_fields(self):
+        plugin = dict(CLEAN_INIT, plugins=[{"name": "ponytail"}])
+        row, _ = self.run_arm("A", plugin, cut='{"type": "assistant", "message": {"con')
+        self.assertIs(row["operator_leak"], True)
+        self.assertEqual(row["child_loaded"]["plugins"], ["ponytail"])
+        self.assertEqual(row["status"], "error")  # the usage parse still fails: the row is an error row, but it says what was loaded
+
+    def test_agents_are_recorded_and_never_a_leak(self):
+        row, _ = self.run_arm("A", dict(CLEAN_INIT, agents=["Explore", "operator-agent"]))
+        self.assertEqual(row["child_loaded"]["agents"], ["Explore", "operator-agent"])
+        self.assertIs(row["operator_leak"], False)
+
+    def test_flags_that_widen_the_context_are_refused_in_both_spellings(self):
+        for flag, value in (("--setting-sources", "user,project"), ("--plugin-dir", "/p"), ("--agents", "{}"),
+                            ("--append-system-prompt", "x"), ("--append-system-prompt-file", "/f"),
+                            ("--system-prompt", "x"), ("--system-prompt-file", "/f")):
+            self.assertEqual(run.unsafe_claude_args([flag, value]), [flag], flag)
+            self.assertEqual(run.unsafe_claude_args([f"{flag}={value}"]), [f"{flag}={value}"], flag)
+            self.assertEqual(run.unsafe_claude_args(["--max-turns", "5", flag, value]), [flag], flag)  # not hidden behind a decoy
+        for decoy in (["--max-turns", "5"], ["--model", "m"], ["--setting-sourcesx", "y"], ["--system-prompts", "y"]):
+            self.assertEqual(run.unsafe_claude_args(decoy), [], decoy)  # near misses still pass
+
+    def test_no_second_setting_sources_reaches_the_command(self):
+        for extra in (["--claude-arg=--setting-sources", "--claude-arg=user"], ["--claude-arg=--setting-sources=user,project,local"]):
+            tasks = Path(self.tmp.name) / "t.json"
+            tasks.write_text(json.dumps({"tasks": [{"id": "T1", "prompt": "p", "repo": str(self.repo)}]}))
+            sys.argv = ["run.py", "--tasks", str(tasks), "--results", str(Path(self.tmp.name) / "r.jsonl"), "--arms", "A", *extra]
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(run.main(), 3, extra)
+        with tempfile.TemporaryDirectory() as w:
+            cmd = run.claude_cmd("A", args("claude"), {"prompt": "p"}, w)
+        self.assertEqual(cmd.count("--setting-sources"), 1)
 
     def test_without_an_init_event_both_fields_are_null(self):
         self.assertEqual(run.child_loaded(""), (None, None))

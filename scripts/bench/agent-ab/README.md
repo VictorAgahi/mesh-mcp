@@ -16,7 +16,9 @@ run); a value of 0 or less is an argparse usage error (exit 2, intended). Agree 
 Permission-bypassing `--claude-arg` values are refused (exit 3) unless
 `MESH_AB_ALLOW_UNSAFE_CLAUDE_ARGS=1`: `--dangerously-skip-permissions`, `--permission-mode` other than
 `default`/`plan`, `--allowedTools` naming `Bash`, and `--settings` (it can set
-`permissions.defaultMode`). The runner's own `--permission-mode` is limited to
+`permissions.defaultMode`). Flags that widen the child's context are refused the same way: `--setting-sources` (built in since
+ticket 67; the pilot passed it by hand, do not any more), `--plugin-dir`, `--agents`, `--system-prompt(-file)` and
+`--append-system-prompt(-file)`. The runner's own `--permission-mode` is limited to
 `default`, `acceptEdits` (the default) and `plan`.
 
 ## The child shell and the results file
@@ -46,7 +48,9 @@ Every arm gets the same customisations whether `run.py` starts from a plain term
 - **Environment.** `child_env()` drops `CLAUDECODE`, `CLAUDE_PID`, `CLAUDE_EFFORT`, `AI_AGENT`, `TRACEPARENT` and every
   `CLAUDE_CODE_*` variable except a named keep-list of auth, provider and TLS switches (`CLAUDE_CODE_OAUTH_TOKEN`,
   `CLAUDE_CODE_USE_BEDROCK` / `VERTEX` / `FOUNDRY` / `MANTLE` / `GATEWAY`, ..., see `KEEP_CLAUDE_CODE`), then sets
-  `CLAUDE_CODE_SHELL`. The dry run prints the dropped names, never a value. `CLAUDE_CONFIG_DIR` and `ANTHROPIC_*` are not
+  `CLAUDE_CODE_SHELL`. The dry run prints the dropped names, never a value. The keep-list does not carry routing variables
+  (`CLAUDE_CODE_API_BASE_URL`, `CLAUDE_CODE_*_PROXY*`, `CLAUDE_CODE_CUSTOM_OAUTH_URL`) nor the user-level `apiKeyHelper` (a user
+  setting): an operator who needs them must say so before a campaign. `CLAUDE_CONFIG_DIR` and `ANTHROPIC_*` are not
   touched: a campaign must not set them to anything but the campaign's own choice.
 - **Settings sources.** Every call passes `--setting-sources project,local`: the operator's `~/.claude/settings.json` (hooks,
   `enabledPlugins`, `model`, `effortLevel`, `env`), `~/.claude/{skills,commands,agents}` and `~/.claude/CLAUDE.md` are not loaded,
@@ -56,9 +60,10 @@ Every arm gets the same customisations whether `run.py` starts from a plain term
 - **Hook events.** Stream-json runs pass `--include-hook-events`, else only `SessionStart` / `Setup` hooks are reported and a
   `PreToolUse` hook (the RTK rewrite) would be invisible.
 - **Row fields.** `child_loaded` is what the stream-json `system`/`init` event reported (`plugins`, `skills`, `slash_commands`,
-  `mcp_servers`, `hook_events` count, `model`); `operator_leak` is true when a plugin is loaded, a skill is not one of the 15
-  built-in skills of CLI 2.1.334 (`BUILTIN_SKILLS`), a slash command is plugin-namespaced (`a:b`) or any hook event appears. Both are
-  null with `--output-format json` or when the run ended before init. The built-in set was read from the pilot transcripts, not from
+  `agents`, `mcp_servers`, `hook_events` count, `model`; `agents` is recorded, never counted as a leak); `operator_leak` is true when a plugin is loaded, a skill is not one of the 15
+  built-in skills of CLI 2.1.334 (`BUILTIN_SKILLS`), a slash command is plugin-namespaced (`a:b`) or any hook event appears. The user
+  `CLAUDE.md`, `model` and `effortLevel` are not in the init event, so `operator_leak` cannot detect them: the guarantee there is
+  the `--setting-sources` flag itself. Both fields are null with `--output-format json` or when the run ended before init. The built-in set was read from the pilot transcripts, not from
   a real init event: check the first approved rows (every one must read `false`), and read `child_loaded` of a `true` row before
   trusting it.
 - **Not covered.** Auto memory (`~/.claude/projects/<workspace slug>/memory`) is on by default and not tied to a settings source;
