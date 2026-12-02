@@ -5,6 +5,10 @@ protocol of [`docs/pilot-scorecard.md`](../../../docs/pilot-scorecard.md). One J
 is appended to the results file, with tokens (input, output, cache read, cache write), tool calls
 (all, MeshMCP), turns, API and wall time, cost and success.
 
+Arms: A without MeshMCP, B with it, C = B plus the routing text as `CLAUDE.md`, F = B with one fixed sentence appended
+to the prompt that names the MeshMCP tools (`FORCED` in `run.py`). F against A measures what the tool is worth once used,
+apart from whether an agent chooses it (B, C); it says nothing about routing.
+
 ## Safety
 
 A run spends real money. The default is a dry run (prints the plan, the example command and the
@@ -107,7 +111,7 @@ are re-run with `--retry-errors`. `--selftest` checks the output parser and the 
 - A task with `"repos": {"child-dir": "<commit>"}` is a multi-repository task: `repo` is a workspace whose children are
   separate git repositories (example: `tasks-multi/`). The agent runs in the workspace, each child is reset and checked at
   its own commit, `outside_paths` is relative to the workspace, arm C's `CLAUDE.md` goes at the workspace root (refused if
-  one exists) and, without a `mesh_config` in the task, B and C index every child as a root.
+  one exists) and, without a `mesh_config` in the task, B, C and F index every child as a root.
 - Each run needs a clean working tree at the task's `commit`; `--reset-worktree` resets the task
   repo (`git reset --hard` + `git clean -fd`), so use it on a throwaway clone only.
 - Tool calls come from the stream-json transcript (default `--output-format stream-json`); with
