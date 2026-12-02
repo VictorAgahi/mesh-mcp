@@ -1000,7 +1000,7 @@ export class ReportListener {
         );
     }
 
-    /// Hostile input, on a 2 MB stack: a 380 KB file of thousands of distinct topics and a cyclic
+    /// Hostile input, on a 2 MB stack: a file (143 KB, under the 384 KB file limit, so this proves the per-file site cap, not the file-size guard) of thousands of distinct topics and a cyclic
     /// chain (`ping` -> `pong` -> `ping`). The walk ends, the answer stays under the cap and says
     /// what it left out.
     #[test]

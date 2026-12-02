@@ -772,7 +772,7 @@ mod unix_tests {
     }
 
     /// Two workspaces, each with its own `meshd` bound to its own
-    /// `socket_path_for(workspace_id(..))`, must never answer for each
+    /// its own tempdir socket (distinct `socket_path_for` ids are asserted in the two-configs test), must never answer for each
     /// other — a client connected to workspace A's socket must only ever
     /// see workspace A's data, however similarly the two are named or
     /// configured (idempotence invariant I7).
