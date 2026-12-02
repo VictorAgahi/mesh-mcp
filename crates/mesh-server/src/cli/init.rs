@@ -469,7 +469,7 @@ fn agent_guidance(for_claude_code: bool, team_skill: bool) -> String {
 ## Cross-repository questions: MeshMCP
 
 This workspace is indexed by MeshMCP (MCP server `mesh-mcp`). For these questions the graph answers across
-all repositories at once; check what matters with your usual read and search tools:
+every indexed root; check what matters with your usual read and search tools:
 
 - What does this event, route or handler trigger, who reacts to it, and what ends up publishing this event? → `trace_flow`, `analyze_impact` (flat producer and consumer list)
 - Who calls this RPC, which handler serves it, does this `.proto` change break it? → `analyze_grpc`
@@ -478,7 +478,7 @@ all repositories at once; check what matters with your usual read and search too
 - Where does the event graph look wrong (published never consumed, cycles, fan-out)? → `event_anomalies`
 - What is the event graph as an AsyncAPI 3.0 document, or how does the declared one differ from the code? → `export_asyncapi`
 
-Every row has a `path:line` to open. 'Not statically resolved' is not 'nobody does it' (runtime-built names,
+Every row has a `path:line` to verify. 'Not statically resolved' is not 'nobody does it' (runtime-built names,
 unindexed roots). Rows marked `heuristic` or `ambiguous` deserve a check.
 
 For an exact identifier (an enum value, a class name), plain text search is still the right tool.

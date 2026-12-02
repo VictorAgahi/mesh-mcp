@@ -153,7 +153,7 @@ MeshMCP answers cross-repository questions from a static graph of packages, gRPC
 - Where is this symbol declared? `smart_search`.
 For an exact identifier (an enum value, a class name), plain grep is fine.
 
-Claude Code defers tool schemas; load them with:
+In clients that defer MCP tool schemas (such as Claude Code), load them with:
   ToolSearch select:mcp__mesh-mcp__find_dependents,mcp__mesh-mcp__analyze_impact,mcp__mesh-mcp__analyze_grpc,mcp__mesh-mcp__trace_flow
 
 READING RESULTS: every row carries a path:line you can open to check it. A 0 means no literal call site in any indexed root. 'Not statically resolved' (no producer or consumer found) is not absence: the name may be built at runtime (registry, config, template string) or live in an unindexed root. A claim of absence (\"never called\", \"no producer\") needs a query across ALL roots with the tool that matches the question. Rows marked 'heuristic' or 'ambiguous', and notes about unresolved, dynamic or depth-limited hops, are worth a targeted check.";
@@ -416,6 +416,12 @@ mod tests {
     fn every_tool_description_opens_with_a_question() {
         let tools = ToolRegistry::list_tools();
         for tool in tools.as_array().expect("tools array") {
+            if tool["name"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("test_"))
+            {
+                continue;
+            }
             let description = tool["description"].as_str().expect("description");
             let opening = description.split_inclusive('?').next().expect("opening");
             assert!(

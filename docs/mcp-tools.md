@@ -326,7 +326,7 @@ for the method's service in a file where no call to this method was resolved —
 client is not held in a typed field, whose calls are all recorded — are listed as "may call", even
 when other clients were found: the client list is never presented as complete when it may not be.
 
-**Negative Constraints**: A 0 means no literal call site or registration in any indexed workspace root (a method built at runtime, or a root that is not indexed, is not seen); every row gives a path:line to check, and rows marked heuristic or ambiguous deserve a targeted read. This is the tool for 'who calls this gRPC method / RPC client call sites'. DO NOT USE for message brokers or asynchronous event streams (use analyze_impact). DO NOT pass a file path or a `--option` as `base`.
+**Negative Constraints**: A 0 means no literal call site or registration in any indexed workspace root (a method built at runtime, or a root that is not indexed, is not seen); every row gives a path:line to check, and rows marked heuristic or ambiguous deserve a targeted read. DO NOT USE for message brokers or asynchronous event streams (use analyze_impact). DO NOT pass a file path or a `--option` as `base`.
 
 #### JSON Schema
 ```json
@@ -485,7 +485,7 @@ the trace is still valid there, only the comparison is impossible.
 ### Tool 4: `analyze_impact`
 
 #### Description
-Who produces this event and who reacts to it, who serves and calls this RPC, which handler takes this route, what breaks if it changes? Impact matrix of a change. For an HTTP route written `VERB /path` (verb in GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS, any case): the handler(s) it resolves to, with file:line and root, plus the graph edges that touch the handler node (events it produces or consumes, RPCs it calls). For a proto/gRPC method or service: its server handlers and clients, resolved like `analyze_grpc` (`Implements` / `CallsRpc` edges). For an event, topic, queue or saga: its producers, topics, consumers and sagas — direct hits by default, or transitively through `depth` causal hops of real Produces/Consumes edges. Each row is classified `EXTERNAL` or `INTERNAL` and carries the confidence of its edge (`exact` / `heuristic` / `ambiguous`).
+Who produces this event and who reacts to it, which handler takes this route, what breaks if it changes? Impact matrix of a change. For an HTTP route written `VERB /path` (verb in GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS, any case): the handler(s) it resolves to, with file:line and root, plus the graph edges that touch the handler node (events it produces or consumes, RPCs it calls). For a proto/gRPC method or service: its server handlers and clients, resolved like `analyze_grpc` (`Implements` / `CallsRpc` edges). For an event, topic, queue or saga: its producers, topics, consumers and sagas — direct hits by default, or transitively through `depth` causal hops of real Produces/Consumes edges. Each row is classified `EXTERNAL` or `INTERNAL` and carries the confidence of its edge (`exact` / `heuristic` / `ambiguous`).
 
 **Negative Constraints**: Every row gives a path:line to check; rows marked heuristic or ambiguous deserve a targeted read. Coverage is literal call sites in the indexed roots: 'No producer statically resolved' with a consumer present means NOT STATICALLY RESOLVED (the publisher may use a runtime-resolved name, a registry or config, or live in an unindexed root), never 'nobody produces it'; the same holds for consumers. A 'Depth limit reached' note is a depth stop, a 'Chain end' note may hide a runtime-resolved hop. DO NOT USE for the generated-stub trace or the `.proto` wire-format check (use analyze_grpc). It does NOT report test coverage: the graph does not link tests to the code they cover.
 
@@ -1009,7 +1009,7 @@ other roots could be compared it is listed as "Root not compared" and the call s
 `base`, a repository with no `origin/HEAD`, `origin/main` or `main` (or no merge-base with it)
 falls back to `HEAD`, which the root line says. A detached `HEAD` works like a branch.
 
-**Negative Constraints**: This is the tool for 'what does my branch change in the mesh / what will this change break'. Body-only edits are counted, never listed. The time budget is about 20 s, checked between files: files, .proto and elements it does not reach are counted and named, never dropped. DO NOT USE to trace one known symbol, RPC or topic (use find_dependents, analyze_grpc or analyze_impact). DO NOT pass a file path or a `--option` as `base`.
+**Negative Constraints**: Body-only edits are counted, never listed. The time budget is about 20 s, checked between files: files, .proto and elements it does not reach are counted and named, never dropped. DO NOT USE to trace one known symbol, RPC or topic (use find_dependents, analyze_grpc or analyze_impact). DO NOT pass a file path or a `--option` as `base`.
 
 #### JSON Schema
 ```json
