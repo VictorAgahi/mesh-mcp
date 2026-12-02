@@ -37,16 +37,15 @@ exec $SHELL
 mesh-mcp --version
 ```
 
-`install.sh` downloads the rolling `latest` release, rebuilt from `main` on every merge, for macOS
+`install.sh` downloads the latest tagged release (`MESH_VERSION=vX.Y.Z` pins another one; a lower number is accepted, so a rollback to 8.0.1 works) for macOS
 (Apple Silicon and Intel), Linux x86-64 and Windows x86-64. On other platforms (Linux arm64, for
 example) it falls back to `cargo install` from the repository, which needs a Rust toolchain.
 
 ### What the installer does not give you
 
-`install.sh` downloads the rolling `latest` build of `main` over HTTPS from GitHub and checks it against
+`install.sh` downloads the latest tagged release over HTTPS from GitHub and checks it against
 the `.sha256` published next to it, which catches a corrupt download, not a compromised release. This
-repository documents no signature verification, no SBOM or provenance, no version pinning of that
-build and no offline or air-gapped install path (building from source needs crates.io). If you need
+repository documents no signature verification, no SBOM or provenance, no way to check against a checksum you supply, and no offline or air-gapped install path (building from source needs crates.io). If you need
 those, build from a pinned commit yourself. The runtime binaries contain no network client code; the
 installer is the only step that downloads anything.
 
@@ -55,8 +54,8 @@ installer is the only step that downloads anything.
 Needs Rust 1.90+ (`rustup toolchain install stable`); the minimum is pinned as `rust-version` in `Cargo.toml`.
 
 ```bash
-git clone https://github.com/VictorAgahi/causalmesh.git
-cd causalmesh
+git clone https://github.com/VictorAgahi/mesh-mcp.git
+cd mesh-mcp
 cargo build --workspace --release
 cp target/release/mesh-mcp target/release/meshd ~/.local/bin/
 ```
@@ -71,8 +70,8 @@ can be re-run safely (a second run changes nothing):
 
 ```bash
 cd /path/to/your/workspace
-/path/to/causalmesh/scripts/install_pilot.sh            # builds with cargo --release, asks before init
-/path/to/causalmesh/scripts/install_pilot.sh --bin-dir ~/Downloads/mesh-mcp --yes   # prebuilt binaries, no prompt
+/path/to/mesh-mcp/scripts/install_pilot.sh            # builds with cargo --release, asks before init
+/path/to/mesh-mcp/scripts/install_pilot.sh --bin-dir ~/Downloads/mesh-mcp --yes   # prebuilt binaries, no prompt
 ```
 
 It detects the OS and architecture (macOS and Linux, x86-64 and arm64), copies `mesh-mcp` and
@@ -95,7 +94,7 @@ measurement protocol is in [`docs/pilot-scorecard.md`](docs/pilot-scorecard.md).
 Before touching your own repo, confirm the install works on the sample monorepo:
 
 ```bash
-cd causalmesh   # only if you cloned the source
+cd mesh-mcp   # only if you cloned the source
 mesh-mcp graph --config examples/polyglot-shop/mesh-mcp.toml --format mermaid | head -30
 ```
 

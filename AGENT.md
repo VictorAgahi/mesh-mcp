@@ -1,6 +1,6 @@
 # AGENT.md — Operating Directives for AI Agents Working on MeshMCP
 
-> **Repository**: `VictorAgahi/causalmesh` (MeshMCP)
+> **Repository**: `VictorAgahi/mesh-mcp` (MeshMCP)
 > **Applicability**: any AI coding agent (Claude Code, Cursor, Windsurf, Copilot, ...)
 > **Authoritative rules**: the 7 Commandments and code style in [`CLAUDE.md`](CLAUDE.md). This
 > file adds engineering rules and navigation help; if the two disagree, `CLAUDE.md` wins.
@@ -58,7 +58,7 @@ Read them in [`CLAUDE.md`](CLAUDE.md), section 2. They are not repeated here.
 ## 3. Codebase map
 
 ```
-causalmesh/
+mesh-mcp/
 ├── Cargo.toml                 # workspace manifest, release profile (thin LTO), lints
 ├── mesh-mcp.toml              # annotated example configuration
 ├── .agents/                   # this repo's own mesh-mcp.toml and coding-agent skills
