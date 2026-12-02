@@ -31,3 +31,5 @@ spend. Moving the child's `HOME`, Rust and product code, extraction fixes (backl
 
 **Merge rule.** The lead merges into `p9/base` once CI is green and the review has passed; one end-of-sprint report
 lists every issue met.
+
+**Closed 2026-12-02.** #188 framing, #189 ticket 67 (two review rounds: context-widening `--claude-arg` refused, agents recorded, leak kept on a cut-off stream line). The pilot was already isolated by hand-passed flags (`campaign.log`); those flags are now built in, and passing them again is refused. Leftovers in the backlog COULD list.
