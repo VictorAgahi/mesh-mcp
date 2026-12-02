@@ -5,6 +5,8 @@
 //!   name, in the graph or in any tool answer (T6, commandment 5);
 //! - a same-file re-emit never crosses from one broker to another.
 
+mod common;
+
 use mesh_core::{AppState, AuditLogger, BackgroundRescanEngine, Config};
 use mesh_server::tools::ToolRegistry;
 use serde_json::{json, Value};
@@ -37,7 +39,7 @@ fn state_for(root: &Path) -> Arc<AppState> {
 
 async fn text(state: &Arc<AppState>, tool: &str, args: Value) -> String {
     match ToolRegistry::call_tool(tool, args, state.clone()).await {
-        Ok(v) => v["content"][0]["text"].as_str().unwrap_or("").to_string(),
+        Ok(v) => common::plain(v["content"][0]["text"].as_str().unwrap_or("")),
         Err(e) => format!("{e:?}"),
     }
 }

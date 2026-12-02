@@ -131,7 +131,7 @@ pub struct TraceFlowTool;
 
 impl McpTool for TraceFlowTool {
     const NAME: &'static str = "trace_flow";
-    const DESCRIPTION: &'static str = "End-to-end event flow chains, hop by hop: from an event/topic, an HTTP route (`VERB /path`), a handler or a scheduled method, each hop goes entry site -> every resolved intra-repository call (callee declaration path:line and call-site path:line) -> the publish it reaches, then continues at that topic's consumers (forward), or runs backwards from a publish to the entries that reach it and the producers upstream of them (reverse). Every step has a path:line to check and a confidence (exact / heuristic / ambiguous); a chain is as strong as its weakest hop. Calls are resolved without a type checker (this.m(), injected fields, imports, interface implementations); a hop with no resolved call path falls back on producers declared in the entry's own file, labelled heuristic. 'Chain end' means the end of the STATICALLY RESOLVED chain (a runtime-built topic, a registry, an unindexed root may continue it), never proof that nothing follows; 'Depth limit reached' is a bound, not an end. Bounded by event_depth, call_depth, fan_out; paged by hop with `offset`. DO NOT USE for the flat list of every producer and consumer of an event or a gRPC impact (use analyze_impact), for 'who calls this gRPC method' (use analyze_grpc), or for imports (use find_dependents). It does NOT follow HTTP client calls across repositories, dynamic dispatch through reflection or runtime registries, or calls through local variables.";
+    const DESCRIPTION: &'static str = "End-to-end event flow chains, hop by hop: from an event/topic, an HTTP route (`VERB /path`), a handler or a scheduled method, each hop goes entry site -> every resolved intra-repository call (callee declaration path:line and call-site path:line) -> the publish it reaches, then continues at that topic's consumers (forward), or runs backwards from a publish to the entries that reach it and the producers upstream of them (reverse). Every step has a place to check (`F<n>:<line>`, the files listed once under `Files`) and a confidence (exact / heuristic / ambiguous); a chain is as strong as its weakest hop. Hops with the same steps are printed once (`= S<n>` lines give the other places); a page is about 5 KB. Calls are resolved without a type checker (this.m(), injected fields, imports, interface implementations); a hop with no resolved call path falls back on producers declared in the entry's own file, labelled heuristic. 'Chain end' means the end of the STATICALLY RESOLVED chain (a runtime-built topic, a registry, an unindexed root may continue it), never proof that nothing follows; 'Depth limit reached' is a bound, not an end. Bounded by event_depth, call_depth, fan_out; paged by hop with `offset`. DO NOT USE for the flat list of every producer and consumer of an event or a gRPC impact (use analyze_impact), for 'who calls this gRPC method' (use analyze_grpc), or for imports (use find_dependents). It does NOT follow HTTP client calls across repositories, dynamic dispatch through reflection or runtime registries, or calls through local variables.";
     type Args = TraceFlowArgs;
 
     fn meta(args: &Self::Args) -> Option<&RequestMeta> {
@@ -204,15 +204,26 @@ impl McpTool for TraceFlowTool {
         let mut trace = graph.trace_flow(entry, direction, bounds, &hide);
         trace.target = CompactStr::new(target);
         let offset = args.offset.unwrap_or(0) as usize;
-        let mut text = MarkdownFormatter::format_flow_trace(&trace, &state.allowed_roots, offset);
+        // What is appended after the page counts in its budget.
         let health = &snapshot.health;
-        for note in [health.credential_gap_note(), health.site_cap_gap_note()]
+        let gaps: Vec<String> = [health.credential_gap_note(), health.site_cap_gap_note()]
             .into_iter()
             .flatten()
-        {
-            text.push_str(&format!("\n*{note}.*\n"));
+            .map(|note| format!("\n*{note}.*\n"))
+            .collect();
+        let clash_note = if kind == EntryKind::Topic || kind == EntryKind::Auto {
+            crate::tools::analyze_impact::literal_clash_note(graph, target)
+        } else {
+            None
+        };
+        let tail = gaps.iter().map(String::len).sum::<usize>()
+            + clash_note.as_ref().map_or(0, |n| n.len() + 1);
+        let mut text =
+            MarkdownFormatter::format_flow_trace(&trace, &state.allowed_roots, offset, tail);
+        for note in &gaps {
+            text.push_str(note);
         }
-        let text = if kind == EntryKind::Topic || kind == EntryKind::Auto {
+        let text = if clash_note.is_some() {
             crate::tools::analyze_impact::with_literal_clash_note(text, graph, target)
         } else {
             text

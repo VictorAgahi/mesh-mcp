@@ -511,9 +511,41 @@ def match_hops(golden_hops, calls):
 PATH_LINE_RE = re.compile(r"([A-Za-z0-9_@.\-/\\]+\.[A-Za-z0-9]+):(\d+)(?:[-:]\d+)?")
 
 
+FILE_TABLE_RE = re.compile(r"^F(\d+) (.+)$", re.M)
+FILE_TAG_RE = re.compile(r"(?<![\w./\\:-])F(\d+):(\d+)")
+
+
+def expand_file_tags(answer):
+    """trace_flow (9.0) writes a place as `F3:12` and lists each file once (`F3 [root ]path`, under
+    `Files:`). The tags are numbered over the whole trace, so the tables of all the pages of one
+    answer agree: write every `F<n>:<line>` out as `path:line` before the places are read. A tag is
+    never read inside a backtick span (a topic or class name) nor in a table line, and one without a
+    table entry is an error (the page it belongs to lost its table). An answer without a table
+    (analyze_impact, older trace_flow) is returned unchanged."""
+    table = {int(n): rest.rsplit(" ", 1)[-1] for n, rest in FILE_TABLE_RE.findall(answer)}
+    if not table:
+        return answer
+
+    def one(m):
+        if int(m.group(1)) not in table:
+            raise ScorerError(f"file tag F{m.group(1)} has no `Files` entry in the answer")
+        return f"{table[int(m.group(1))]}:{m.group(2)}"
+
+    lines = []
+    for line in answer.split("\n"):
+        if FILE_TABLE_RE.fullmatch(line):
+            lines.append(line)
+            continue
+        parts = line.split("`")
+        for i in range(0, len(parts), 2):
+            parts[i] = FILE_TAG_RE.sub(one, parts[i])
+        lines.append("`".join(parts))
+    return "\n".join(lines)
+
+
 def extract_occurrences(answer):
     """Ordered (path, line) occurrences of a Markdown answer."""
-    return [(m.group(1).replace("\\", "/"), int(m.group(2))) for m in PATH_LINE_RE.finditer(answer)]
+    return [(m.group(1).replace("\\", "/"), int(m.group(2))) for m in PATH_LINE_RE.finditer(expand_file_tags(answer))]
 
 
 def chain_traced(steps, occurrences):
@@ -818,13 +850,16 @@ def _filter_args(args, tool):
     return {k: v for k, v in args.items() if props is None or k in props}
 
 
+MAX_PAGES = 60
+
+
 def trace_chain(session, tool_name, chain, include_tests):
     if tool_name not in session.tools:
         raise ScorerError(f"chain tool {tool_name!r} is not exposed by tools/list (have: {', '.join(sorted(session.tools))})")
     args = _filter_args(TOOL_ADAPTERS[tool_name](chain, include_tests), session.tools[tool_name])
     paged = "offset" in (session.tools[tool_name].get("inputSchema") or {}).get("properties", {})
     pages, offset = [], 0
-    for _ in range(10):
+    for _ in range(MAX_PAGES):
         pages.append(session.call(tool_name, dict(args, offset=offset) if offset and paged else args))
         # Footer: "More rows: repeat the same call with `offset: N` for the next page."
         # (trace_flow pages by hop: "More hops: ...").
@@ -832,6 +867,9 @@ def trace_chain(session, tool_name, chain, include_tests):
         if not m or int(m.group(1)) <= offset:
             break
         offset = int(m.group(1))
+    else:
+        # Never score a truncated answer as if it were the whole one.
+        raise ScorerError(f"{tool_name}: still a 'More' footer after {MAX_PAGES} pages (chain {chain['id']}): raise MAX_PAGES")
     return "\n".join(pages)
 
 

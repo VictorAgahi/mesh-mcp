@@ -1086,11 +1086,13 @@ reaches; the topic published continues the chain at its consumers, one **event l
 `direction: reverse` runs the same walk backwards: from a publish, through its callers, to the entry
 sites that reach it, then to the producers of the topics those entries consume.
 
-Each step is one numbered line with a `path:line`. In a workspace with several roots (services) the
-location is preceded by the root label, the one the `analyze_impact` Root column shows
-(``consume `order.created` at `services/paiement main.ts:261` ``), so four `main.ts` are told
-apart; with one root the plain `path:line` is printed. The notes (**Chain ends**, **Fan-out limit**)
-carry the label too. The steps:
+Each step is one numbered line with a place. Since 9.0 the page is compact: every file is listed once
+in a `Files:` table (`F3 services/paiement src/main.ts`) and a place is `F<n>:<line>`
+(``consume `order.created` at F3:261``); the tags are numbered over the whole trace, so `F3` is the
+same file on every page, and a page lists only the files it uses. In a workspace with several roots
+(services) the table line is preceded by the root label, the one the `analyze_impact` Root column
+shows, so four `main.ts` are told apart; with one root the plain path is printed. The notes
+(**Chain ends**, **Fan-out limit**) use the same tags. The steps:
 
 - `consume` / `produce`: the site, with the topic, and on the first step the callable enclosing it.
 - `call` (forward): the callee declaration line, then the call site in the caller (`at path:line`),
@@ -1103,6 +1105,16 @@ chain as its weakest hop; both are printed. Hop ids nest: hop `1.2` continues ho
 topic it publishes. After the steps, one line per topic says what follows: the next hops, "no
 consumer statically resolved" (chain end), **Depth limit reached**, or "already traced" (a cycle or
 a join: each topic is expanded once per answer).
+
+Hops with the same steps (same kinds, names, topics, confidences and end) are ONE sequence. On a
+page, the first hop of a sequence prints its steps and is marked `S3`; each later hop of that
+sequence on the same page is one line, `Hop 1.4 (level 2, exact; chain exact) = S3: F4:10 (in F4:8)
+| F5:8 at F4:11 | F5:9 -> continues in hop 1.4.1`: the places of its steps in order (a site,
+with `(in L)` when its enclosing callable is on another line; a callee declaration `at` its call
+site, `|` between steps), then its end and what follows it. No place is dropped: every hop keeps its
+id, its places and its own outcome (a cut is said on the hop that carries it, never folded into the
+sequence). A copy says `already traced` where the engine says so: a topic is expanded once per
+answer, so only the first hop of a sequence carries the topic's own outcome.
 
 Calls are resolved without a type checker, from the calls layer (`Callable` nodes and `Calls`
 edges, `contracts/calls.rs`): TypeScript / NestJS / Angular (9.0 T2a), Java / Spring, Go and Python
@@ -1118,7 +1130,7 @@ That fallback links a consume site to EVERY publish of its file, so a handler th
 message type (`subscribe('q', ['order.created'], onEvent)` and a `switch` in `onEvent`) used to read
 as one hop per publish (40 hops, 14 KB for one event of a real project). Since 9.0 T19 the guesses of
 one consume site are ONE block: `### Hop 1.1.1-1.1.9 (...) - same file, no call path`, the consume
-step once (`consume X at services/commandes main.ts:732 [heuristic], then in this file it MAY publish
+step once (`consume X at F3:732 [heuristic], then in this file it MAY publish
 (same-file guess, no call path): 9 publish site(s)`), then one line per publish with its own hop id,
 its `path:line` and what follows it (`continues in hop 1.1.1.1-1.1.1.4`, `no consumer statically
 resolved (chain end)`, `already traced`; a run of three or more consecutive ids is written `a-b`).
@@ -1159,9 +1171,12 @@ paths, then by exact declaration name.
 > variables. "Chain end" is the end of the statically resolved chain, never proof that nothing follows.
 
 #### Pagination and truncation
-Paged by hop: a page holds as many hops as fit the 48 KB payload budget (at least one), in
-depth-first order; the footer `More hops: repeat the same call with offset: N` gives the next
-page. The notes are on the first page.
+Paged by hop: a page is about 5,000 bytes (the constant `FLOW_PAGE_BYTES`, `markdown/flow.rs`;
+the header, notes, `Files` table and the notes the tool appends after the page count), holds as many
+hops as fit (at least one, so a page of one block bigger than a page by itself is longer and says so), in depth-first order; the footer
+`More hops: repeat the same call with offset: N` gives the next page, and `Showing hops a-b of N`
+says which hops the page holds. The first page carries the entry, the bounds, the legend and the
+notes; a later page says so and prints only its hops and the `Files` it uses.
 
 #### JSON Schema
 ```json
@@ -1186,20 +1201,30 @@ page. The notes are on the first page.
 ```markdown
 ## Flow trace for `POST /orders` (forward)
 *Entry: route `POST /orders`, 1 entry site(s). Bounds (clamped): event_depth 3, call_depth 6, fan_out 20. Hops: 4; weakest chain confidence: ambiguous.*
+*Places are `F<n>:<line>`, the files under `Files`. A hop runs from an entry site (consumer, route, handler) through resolved calls (`call`: callee declaration, `at` the call site) to a publish; hop 1.2 continues hop 1 through the topic it publishes. Confidence per step: exact / heuristic / ambiguous; a hop is as strong as its weakest step, a chain as its weakest hop. `already traced`: the topic was expanded earlier in this answer (cycle or join).*
+
+Files:
+F1 src/order.controller.ts
+F2 src/order.service.ts
+F3 src/inventory.service.ts
+F4 src/stock.publisher.ts
+F5 src/shipping.consumer.ts
+F6 src/shipping.service.ts
+F7 src/shipment.publisher.ts
 
 ### Hop 1 (level 1, exact; chain exact)
-1. route `POST /orders` at `src/order.controller.ts:9`, in `OrderController.create` (`src/order.controller.ts:9`) [exact]
-2. call `OrderService.place` (`src/order.service.ts:8`) at `src/order.controller.ts:10` [injected_field, exact]
-3. call `InventoryService.reserve` (`src/inventory.service.ts:8`) at `src/order.service.ts:10` [injected_field, exact]
-4. call `StockPublisher.publishReserved` (`src/stock.publisher.ts:8`) at `src/inventory.service.ts:10` [injected_field, exact]
-5. produce `stock.reserved` at `src/stock.publisher.ts:9` [exact]
+1. route `POST /orders` at F1:9, in `OrderController.create` (F1:9) [exact]
+2. call `OrderService.place` (F2:8) at F1:10 [injected_field, exact]
+3. call `InventoryService.reserve` (F3:8) at F2:10 [injected_field, exact]
+4. call `StockPublisher.publishReserved` (F4:8) at F3:10 [injected_field, exact]
+5. produce `stock.reserved` at F4:9 [exact]
 -> `stock.reserved`: continues in hop 1.1
 
 ### Hop 1.1 (level 2, exact; chain exact)
-1. consume `stock.reserved` at `src/shipping.consumer.ts:10`, in `ShippingConsumer.onStockReserved` (`src/shipping.consumer.ts:10`) [exact]
-2. call `ShippingService.schedule` (`src/shipping.service.ts:8`) at `src/shipping.consumer.ts:11` [injected_field, exact]
-3. call `ShipmentPublisher.publishScheduled` (`src/shipment.publisher.ts:8`) at `src/shipping.service.ts:10` [injected_field, exact]
-4. produce `shipment.scheduled` at `src/shipment.publisher.ts:9` [exact]
+1. consume `stock.reserved` at F5:10, in `ShippingConsumer.onStockReserved` (F5:10) [exact]
+2. call `ShippingService.schedule` (F6:8) at F5:11 [injected_field, exact]
+3. call `ShipmentPublisher.publishScheduled` (F7:8) at F6:10 [injected_field, exact]
+4. produce `shipment.scheduled` at F7:9 [exact]
 -> `shipment.scheduled`: continues in hop 1.1.1, 1.1.2
 ```
 

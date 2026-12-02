@@ -161,6 +161,22 @@ class Chains(unittest.TestCase):
     def test_occurrence_extraction(self):
         self.assertEqual(se.extract_occurrences("`src/a.ts:10` event-bus:1 (src/b.go:7-9)"), [("src/a.ts", 10), ("src/b.go", 7)])
 
+    def test_file_tags_of_a_compact_trace_are_written_out(self):
+        # Two pages joined: the tags are numbered over the whole trace, so both tables agree.
+        page1 = "Files:\nF1 svc/a src/a.ts\nF2 svc/b src/b.go\n### Hop 1\n1. consume `t` at F1:10, in `h` (F1:9) [exact]\n"
+        page2 = "Files:\nF2 svc/b src/b.go\nHop 2 (level 1, exact; chain exact) = S1: F2:7 | xF2:8\n"
+        self.assertEqual(
+            se.extract_occurrences(page1 + page2),
+            [("src/a.ts", 10), ("src/a.ts", 9), ("src/b.go", 7)],
+        )
+        # No table, no rewriting: `F2:7` stays a non-path.
+        self.assertEqual(se.extract_occurrences("see F2:7 and src/a.ts:3"), [("src/a.ts", 3)])
+        # A tag outside the table is a lost page, not a path to skip.
+        with self.assertRaises(se.ScorerError):
+            se.extract_occurrences("Files:\nF1 src/a.ts\nF3:5")
+        steps = [{"file": "src/a.ts", "line": 10}, {"file": "src/b.go", "line": 7}]
+        self.assertTrue(se.chain_traced(steps, se.extract_occurrences(page1 + page2)))
+
 
 class Yaml(unittest.TestCase):
     def test_schema_example_parses(self):
@@ -301,6 +317,40 @@ for line in sys.stdin:
     sys.stdout.write(note + "\n" + resp + "\n")  # one write: notification and response together
     sys.stdout.flush()
 """
+
+
+class FileTags(unittest.TestCase):
+    def test_a_name_or_a_table_line_is_not_a_place(self):
+        text = "Files:\nF1 src/a.ts\nF2 weird/F1:20.ts\nconsume `cache:F1:20` at F1:7, in `my F1:9`\nname cache:F1:20 F1:3\n"
+        out = se.expand_file_tags(text)
+        self.assertIn("F2 weird/F1:20.ts\n", out)
+        self.assertIn("consume `cache:F1:20` at src/a.ts:7, in `my F1:9`", out)
+        self.assertIn("name cache:F1:20 src/a.ts:3", out)
+
+
+class Pages(unittest.TestCase):
+    class Endless:
+        tools = {"trace_flow": {"inputSchema": {"properties": {"offset": {}}}}}
+
+        def __init__(self, last):
+            self.n, self.last = 0, last
+
+        def call(self, name, args):
+            self.n += 1
+            more = self.n < self.last
+            return f"page {self.n}" + (f"\n*More hops: repeat the same call with `offset: {self.n}`*" if more else "")
+
+    def chain(self):
+        return {"id": "c1", "entry": {"value": "t"}}
+
+    def test_pages_past_the_old_cap_are_read(self):
+        s = self.Endless(13)
+        out = se.trace_chain(s, "trace_flow", self.chain(), False)
+        self.assertEqual((s.n, "page 13" in out), (13, True))
+
+    def test_a_footer_after_the_cap_is_an_error(self):
+        with self.assertRaises(se.ScorerError):
+            se.trace_chain(self.Endless(se.MAX_PAGES + 5), "trace_flow", self.chain(), False)
 
 
 class Session(unittest.TestCase):
