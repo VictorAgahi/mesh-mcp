@@ -149,6 +149,38 @@ fn python_environ_reads_become_placeholders() {
 }
 
 #[test]
+fn python_config_mapping_reads_become_section_key_placeholders() {
+    let fi = index(
+        "svc/app.py",
+        "from confluent_kafka import Producer, Consumer\n\
+         CFG = load_config('x.ini')\n\
+         OUT = CFG['kafka-topics']['orders_out']\n\
+         IN_A = CFG['kafka-topics']['in_a']\n\
+         IN_B = CFG['kafka-topics']['in_b']\n\
+         TOPICS = [IN_A, IN_B]\n\
+         DECOY = {'t': {'k': 'x'}}\n\
+         def run(cfg):\n\
+         \x20   p = Producer({})\n\
+         \x20   p.produce(OUT, b'x')\n\
+         \x20   p.produce(CFG['kafka-topics']['inline'], b'x')\n\
+         \x20   p.produce(DECOY['t']['k'], b'x')\n\
+         \x20   p.produce(cfg['t']['k'], b'x')\n\
+         \x20   p.produce(CFG.get('t', 'dflt'), b'x')\n\
+         \x20   c = Consumer({})\n\
+         \x20   c.subscribe(TOPICS)\n",
+    );
+    assert_eq!(
+        recorded(&fi),
+        vec![
+            c("${kafka-topics.in_a}"),
+            c("${kafka-topics.in_b}"),
+            p("${kafka-topics.inline}"),
+            p("${kafka-topics.orders_out}"),
+        ]
+    );
+}
+
+#[test]
 fn java_value_injected_fields_and_listener_placeholders_are_recorded() {
     let fi = index(
         "src/Svc.java",

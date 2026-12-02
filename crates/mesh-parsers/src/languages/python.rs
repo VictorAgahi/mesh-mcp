@@ -823,12 +823,22 @@ impl PythonExtractor {
 
     fn list_or_scalar_values(args: Node, source: &[u8], root: Node) -> Vec<String> {
         let mut cursor = args.walk();
-        let Some(first) = args
+        let Some(mut first) = args
             .children(&mut cursor)
             .find(|c| c.is_named() && c.kind() != "comment")
         else {
             return Vec::new();
         };
+        // `subscribe(TOPICS)` with `TOPICS = [...]` at module level.
+        if first.kind() == "identifier" {
+            let name = first.utf8_text(source).unwrap_or_default();
+            if let Some(list) = Self::assigned_values(root, source, name)
+                .into_iter()
+                .find(|r| matches!(r.kind(), "list" | "tuple"))
+            {
+                first = list;
+            }
+        }
 
         if first.kind() == "list" || first.kind() == "tuple" {
             let mut inner_cursor = first.walk();
@@ -888,7 +898,9 @@ impl PythonExtractor {
         if node.kind() == "string" {
             return Self::string_literal_value(node, source);
         }
-        if let Some(reference) = Self::config_value(node, source) {
+        if let Some(reference) =
+            Self::config_value(node, source).or_else(|| Self::ini_value(node, source, root))
+        {
             return Some(reference);
         }
         if node.kind() == "identifier" || node.kind() == "attribute" {
@@ -900,40 +912,65 @@ impl PythonExtractor {
         None
     }
 
-    fn find_assignment_in_root(root: Node, source: &[u8], target_name: &str) -> Option<String> {
+    /// The right-hand sides of the module-level assignments to `name`, in file order.
+    fn assigned_values<'t>(root: Node<'t>, source: &[u8], name: &str) -> Vec<Node<'t>> {
+        let mut out = Vec::new();
         let mut cursor = root.walk();
         for child in root.children(&mut cursor) {
-            if child.kind() == "expression_statement" {
-                if let Some(assign) = child.child(0) {
-                    if assign.kind() == "assignment" {
-                        let left = assign.child_by_field_name("left")?;
-                        let right = assign.child_by_field_name("right")?;
-                        let left_name = left.utf8_text(source).ok()?.trim();
-                        if left_name == target_name && right.kind() == "string" {
-                            return Self::string_literal_value(right, source);
-                        }
-                        if left_name == target_name {
-                            if let Some(reference) = Self::config_value(right, source) {
-                                return Some(reference);
-                            }
-                        }
-                    }
-                }
-            } else if child.kind() == "assignment" {
-                let left = child.child_by_field_name("left")?;
-                let right = child.child_by_field_name("right")?;
-                let left_name = left.utf8_text(source).ok()?.trim();
-                if left_name == target_name && right.kind() == "string" {
-                    return Self::string_literal_value(right, source);
-                }
-                if left_name == target_name {
-                    if let Some(reference) = Self::config_value(right, source) {
-                        return Some(reference);
-                    }
-                }
+            let assign = match child.kind() {
+                "expression_statement" => child.child(0).filter(|a| a.kind() == "assignment"),
+                "assignment" => Some(child),
+                _ => None,
+            };
+            let (Some(left), Some(right)) = (
+                assign.and_then(|a| a.child_by_field_name("left")),
+                assign.and_then(|a| a.child_by_field_name("right")),
+            ) else {
+                continue;
+            };
+            if left.utf8_text(source).is_ok_and(|t| t.trim() == name) {
+                out.push(right);
             }
         }
-        None
+        out
+    }
+
+    fn find_assignment_in_root(root: Node, source: &[u8], target_name: &str) -> Option<String> {
+        Self::assigned_values(root, source, target_name)
+            .into_iter()
+            .find_map(|right| {
+                if right.kind() == "string" {
+                    return Self::string_literal_value(right, source);
+                }
+                Self::config_value(right, source).or_else(|| Self::ini_value(right, source, root))
+            })
+    }
+
+    /// `CFG["section"]["key"]` where `CFG` is a module-level name assigned from a call
+    /// (`get_system_config(path)`, `ConfigParser()`), the shape of a `configparser` mapping, as
+    /// the `${section.key}` placeholder the INI files resolve. A dict literal, a parameter or
+    /// an import is no config object: nothing is read.
+    fn ini_value(node: Node, source: &[u8], root: Node) -> Option<String> {
+        let string_key =
+            |n: Node| (n.kind() == "string").then(|| Self::string_literal_value(n, source))?;
+        if node.kind() != "subscript" {
+            return None;
+        }
+        let key = string_key(node.child_by_field_name("subscript")?)?;
+        let inner = node.child_by_field_name("value")?;
+        if inner.kind() != "subscript" {
+            return None;
+        }
+        let section = string_key(inner.child_by_field_name("subscript")?)?;
+        let object = inner.child_by_field_name("value")?;
+        if object.kind() != "identifier" {
+            return None;
+        }
+        let assigned = Self::assigned_values(root, source, object.utf8_text(source).ok()?);
+        if assigned.is_empty() || assigned.iter().any(|r| r.kind() != "call") {
+            return None;
+        }
+        crate::config_ref::placeholder(&format!("{section}.{key}"), None)
     }
 
     fn string_literal_value(node: Node, source: &[u8]) -> Option<String> {

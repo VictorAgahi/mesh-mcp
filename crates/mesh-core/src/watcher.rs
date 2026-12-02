@@ -723,6 +723,7 @@ impl FileWatcherService {
                     | "yaml"
                     | "yml"
                     | "properties"
+                    | "ini"
                     | "md"
             )
         )
