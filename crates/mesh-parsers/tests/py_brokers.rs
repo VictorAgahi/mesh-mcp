@@ -958,3 +958,29 @@ fn generic_send_and_publish_need_a_real_broker_import() {
         assert_eq!(read(code), vec![s('P', "?", "ok.topic")], "{code}");
     }
 }
+
+#[test]
+fn the_import_gate_is_not_fooled_by_quotes_in_strings_and_comments() {
+    // A `"""` or `'''` inside another string or a comment opens no docstring: the import after it counts.
+    let after = [
+        "SEP = '\"\"\"'\nimport faust\ndef a(bus):\n    bus.send(\"ok.topic\", 1)\n",
+        "# wrap docs in \"\"\" quotes\nimport faust\ndef a(bus):\n    bus.send(\"ok.topic\", 1)\n",
+        "X = \"'''\"\nimport faust\ndef a(bus):\n    bus.send(\"ok.topic\", 1)\n",
+        "\"\"\"doc with an escaped \\\"\"\" inside\n\"\"\"\nimport faust\ndef a(bus):\n    bus.send(\"ok.topic\", 1)\n",
+        "# it's a comment\nimport faust\ndef a(bus):\n    bus.send(\"ok.topic\", 1)\n",
+        // Shapes that must keep working.
+        "\"\"\"x\"\"\"\nimport faust\ndef a(bus):\n    bus.send(\"ok.topic\", 1)\n",
+        "R = r\"\"\"x\"\"\"\nimport faust\ndef a(bus):\n    bus.send(\"ok.topic\", 1)\n",
+        "E = \"\"\"\"\"\"\nimport faust\ndef a(bus):\n    bus.send(\"ok.topic\", 1)\n",
+        "S = \"\"\"say \"hi\"\"\"\"\nimport faust\ndef a(bus):\n    bus.send(\"ok.topic\", 1)\n",
+        "S = 'unterminated\nimport faust\ndef a(bus):\n    bus.send(\"ok.topic\", 1)\n",
+    ];
+    for code in after {
+        assert_eq!(read(code), vec![s('P', "?", "ok.topic")], "{code}");
+    }
+    // An import before an odd quote still counts, and one inside the open string at the end does not.
+    let before = "import faust\ndef a(bus):\n    bus.send(\"ok.topic\", 1)\nX = '''never closed\n";
+    assert_eq!(read(before), vec![s('P', "?", "ok.topic")], "{before}");
+    let hidden = "def a(bus):\n    bus.send(\"fp.topic\", 1)\nX = '''\nimport faust\n";
+    assert!(read(hidden).is_empty(), "{:?}", read(hidden));
+}

@@ -644,13 +644,14 @@ impl PythonExtractor {
                     }
                     "produce" | "send" | "send_and_wait" | "publish" => {
                         // `send` / `publish` are everyday method names: without a broker
-                        // import and with an `@` (an email address) the string is no topic. A
-                        // credential-shaped literal stays, for the refusal count.
+                        // import, or with an `@` (an email address), the string is no topic. A
+                        // credential-shaped literal always passes, so the refusal counts it.
                         let generic = matches!(method, "send" | "publish");
                         if let Some(topic) = Self::first_arg_value(args, source, "topic", root)
                             .filter(|t| {
                                 !generic
-                                    || (brokered && (!t.contains('@') || literal_is_credential(t)))
+                                    || literal_is_credential(t)
+                                    || (brokered && !t.contains('@'))
                             })
                         {
                             producers.push((enclosing, CompactStr::new(topic)));

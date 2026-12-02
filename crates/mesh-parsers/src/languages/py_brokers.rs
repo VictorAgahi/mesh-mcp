@@ -180,12 +180,15 @@ const PREFILTER: &[&str] = &[
 ];
 
 /// Libraries whose import lets the shape-based reader take a generic `send` / `publish` receiver
-/// as a producer (an unbound `notifications.send("a@b.c", ...)` is not one).
+/// as a producer (matched as a substring of the import line; an unbound `notifications.send("a@b.c", ...)` is not one).
 const BROKER_LIBS: &[&str] = &[
     "pika",
     "kombu",
     "redis",
     "valkey",
+    "aiormq",
+    "aiobotocore",
+    "hbmqtt",
     "nats",
     "boto3",
     "pubsub",
@@ -204,37 +207,73 @@ const BROKER_LIBS: &[&str] = &[
     "eventhub",
 ];
 
-/// Whether the file has an `import` / `from` statement line (any indentation, any alias, text
-/// after a `#` ignored) that contains a [`BROKER_LIBS`] name. Line-based: lines inside a
-/// triple-quoted string (a docstring) are skipped; a backslash continuation, a statement after
-/// a `;` and a single-quoted string spanning lines are not modelled. The name is matched as a
-/// substring of the line, so `from app.redis_utils import x` counts.
-fn imports_broker(content: &str) -> bool {
-    let mut open: Option<&str> = None;
-    for line in content.lines() {
-        if let Some(d) = open {
-            if line.matches(d).count() % 2 == 1 {
-                open = None;
+/// The file with the inside of every string and every comment removed (newlines kept), read by one
+/// character scan: normal code, `'` / `"` strings with backslash escapes that end at the line end
+/// when unterminated, triple-quoted strings of either kind, `#` comments to the end of the line.
+/// A triple-quoted string left open at the end of the file hides only what follows it. String
+/// prefixes (`r`, `b`, `f`) are code and stay.
+fn code_outside_strings(content: &str) -> String {
+    let s = content.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        let c = s[i];
+        match c {
+            b'#' => {
+                while i < s.len() && s[i] != b'\n' {
+                    i += 1;
+                }
             }
-            continue;
-        }
-        let code = line.split('#').next().unwrap_or("").trim_start();
-        if (code.starts_with("import ") || code.starts_with("from "))
-            && BROKER_LIBS.iter().any(|lib| code.contains(lib))
-        {
-            return true;
-        }
-        let first = [r#"""""#, "'''"]
-            .into_iter()
-            .filter_map(|d| line.find(d).map(|at| (at, d)))
-            .min();
-        if let Some((_, d)) = first {
-            if line.matches(d).count() % 2 == 1 {
-                open = Some(d);
+            b'\'' | b'"' => {
+                if s.get(i + 1) == Some(&c) && s.get(i + 2) == Some(&c) {
+                    i += 3;
+                    while i < s.len() {
+                        if s[i] == b'\\' {
+                            i += 2;
+                        } else if s[i] == c && s.get(i + 1) == Some(&c) && s.get(i + 2) == Some(&c)
+                        {
+                            i += 3;
+                            break;
+                        } else {
+                            if s[i] == b'\n' {
+                                out.push(b'\n');
+                            }
+                            i += 1;
+                        }
+                    }
+                } else {
+                    i += 1;
+                    while i < s.len() && s[i] != b'\n' {
+                        if s[i] == b'\\' && s.get(i + 1) != Some(&b'\n') {
+                            i += 2;
+                        } else if s[i] == c {
+                            i += 1;
+                            break;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                }
+            }
+            _ => {
+                out.push(c);
+                i += 1;
             }
         }
     }
-    false
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Whether the code of the file (outside strings and comments, see [`code_outside_strings`]) has
+/// an `import` / `from` statement line, at any indentation and with any alias, that contains a
+/// [`BROKER_LIBS`] name as a substring (`from app.redis_utils import x` counts). Not modelled: a
+/// statement after a `;` and a backslash continuation.
+fn imports_broker(content: &str) -> bool {
+    code_outside_strings(content).lines().any(|l| {
+        let l = l.trim_start();
+        (l.starts_with("import ") || l.starts_with("from "))
+            && BROKER_LIBS.iter().any(|lib| l.contains(lib))
+    })
 }
 
 /// Methods a call is read for at all, so the receiver evaluation runs on few calls.

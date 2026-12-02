@@ -192,3 +192,15 @@ fn a_scheme_less_dsn_given_to_a_generic_send_is_refused_and_counted() {
     assert_eq!(topics(&index.producers), &["orders.created"]);
     assert!(!without_source_text(index).contains(MARK));
 }
+
+#[test]
+fn a_credential_url_given_to_a_generic_send_is_counted_without_a_broker_import() {
+    let dsn = ["postgres://svc:", MARK, "@db/x"].concat();
+    let source = format!(
+        "def a(bus):\n    bus.send(\"{dsn}\", b\"x\")\n    bus.send(\"ops@example.com\", b\"x\")\n"
+    );
+    let index = extract("svc/app/c.py", &source);
+    assert_eq!(index.credential_topics_refused, 1);
+    assert!(index.producers.is_empty());
+    assert!(!without_source_text(index).contains(MARK));
+}
