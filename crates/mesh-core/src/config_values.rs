@@ -85,6 +85,9 @@ pub struct ConfigValues {
     by_file: BTreeMap<PathBuf, Vec<ConfigEntry>>,
     /// key -> distinct (value, weak). Rebuilt by [`Self::rebuild`].
     index: HashMap<CompactStr, Vec<(CompactStr, bool)>>,
+    /// key -> (file, value, weak), only for a key that two files give different values: which
+    /// application a site belongs to decides which of them it reads ([`Self::resolve_at`]).
+    scoped: HashMap<CompactStr, Vec<(std::sync::Arc<Path>, CompactStr, bool)>>,
     /// Files that did not parse. A profile file in the same directory is read as weak: the
     /// base file that failed may hold the value that is really active.
     failed: std::collections::BTreeSet<PathBuf>,
@@ -144,12 +147,16 @@ impl ConfigValues {
     /// Rebuilds the key index from the per-file entries, in path order (deterministic).
     pub fn rebuild(&mut self) {
         self.index.clear();
+        self.scoped.clear();
         self.memo.clear();
         self.dropped_total = 0;
         let mut kept = 0usize;
         let failed_dirs: HashSet<&Path> = self.failed.iter().filter_map(|p| p.parent()).collect();
+        let mut origins: HashMap<CompactStr, Vec<(std::sync::Arc<Path>, CompactStr, bool)>> =
+            HashMap::new();
         for (path, entries) in &self.by_file {
             let sibling_failed = path.parent().is_some_and(|d| failed_dirs.contains(d));
+            let file: std::sync::Arc<Path> = std::sync::Arc::from(path.as_path());
             for e in entries {
                 if kept >= MAX_ENTRIES_TOTAL {
                     self.dropped_total += 1;
@@ -157,6 +164,11 @@ impl ConfigValues {
                 }
                 kept += 1;
                 let weak = e.weak || sibling_failed;
+                origins.entry(e.key.clone()).or_default().push((
+                    file.clone(),
+                    e.value.clone(),
+                    weak,
+                ));
                 let slot = self.index.entry(e.key.clone()).or_default();
                 match slot.iter_mut().find(|(v, _)| *v == e.value) {
                     // The same value from a strong file is a strong value.
@@ -165,6 +177,10 @@ impl ConfigValues {
                 }
             }
         }
+        self.scoped = origins
+            .into_iter()
+            .filter(|(_, o)| o.iter().any(|(_, v, _)| *v != o[0].1))
+            .collect();
         // A template or a default is no evidence against a deployed value: when a strong
         // value exists for a key, the weak ones are dropped.
         for slot in self.index.values_mut() {
@@ -172,6 +188,33 @@ impl ConfigValues {
                 slot.retain(|(_, weak)| !weak);
             }
         }
+    }
+
+    /// The values of `key` that the configuration nearest to `site` (the directory of a source
+    /// file) gives: the files sharing the longest directory prefix with it, so one application's
+    /// site never reads another application's value. Files tied at that depth all count, and
+    /// two different values among them stay weak: the owner cannot be told apart.
+    fn scoped_values(&self, key: &str, site: &Path) -> Option<Vec<(&CompactStr, bool)>> {
+        let origins = self.scoped.get(key)?;
+        let depth = |f: &Path| {
+            let dir = f.parent().unwrap_or(f);
+            dir.components()
+                .zip(site.components())
+                .take_while(|(a, b)| a == b)
+                .count()
+        };
+        let best = origins.iter().map(|(f, _, _)| depth(f)).max()?;
+        let mut out: Vec<(&CompactStr, bool)> = Vec::new();
+        for (_, value, weak) in origins.iter().filter(|(f, _, _)| depth(f) == best) {
+            match out.iter_mut().find(|(v, _)| *v == value) {
+                Some((_, w)) => *w &= *weak,
+                None => out.push((value, *weak)),
+            }
+        }
+        if out.iter().any(|(_, weak)| !weak) {
+            out.retain(|(_, weak)| !weak);
+        }
+        Some(out)
     }
 
     /// Canonical lines of the retained entries, for the snapshot fingerprint.
@@ -204,19 +247,34 @@ impl ConfigValues {
     /// the caller keeps the placeholder as the (visible) topic. Answers are memoized per
     /// topic until the next [`Self::rebuild`].
     pub fn resolve(&self, topic: &str) -> Option<Resolved> {
-        if let Some(hit) = self.memo.get(topic) {
+        self.resolve_at(topic, None)
+    }
+
+    /// [`Self::resolve`] for a site in directory `site`: a key that applications set to
+    /// different values is read from the nearest configuration (`scoped_values`).
+    pub fn resolve_at(&self, topic: &str, site: Option<&Path>) -> Option<Resolved> {
+        let site = site.filter(|_| !self.scoped.is_empty());
+        let memo_key = match site {
+            Some(dir) => format!("{}\0{topic}", dir.display()),
+            None => topic.to_string(),
+        };
+        if let Some(hit) = self.memo.get(&memo_key) {
             return hit;
         }
-        let (resolved, _) = self.resolve_counted(topic);
-        self.memo.put(topic, &resolved);
+        let (resolved, _) = self.resolve_counted_at(topic, site);
+        self.memo.put(&memo_key, &resolved);
         resolved
     }
 
     /// [`Self::resolve`] without the memo, and the work it took (expansion steps).
     pub fn resolve_counted(&self, topic: &str) -> (Option<Resolved>, usize) {
+        self.resolve_counted_at(topic, None)
+    }
+
+    fn resolve_counted_at(&self, topic: &str, site: Option<&Path>) -> (Option<Resolved>, usize) {
         let mut work = Work::default();
         let mut visiting: Vec<&str> = Vec::new();
-        let topics = self.expand(topic, 0, &mut visiting, &mut work);
+        let topics = self.expand(topic, 0, site, &mut visiting, &mut work);
         // Every candidate, whatever produced it, must be a plain topic name.
         let resolved = if work.over {
             None
@@ -236,6 +294,7 @@ impl ConfigValues {
         &'a self,
         text: &'a str,
         depth: usize,
+        site: Option<&Path>,
         visiting: &mut Vec<&'a str>,
         work: &mut Work,
     ) -> Option<Vec<(String, bool)>> {
@@ -252,7 +311,7 @@ impl ConfigValues {
             let end = body.find('}')?;
             let inner = &body[..end];
             rest = &body[end + 1..];
-            let alternatives = self.expand_key(inner, depth, visiting, work)?;
+            let alternatives = self.expand_key(inner, depth, site, visiting, work)?;
             if acc.len().saturating_mul(alternatives.len()) > MAX_ALTERNATIVES {
                 work.over = true;
                 return None;
@@ -279,6 +338,7 @@ impl ConfigValues {
         &'a self,
         inner: &'a str,
         depth: usize,
+        site: Option<&Path>,
         visiting: &mut Vec<&'a str>,
         work: &mut Work,
     ) -> Option<Vec<(String, bool)>> {
@@ -292,12 +352,18 @@ impl ConfigValues {
         // A default that is not a plain topic name (a credential, a URL with userinfo, ...)
         // is never used: the placeholder stays unresolved and visible as `${key}`.
         let default = default.filter(|d| plain_topic(d));
-        if let Some(values) = self.index.get(key) {
+        let values = site
+            .and_then(|dir| self.scoped_values(key, dir))
+            .or_else(|| {
+                let slot = self.index.get(key)?;
+                Some(slot.iter().map(|(v, w)| (v, *w)).collect())
+            });
+        if let Some(values) = values {
             let ambiguous = values.len() > 1;
             visiting.push(key);
             let mut out: Vec<(String, bool)> = Vec::new();
             for (value, weak) in values {
-                let Some(expanded) = self.expand(value, depth + 1, visiting, work) else {
+                let Some(expanded) = self.expand(value, depth + 1, site, visiting, work) else {
                     if work.over {
                         visiting.pop();
                         return None;
@@ -311,7 +377,7 @@ impl ConfigValues {
                             visiting.pop();
                             return None;
                         }
-                        out.push((v, *weak || w || ambiguous));
+                        out.push((v, weak || w || ambiguous));
                     }
                 }
             }
@@ -1061,6 +1127,35 @@ mod tests {
         let mut reg = PropertyRegistry::new();
         reg.ingest_properties_str(text);
         from_registry(&reg, false, false)
+    }
+
+    #[test]
+    fn a_key_two_applications_set_differently_is_read_from_the_nearest_configuration() {
+        let v = values(&[
+            (
+                "/w/a/src/main/resources/application.properties",
+                props("t=alpha"),
+            ),
+            (
+                "/w/b/src/main/resources/application.properties",
+                props("t=beta"),
+            ),
+        ]);
+        let at = |dir| topics(v.resolve_at("${t}", Some(Path::new(dir))));
+        assert_eq!(at("/w/a/src/main/java/p"), [("alpha".into(), false)]);
+        assert_eq!(at("/w/b/src/main/java/p"), [("beta".into(), false)]);
+        // No owner: both stay, weak.
+        let mut shared = at("/w/common/src/main/java");
+        shared.sort();
+        assert_eq!(shared, [("alpha".into(), true), ("beta".into(), true)]);
+        // No site: the workspace-wide answer.
+        assert_eq!(topics(v.resolve("${t}")).len(), 2);
+        // A key only one application sets is not scoped: another application still reads it.
+        let one = values(&[("/w/a/application.properties", props("u=x"))]);
+        assert_eq!(
+            topics(one.resolve_at("${u}", Some(Path::new("/w/b/src")))),
+            [("x".into(), false)]
+        );
     }
 
     fn topics(r: Option<Resolved>) -> Vec<(String, bool)> {
