@@ -360,7 +360,7 @@ impl MarkdownFormatter {
         } else {
             "a publish back through its callers (`called by`: caller declaration, `at` the call site) to the entry site (consumer, route, handler) that reaches it; hop 1.2 continues hop 1 through a topic its consumer listens to."
         });
-        out.push_str(" Confidence per step: exact / heuristic / ambiguous; a hop is as strong as its weakest step, a chain as its weakest hop. `already traced`: the topic was expanded at another hop (cycle or join).");
+        out.push_str(" Confidence per step: exact / heuristic / ambiguous; a hop is as strong as its weakest step, a chain as its weakest hop. `already traced`: the topic was first reached at another hop (cycle or join).");
         if has_copies {
             out.push_str(" `= S<n>`: the steps of sequence S<n> (same names, topics, confidences) at these places, `|` between steps (`in L`: the enclosing callable's line).");
         }
@@ -570,25 +570,27 @@ impl MarkdownFormatter {
             .collect()
     }
 
-    /// `already traced`, as the engine cut it. The engine expands a topic at the first hop that
-    /// reaches it breadth-first and the page lists hops depth-first, so the hop that expanded the
-    /// topic can be listed after the hop that was cut: then it is named, never left to be searched.
+    /// `already traced`, as the engine cut it. The engine marks a topic at the first hop that reaches
+    /// it breadth-first, whatever that hop's outcome (followed, chain end, a bound), and the page
+    /// lists hops depth-first: when that hop is listed after the one that was cut, it is named,
+    /// never left to be searched.
     fn flow_already_traced(
         trace: &FlowTrace,
         groups: &FlowGroups,
         hop: &FlowHop,
         topic: &str,
     ) -> String {
-        let expanded = |h: &FlowHop| {
+        // The hop whose entry for the topic is not `AlreadyTraced` is the first to reach it.
+        let first = |h: &FlowHop| {
             h.next
                 .iter()
                 .any(|n| n.topic == topic && !matches!(n.outcome, FlowOutcome::AlreadyTraced))
         };
         let me = trace.hops.iter().position(|h| std::ptr::eq(h, hop));
-        let there = trace.hops.iter().position(expanded);
+        let there = trace.hops.iter().position(first);
         match (me, there) {
             (Some(m), Some(t)) if groups.at[t] > groups.at[m] => format!(
-                "already traced (expanded in hop {}, below)",
+                "already traced (first reached in hop {}, below)",
                 trace.hops[t].id
             ),
             _ => "already traced".to_string(),
@@ -917,8 +919,21 @@ impl MarkdownFormatter {
             let consecutive = ids.windows(2).all(|w| {
                 matches!((key(w[0]), key(w[1])), (Some((p, a)), Some((q, b))) if p == q && b == a + 1)
             });
+            // A member whose cut points at a hop listed below keeps its pointer.
+            let pointers: String = hops
+                .iter()
+                .filter_map(|h| {
+                    let text = Self::flow_next_texts(trace, groups, h, None)
+                        .into_iter()
+                        .find_map(|t| {
+                            t.split_once(": already traced (")
+                                .map(|(_, p)| p.to_string())
+                        })?;
+                    Some(format!("; {} ({text}", h.id))
+                })
+                .collect();
             out.push_str(&format!(
-                ", the same sites as the block `Hop {}-{}` (`offset: {}`), every one `already traced`{}\n",
+                ", the same sites as the block `Hop {}-{}` (`offset: {}`), every one `already traced`{}{pointers}\n",
                 name(groups.members[e][0]),
                 name(groups.members[e][groups.members[e].len() - 1]),
                 groups.members[e][0],

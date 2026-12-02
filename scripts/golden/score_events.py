@@ -543,9 +543,39 @@ def expand_file_tags(answer):
     return "\n".join(lines)
 
 
+BLOCK_REF_RE = re.compile(r"the same sites as the block `Hop (\S+)` \(`offset: \d+`\)")
+
+
+def expand_block_refs(answer):
+    """trace_flow folds a same-file block whose publishes are all `already traced` into one line,
+    `..., the same sites as the block `Hop 7.1-7.7` (`offset: 16`), every one `already traced``: the
+    places of the block it names, which an agent reads by following the reference, are written out
+    at that position (call after `expand_file_tags`). A reference to a block of the answer that is
+    not found is an error, never a silent loss of places."""
+    lines = answer.split("\n")
+    out = []
+    for line in lines:
+        m = BLOCK_REF_RE.search(line)
+        if m:
+            head = f"### Hop {m.group(1)} ("
+            at = next((i for i, l in enumerate(lines) if l.startswith(head)), None)
+            if at is None:
+                raise ScorerError(f"a reference names the block `Hop {m.group(1)}`, which is not in the answer")
+            places = []
+            for l in lines[at + 1:]:
+                if not l.strip():
+                    break
+                if l.startswith("- "):
+                    places += [f"{p}:{n}" for p, n in PATH_LINE_RE.findall(l)]
+            line = f"{line} [places of that block: {' '.join(places)}]"
+        out.append(line)
+    return "\n".join(out)
+
+
 def extract_occurrences(answer):
     """Ordered (path, line) occurrences of a Markdown answer."""
-    return [(m.group(1).replace("\\", "/"), int(m.group(2))) for m in PATH_LINE_RE.finditer(expand_file_tags(answer))]
+    text = expand_block_refs(expand_file_tags(answer))
+    return [(m.group(1).replace("\\", "/"), int(m.group(2))) for m in PATH_LINE_RE.finditer(text)]
 
 
 def chain_traced(steps, occurrences):

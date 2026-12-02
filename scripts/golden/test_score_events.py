@@ -178,6 +178,26 @@ class Chains(unittest.TestCase):
         self.assertTrue(se.chain_traced(steps, se.extract_occurrences(page1 + page2)))
 
 
+    def test_a_block_reference_stands_for_the_places_of_the_block_it_names(self):
+        page = (
+            "Files:\nF1 src/a.ts\n"
+            "### Hop 1-2 (level 1, heuristic; chain heuristic) - same file, no call path\n"
+            "consume `t` at F1:1 [exact], then in this file it MAY publish: 2 publish site(s)\n"
+            "- 1 produce `x.one` at F1:4: continues in hop 1.1\n- 2 produce `x.two` at F1:5: chain end\n\n"
+            "### Hop 1.1-1.2 (level 2, heuristic; chain heuristic) - same file, no call path\n"
+            "consume `x.one` at F1:1 [exact], then in this file it MAY publish: 2 publish site(s), the same sites "
+            "as the block `Hop 1-2` (`offset: 0`), every one `already traced`\n"
+        )
+        occ = se.extract_occurrences(page)
+        # The reference line carries the places of the lines it replaced, at its own position.
+        self.assertEqual(occ[-3:], [("src/a.ts", 1), ("src/a.ts", 4), ("src/a.ts", 5)])
+        steps = [{"file": "src/a.ts", "line": 1}, {"file": "src/a.ts", "line": 4}, {"file": "src/a.ts", "line": 5}]
+        self.assertTrue(se.chain_traced(steps + [{"file": "src/a.ts", "line": 1}, {"file": "src/a.ts", "line": 5}], occ))
+        # A reference to a block that is not in the answer is an error, not a loss.
+        with self.assertRaises(se.ScorerError):
+            se.extract_occurrences("Files:\nF1 src/a.ts\nconsume `x` at F1:1, the same sites as the block `Hop 9-10` (`offset: 0`)\n")
+
+
 class Yaml(unittest.TestCase):
     def test_schema_example_parses(self):
         text = re.search(r"```yaml\n(.*?)```", SCHEMA.read_text(), re.S).group(1)
