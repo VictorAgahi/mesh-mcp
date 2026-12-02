@@ -1,45 +1,43 @@
-# Sprint 4 (started 2026-12-02)
+# Sprint 5 (started 2026-12-02)
 
-**Goal.** A `${...}` placeholder never resolves to another application's value, the long `trace_flow` pages stop
-repeating lines already printed, and the level 2 pilot gives its first multi-repository adoption figure.
+**Goal.** An agent run by `scripts/bench/agent-ab/run.py` no longer gets the operator's `cd` alias and zsh globbing,
+and the results file can no longer sit where the agent under test can list it (inside a task repository or its parent):
+the precondition of any level 3 A/B (backlog 13). The agent's Bash can still read any absolute path the operator can.
 
 **In scope.**
-- Backlog 3 (ticket 63, `docs/dev/areas/config-reload-cache.md`): reproduce first. If a `${...}` placeholder resolves to
-  the value of every application instead of the site's own, resolve it from the configuration of the site's own
-  application (nearest configuration up the tree, then the root), and say so when it cannot be told apart. The exact
-  duplicate rows of L20 were not reproduced: re-check on `digital-restaurant`, fix only if reproduced.
-- Backlog 4 (ticket 64, `docs/dev/areas/contracts-graph-flow.md` and `mcp-tools-output.md`): in the compact
-  `trace_flow`, a same-file block whose members are all `already traced` no longer repeats the lines of an earlier block;
-  a copy of a sequence says `already traced` where the engine does (the cut on the first hop of the topic).
-- Level 2 pilot (lead, approved by the user on 2026-12-02): `tasks-multi` M1 and M2, arm C, 3 repetitions, 6 runs,
-  `claude-sonnet-5-5`, binary of `p9/base` 6465c85.
-- The two tickets run in parallel (different areas); the second to merge rebases on the first and re-measures.
+- Backlog 13 (ticket 66, `scripts/bench/agent-ab/`): the child `claude` gets `CLAUDE_CODE_SHELL=<bash>`. Per the brief,
+  read from the `claude` 2.1.334 binary (not run): the CLI sources `~/.zshrc` from the home directory, so an empty
+  `ZDOTDIR` would not help, and a temporary `HOME` loses the keychain login. Bash still sources the operator's
+  `~/.bashrc` and login files: a shell probe is the only guard for that, and it and a results guard stop `--execute`
+  (exit 3, nothing spent) when the profile still leaks or the results path sits inside a task repository or its parent.
 
-**Out of scope.** Extraction fixes on eShop and go-coffeeshop before the level 3 A/B (user decision 2026-12-02:
-measure first), backlog 8 and 9, the pending decisions (backlog 2, R8, `p9/49-ask-mesh`, old worktrees and stash),
-`main`, tags, release 1.0.0, any paid run beyond the approved level 2 pilot.
+**Out of scope.** Rewriting tasks: backlog 14, a task without the class name, is the next lever (user decision
+2026-12-02), as its own ticket after this one, with its pilot cost confirmed by the user before any spend. Moving the
+child's `HOME`, removing `--exclude-claude-md`, the `success_cmd` environment, Rust and product code. Extraction fixes
+(backlog 8, 9; measure first), backlog 15, the pending decisions (backlog 2, R8), `main`, tags, release 1.0.0, any paid
+run.
 
 **Done when.**
-- Ticket 63: a test with two applications that set the same key to different values shows each site gets its own
-  value (or an announced ambiguity, never the other's value); L20 reproduced and fixed, or recorded as not reproduced in
-  `docs/eda-known-limits.md`.
-- Ticket 64: on the `digital-restaurant` 296-hop trace (query and arguments written in the PR), 0 block whose members
-  are all `already traced` repeats an earlier block's lines, fewer than 13 pages, the same hops reached; every default
-  page <= 5000 B with every cut announced (R5); a test pins each of the two fixes.
-- Pilot: the 6 rows and the count of runs that called MeshMCP unprompted (T2: target 3 of 6) recorded in
-  `tasks-multi` RESULTS.md and in `vision.md`, with success, cost and the transcripts' `outside_paths` checked.
-- Both: `make verify` two identical runs, tp >= 352, fp <= 1, fn <= 14, chains >= 36/40 (every delta explained against the hash
-  of the base the PR sits on: `16f39f5ca40f` now; the second ticket to merge re-runs against the new base's hash); `response_sizes.py` total <= 66467 B, median <= 1636, max <= 3118;
-  `compare.py --baseline results/truth2-90 --fail-on-loss` loses nothing beyond the 3 known removed false sites;
-  `make affected`, `make lint`, `make fmt`, `python3 -I scripts/dev/drift.py .` clean; Linux CI green; independent
-  review passed.
+- Ticket 66: tests with a fake `claude` show the child gets a bash `CLAUDE_CODE_SHELL`; with a fixture profile holding
+  `alias cd=z` and extended globbing, the probe sees the builtin `cd` and a literal unmatched glob (zsh as negative
+  control where zsh exists; Linux CI skips that half); a results path inside a repository or its parent (also through
+  `/tmp` vs `/private/tmp`) makes `--execute` exit 3 without calling `claude`, and a sibling directory outside the parent
+  passes; a failing probe (`shopt -s failglob` in the fixture `~/.bashrc`) exits 3 too; the dry run on `tasks-multi`
+  prints the results path and `shell probe: ok` on macOS.
+- `python3 -I scripts/bench/agent-ab/test_run.py` (old tests plus at least 4 new), `run.py --selftest`,
+  `python3 -I scripts/dev/drift.py .` clean; Linux CI green; independent review passed. No product change: `make verify`,
+  sizes and recall are not needed.
+- The PR lists the backlog candidates found by the brief: the child inherits `CLAUDECODE` and `CLAUDE_CODE_*` session
+  variables when `run.py` starts from an agent session; the operator's `~/.claude` hooks, plugins and settings reach
+  every arm.
 
-**Watch out.** No `cd` in any shell: absolute paths, `git -C`, `make -C`. Never write in the main checkout. Known
-flaky under heavy load: `diff_mesh thousands_of_topics_and_a_cycle_stay_bounded`,
-`idle::with_views_the_daemon_stops_with_its_last_view`. `score_events.py` parses the `trace_flow` text.
+**Residual, checked later.** The probe copies the CLI's own shell start (2.1.334) and the CLI facts above were read, not
+run: the first approved level 3 transcripts must show 0 `command not found: z` and 0 `no matches found`.
 
-**Usage budget.** Standing autonomy (2026-12-02). 2 implementers in parallel, one independent reviewer per PR, no
-planner. Paid spend: only the approved level 2 pilot, 6 runs at a cap of 1 $ each as approved (expected about 0.6 $).
+**Watch out.** No `cd` in any shell: absolute paths, `git -C`, `make -C`. Never write in the main checkout. Never run
+the real `claude` in tests. `/bin/bash` on macOS is 3.2: tool counts may shift against the zsh pilot.
+
+**Usage budget.** Standing autonomy (2026-12-02). 1 implementer, one independent reviewer per PR. No paid spend.
 
 **Merge rule.** The lead merges into `p9/base` once CI is green and the review has passed; one end-of-sprint report
 lists every issue met.

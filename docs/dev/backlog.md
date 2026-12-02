@@ -9,15 +9,13 @@ from [`../eda-known-limits.md`](../eda-known-limits.md) (16-repository run, olde
 | # | item | why |
 | --: | :-- | :-- |
 | 2 | Consume site line does not name the topic (552/1729 on the corpus: annotation above the signature, placeholder, variable). Needs a decision: keep the line, or add the topic line | cheap to read |
-| 6 | Multi-repository agent tasks, truth established without MeshMCP | blocks level 2, level 3, R9 |
-| 7 | Rewrite the product instructions around the question ("what does X trigger, who reacts") | tool called 0/18 unprompted |
 | 8 | Recall: type registrations (`AddSubscription<E,H>`, `SubscribeToIntegrationEvent<T>`, `IConsumer<T>`) (L07, L08) | about 39 sites, T1 |
 | 9 | Recall: wrapper inference through the call graph, confidence heuristic (L12, L17) | about 24 sites, T1 |
 | 10 | R8: installs on 8.0.1 versus a 1.0.0: decisions in the R8 section below (numbering, cache schema in the file name, daemon meta name); install script, README, SETUP and repository name already fixed | release |
 | 11 | Flaky `meshd` test `never_cross_talk` (2 of 8) | R1 |
 | 12 | `platforms.yml` has never run | R1 |
 | 13 | Agent runs source the operator's shell profile (`cd` alias failed 10 Bash calls of the M1 runs, zsh globbing one call per M2 run); isolate the child shell in `run.py`, keep results outside the workspace's parent | level 3, R9 |
-| 14 | Level 2 pilot: MeshMCP called 0/6 on M1, M2 (both name the class). Decide the next adoption lever (a task without the name, the PreToolUse reminder of SHOULD, a different description) before spending more | T2, R9 |
+| 14 | Level 2 pilot: MeshMCP called 0/6 on M1, M2 (both name the class). Next lever chosen by the user (2026-12-02): a task without the class name (M1, M2 rewritten as behaviour), its pilot cost confirmed before any spend | T2, R9 |
 | 15 | A `${key}` that no two files set differently stays exact when a configuration file of the site's application tree failed to parse, unless the failed file sits in the same directory (keys two files set differently are fixed by #182; found by its round 4 review) | never false |
 
 ## R8 decisions needed
