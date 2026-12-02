@@ -182,8 +182,21 @@ const PREFILTER: &[&str] = &[
 /// Libraries whose import lets the shape-based reader take a generic `send` / `publish` receiver
 /// as a producer (an unbound `notifications.send("a@b.c", ...)` is not one).
 const BROKER_LIBS: &[&str] = &[
-    "pika", "kombu", "redis", "nats", "boto3", "pubsub", "kafka", "faust", "pulsar", "paho",
-    "zmq", "stomp", "amqp", "servicebus", "eventhub",
+    "pika",
+    "kombu",
+    "redis",
+    "nats",
+    "boto3",
+    "pubsub",
+    "kafka",
+    "faust",
+    "pulsar",
+    "paho",
+    "zmq",
+    "stomp",
+    "amqp",
+    "servicebus",
+    "eventhub",
 ];
 
 /// Whether an `import` / `from` line of the file names a broker library.
