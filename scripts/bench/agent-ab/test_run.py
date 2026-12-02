@@ -114,6 +114,108 @@ class Execute(unittest.TestCase):
         self.assertEqual((self.repo / "CLAUDE.md").read_text(), "theirs")
 
 
+class Workspace(unittest.TestCase):
+    """A task whose `repo` is a directory of separate git repositories (`repos`)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = Path(self.tmp.name)
+        self.ws = d / "ws"
+        self.shas = {}
+        for name in ("alpha", "beta"):
+            (self.ws / name).mkdir(parents=True)
+            for c in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", name]):
+                subprocess.run(["git", "-C", str(self.ws / name), *c], check=True, capture_output=True)
+            self.shas[name] = run.git(self.ws / name, "rev-parse", "HEAD").stdout.strip()
+        self.claude = d / "claude"
+        self.claude.write_text(FAKE_CLAUDE.format(py=sys.executable))
+        self.claude.chmod(0o755)
+        # records the directory it runs in and the CLAUDE.md it finds there
+        self.spy = d / "spy"
+        self.seen = d / "seen"
+        self.spy.write_text(f"#!{sys.executable}\nimport json\nfrom pathlib import Path\np = Path('CLAUDE.md')\n"
+                            f"Path({str(self.seen)!r}).write_text(json.dumps([str(Path.cwd()), p.read_text() if p.exists() else 'none']))\n")
+        self.spy.chmod(0o755)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    RUN = {"task": "W1", "arm": "A", "rep": 0, "order": 0}
+
+    def task(self, **kw):
+        return dict({"id": "W1", "prompt": "p", "repo": str(self.ws), "repos": dict(self.shas)}, **kw)
+
+    def test_the_agent_runs_in_the_workspace_and_every_child_is_recorded(self):
+        run.execute(self.RUN, self.task(), args(str(self.spy)))
+        self.assertEqual(json.loads(self.seen.read_text())[0], os.path.realpath(self.ws))
+        row = run.execute(self.RUN, self.task(success_cmd="test -d alpha/.git && test -d beta/.git"), args(str(self.claude)))
+        self.assertEqual(row["commit"], self.shas)
+        self.assertTrue(row["success"])  # success_cmd runs in the workspace
+
+    def test_every_child_is_reset_and_checked_at_its_own_commit(self):
+        (self.ws / "beta" / "f").write_text("x")
+        self.assertIn("beta", run.execute(self.RUN, self.task(), args(str(self.claude)))["error"])  # dirty
+        row = run.execute(self.RUN, self.task(), args(str(self.claude), reset_worktree=True))
+        self.assertEqual((row["status"], row["commit"]), ("ok", self.shas))
+        self.assertFalse((self.ws / "beta" / "f").exists())
+        row = run.execute(self.RUN, self.task(repos={"alpha": self.shas["alpha"], "beta": "0" * 40}), args(str(self.claude)))
+        self.assertIn("prepare_repo", row["error"])
+        self.assertNotIn("input_tokens", row)
+
+    def test_a_stale_answer_never_reaches_the_next_run(self):
+        (self.ws / "ANSWER.txt").write_text("old")
+        row = run.execute(self.RUN, self.task(), args(str(self.claude)))
+        self.assertIn("ANSWER.txt", row["error"])
+        self.assertNotIn("input_tokens", row)
+        run.execute(self.RUN, self.task(), args(str(self.claude), reset_worktree=True))
+        self.assertFalse((self.ws / "ANSWER.txt").exists())
+
+    def test_arm_c_writes_claude_md_at_the_workspace_root_and_removes_it(self):
+        routing = Path(self.tmp.name) / "routing.md"
+        routing.write_text("ROUTE-ME")
+        run.execute(dict(self.RUN, arm="C"), self.task(), args(str(self.spy), routing_file=str(routing)))
+        self.assertEqual(json.loads(self.seen.read_text())[1], "ROUTE-ME")
+        self.assertFalse((self.ws / "CLAUDE.md").exists())
+        self.assertFalse(any((self.ws / n / "CLAUDE.md").exists() for n in self.shas))
+
+    def test_arm_c_refuses_an_existing_claude_md_even_with_reset(self):
+        routing = Path(self.tmp.name) / "routing.md"
+        routing.write_text("ROUTE-ME")
+        (self.ws / "CLAUDE.md").write_text("theirs")
+        for reset in (False, True):
+            row = run.execute(dict(self.RUN, arm="C"), self.task(), args(str(self.claude), routing_file=str(routing), reset_worktree=reset))
+            self.assertIn("CLAUDE.md", row["error"])
+            self.assertNotIn("input_tokens", row)
+            self.assertEqual((self.ws / "CLAUDE.md").read_text(), "theirs")
+
+    def test_the_mesh_config_indexes_every_child_unless_the_task_names_one(self):
+        with tempfile.TemporaryDirectory() as w:
+            cfg = run.mesh_config_path(self.task(), args("claude"), w).read_text()
+            for name in self.shas:
+                self.assertIn(json.dumps(str(self.ws.resolve() / name)), cfg)
+            self.assertEqual(cfg.count('"' + str(self.ws.resolve())), 2)  # the two roots, nothing else
+            cmd = json.loads(run.mcp_config("B", args("claude"), self.task(), w).read_text())["mcpServers"]["mesh-mcp"]["args"]
+            self.assertEqual(Path(cmd[1]).read_text(), cfg)
+            self.assertEqual(run.mesh_config_path(self.task(mesh_config="/x/own.toml"), args("claude"), w), Path("/x/own.toml"))
+            self.assertEqual(run.mesh_config_path({"repo": "/r"}, args("claude"), w), Path("/x/c.toml"))
+
+    def test_outside_paths_are_relative_to_the_workspace(self):
+        def event(command):
+            return json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "input": {"command": command}}]}})
+        out = event(f"grep -rn x {self.ws}/alpha/src {self.ws}/beta && cat {self.ws}/ANSWER.txt")
+        self.assertEqual(run.outside_paths(out, str(self.ws)), [])
+        self.assertEqual(run.outside_paths(event(f"cat {self.ws}-other/x"), str(self.ws)), [f"{self.ws}-other/x"])
+
+    def test_repos_must_name_child_directories(self):
+        for bad in ({}, {"a/b": "x"}, {"..": "x"}, ["a"]):
+            path = Path(self.tmp.name) / "t.json"
+            path.write_text(json.dumps({"tasks": [dict(self.task(), repos=bad)]}))
+            with self.assertRaises(SystemExit):
+                run.load_tasks(path)
+        path.write_text(json.dumps({"tasks": [self.task()]}))
+        self.assertEqual(run.load_tasks(path)[0]["repos"], self.shas)
+
+
 class Isolation(unittest.TestCase):
     def test_paths_leaving_the_repository_are_reported(self):
         def event(command):
