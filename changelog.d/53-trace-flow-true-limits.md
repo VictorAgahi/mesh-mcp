@@ -1,0 +1,3 @@
+- `trace_flow`: a topic whose consumers (or producers) were all traced already no longer reports "the hop limit (2000)" or "Depth limit reached: 0".
+- `trace_flow`: a publish is labelled with its own subject, not a wildcard (`>`) that hears it.
+- `analyze_impact`: the topic hub row shows no location instead of the non-existent `event-bus:1`.

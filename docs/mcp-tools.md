@@ -1536,9 +1536,9 @@ column; clicking a cell lists its channels in the same panel. Texts are inserted
 Selecting a channel in the list shows the same chain as `trace_flow` (forward, default bounds: it
 runs the same engine, `ContractGraph::trace_flow`): numbered steps per hop, the broker-qualified
 channel each hop publishes, `followed by hop 1.2`, and every bound stated (call depth, fan-out,
-event depth, "no consumer statically resolved", the same-file heuristic). A topic the engine queued
-but did not expand is worded "hop limit reached" only when the trace hit the engine's hop cap, else
-"not expanded further" (for example a cycle back to an event already on the chain). The chain
+event depth, "no consumer statically resolved", the same-file heuristic). "Hop limit reached" is
+worded only when the trace hit the engine's hop cap; a cycle or join back to an event already
+traced reads "already traced above". The chain
 highlights the services and edges it crosses. Chains are computed for the channels with both a
 producer and a consumer; a consumed channel with no producer has no chain in the page (a notice
 counts them, run `trace_flow` on one).

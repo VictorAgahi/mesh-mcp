@@ -1780,8 +1780,12 @@ impl MarkdownFormatter {
         )
     }
 
-    /// `path:line`, the path relative to the node's root when it has one.
+    /// `path:line`, the path relative to the node's root when it has one. A topic hub
+    /// (`event-bus`) is in no file: no line to check.
     pub(crate) fn location(node: &ContractNode, roots: &[PathBuf]) -> String {
+        if node.file_path.as_os_str() == "event-bus" {
+            return "—".to_string();
+        }
         match roots
             .get(node.repo_id as usize)
             .and_then(|root| node.file_path.strip_prefix(root).ok())

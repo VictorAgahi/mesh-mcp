@@ -179,6 +179,9 @@ async fn async_event_rows_are_classified_against_the_producer_root() {
     assert_eq!(find("consumer", "services/notification-hub")[0], "EXTERNAL");
     // The synthetic cross-repo topic hub has no root: never INTERNAL.
     assert_eq!(find("topic", "—")[0], "EXTERNAL");
+    // The hub is in no file: no location to open.
+    assert_eq!(find("topic", "—")[4], "—");
+    assert!(!text.contains("event-bus:"), "{text}");
     // No row appears twice.
     let mut unique = rows.clone();
     unique.sort();

@@ -1378,3 +1378,28 @@ async fn an_engine_heuristic_site_starts_a_dashed_chain() {
         assert!(has_line(&text, line), "missing `{line}` in\n{text}");
     }
 }
+
+/// Walking back through `orders.*`, the producer step names its own subject but stays joined
+/// to the pattern's event node: no second event node for the suffixed label.
+#[tokio::test]
+async fn a_producer_reached_through_a_wildcard_joins_the_pattern_event() {
+    let patterns = "\n[[engines.contracts.producer_calls]]\nname = \"bus-publish\"\ncallee = \"publish\"\n\n[[engines.contracts.patterns]]\nname = \"sub\"\nkind = \"topic_consumer\"\nfile_pattern = \"*.ts\"\nregex = '''subscribe\\(\\s*'([^']+)\\''''\ntarget_group = 1\n";
+    let (_dir, state) = temp_workspace_with(
+        &[
+            (
+                "w.ts",
+                "subscribe('orders.*', onOrder);\nfunction onOrder() {\n  publish('done', 1);\n}\n",
+            ),
+            (
+                "p.ts",
+                "function make() {\n  publish('orders.created', 1);\n}\n",
+            ),
+        ],
+        patterns,
+    );
+    let text = call(&state, json!({ "event": "done", "direction": "upstream" })).await;
+    assert_mermaid_sane(&text);
+    assert!(text.contains("orders.*"), "{text}");
+    assert!(text.contains("p.ts:2"), "{text}");
+    assert!(!mermaid_block(&text).contains("covered by"), "{text}");
+}

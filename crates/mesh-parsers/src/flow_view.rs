@@ -118,8 +118,6 @@ struct Marker {
 
 #[derive(Default)]
 struct Totals {
-    depth_up: usize,
-    depth_down: usize,
     fan_out_more: usize,
     hop_limit: bool,
 }
@@ -285,6 +283,13 @@ impl<'a, 'g> Builder<'a, 'g> {
         if self.is_centre(label) {
             return vec![self.event(label)];
         }
+        // `x (covered by p.*)` on a step past the centre: the walk came through the event `p.*`.
+        if let Some(&i) = label
+            .split_once(" (covered by ")
+            .and_then(|(_, p)| self.events.get(p.strip_suffix(')')?))
+        {
+            return vec![i];
+        }
         if label.contains(", ") {
             let parts: Vec<&str> = label.split(", ").collect();
             if parts.iter().all(|p| self.is_centre(p)) {
@@ -426,11 +431,6 @@ impl<'a, 'g> Builder<'a, 'g> {
                         format!("no {counterpart} found"),
                     ),
                     FlowOutcome::DepthLimit(n) => {
-                        if up {
-                            self.totals.depth_up += n;
-                        } else {
-                            self.totals.depth_down += n;
-                        }
                         self.marker(
                             ev,
                             up,
@@ -1031,8 +1031,10 @@ pub fn render_flow_view(input: &FlowViewInput<'_, '_>) -> String {
                 MAX_LIMIT
             );
         }
-        let depth_note = |trace: Option<&FlowTrace<'_>>, name: &str, n: usize| -> Option<String> {
+        let depth_note = |trace: Option<&FlowTrace<'_>>, name: &str| -> Option<String> {
             let t = trace?;
+            // Distinct sites: two hops can leave the same one out.
+            let n = t.unexpanded.len();
             (n > 0).then(|| {
                 format!(
                     "\n**Depth limit reached** (`{name}` {}): {n} {}(s) past the last event drawn were not expanded; {}.\n",
@@ -1046,8 +1048,8 @@ pub fn render_flow_view(input: &FlowViewInput<'_, '_>) -> String {
                 )
             })
         };
-        notes.extend(depth_note(input.down, "hops_down", g.totals.depth_down));
-        notes.extend(depth_note(input.up, "hops_up", g.totals.depth_up));
+        notes.extend(depth_note(input.down, "hops_down"));
+        notes.extend(depth_note(input.up, "hops_up"));
         if g.markers.iter().any(|m| m.kind == MarkKind::Unresolved) {
             notes.push_str("\n**Chain end** at a dashed hexagon means the end of the STATICALLY RESOLVED chain (a runtime-built topic, a registry or an unindexed root may continue it), never proof that nothing follows.\n");
         }

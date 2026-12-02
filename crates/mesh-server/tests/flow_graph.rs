@@ -460,8 +460,7 @@ fn over_the_service_cap_the_classes_are_decided_before_the_cut() {
 #[test]
 fn a_topic_the_engine_does_not_expand_is_not_worded_as_the_hop_cap() {
     // onRing consumes ring.in and ring.out and publishes ring.out: the publish leads back to
-    // the entry already traced. The engine reports it with its hop-limit outcome although no
-    // cap was hit; the page words it "stopped".
+    // the entry already traced, which is not the hop cap.
     let (_dir, state) = workspace_of(
         &["a", "b"],
         &[
@@ -480,6 +479,6 @@ fn a_topic_the_engine_does_not_expand_is_not_worded_as_the_hop_cap() {
     let chain = &fg.chains[ch.chain.expect("chain")];
     let next = &chain.hops[0].next[0];
     assert_eq!(next.topic, "kafka:ring.out");
-    assert_eq!(next.out, "stopped");
+    assert_eq!(next.out, "again");
     assert!(chain.notes.is_empty(), "{:?}", chain.notes);
 }
