@@ -16,6 +16,7 @@ from [`../eda-known-limits.md`](../eda-known-limits.md) (16-repository run, olde
 | 12 | `platforms.yml` has never run | R1 |
 | 14 | Level 2 pilot: MeshMCP called 0/6 on M1, M2 (both name the class). Next lever chosen by the user (2026-12-02): a task without the class name (M1, M2 rewritten as behaviour), its pilot cost confirmed before any spend | T2, R9 |
 | 15 | A `${key}` that no two files set differently stays exact when a configuration file of the site's application tree failed to parse, unless the failed file sits in the same directory (keys two files set differently are fixed by #182; found by its round 4 review) | never false |
+| 16 | Agent runs (ticket 66 brief, after #186): the child still inherits `CLAUDECODE` and `CLAUDE_CODE_*` session variables when `run.py` starts from an agent session, and the operator's `~/.claude` hooks, plugins and settings (RTK rewrite) reach every arm; check or isolate both | level 3, R9 |
 
 ## R8 decisions needed
 
@@ -63,9 +64,6 @@ self-update and no update check, so an 8.0.1 install never learns that 1.0.0 exi
 - Health counters accumulate across reloads (`repro first`).
 - `trace_flow` has no `declared_gap_note`; `files_const_capped` counted, never shown; an `analyze_impact` end note
   can be cut by the 48 KB cap (all `repro first`).
-- Agent runs (ticket 66 brief): the child inherits `CLAUDECODE` and `CLAUDE_CODE_*` session variables when `run.py`
-  starts from an agent session; the operator's `~/.claude` hooks, plugins and settings (RTK rewrite) reach every arm.
-  Check both before the level 3 A/B.
 
 ## COULD
 
