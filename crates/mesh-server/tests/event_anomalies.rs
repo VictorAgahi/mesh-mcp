@@ -570,6 +570,32 @@ async fn go_testdata_and_pytest_conftest_are_test_files() {
 }
 
 #[tokio::test]
+async fn the_header_counts_production_sites_and_names_the_test_sites_it_leaves_out() {
+    let prod = format!("{KAFKA}export async function emit(): Promise<void> {{\n  await producer.send({{ topic: 'catalog.sync', messages: [] }});\n}}\n");
+    let listener = format!("{KAFKA}export async function listen(): Promise<void> {{\n  await consumer.subscribe({{ topic: 'catalog.sync' }});\n}}\n");
+    let (_tmp, state) = workspace(&[
+        ("src/prod.ts", prod.clone()),
+        ("pkg/testdata/listener.ts", listener.clone()),
+    ]);
+    let text = report(&state, json!({})).await;
+    assert!(
+        text.contains("1 producer site(s), 0 consumer site(s) (1 test-file site(s) not counted)"),
+        "{text}"
+    );
+    // A package named `e2e` under `src/main/` is production: both sites count, none is left out.
+    let (_tmp, state) = workspace(&[
+        ("svc/src/main/kotlin/kafka/e2e/prod.ts", prod),
+        ("svc/src/main/kotlin/kafka/e2e/listener.ts", listener),
+    ]);
+    let text = report(&state, json!({})).await;
+    assert!(
+        text.contains("1 producer site(s), 1 consumer site(s);"),
+        "{text}"
+    );
+    assert!(!text.contains("not counted"), "{text}");
+}
+
+#[tokio::test]
 async fn the_tool_is_advertised_with_its_thresholds_and_negative_constraints() {
     let tools = ToolRegistry::list_tools();
     let tool = tools

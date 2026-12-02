@@ -35,12 +35,23 @@ const TEST_DIRS: &[&str] = &[
 /// `*_spec.rb`, …) or any file under a test-only directory (`__tests__/`,
 /// `test/`, `e2e/`, `test-utils/`, …).
 pub fn is_test_path(path: &Path) -> bool {
-    let in_test_dir = path.components().any(|c| match c {
-        Component::Normal(name) => name
-            .to_str()
-            .is_some_and(|n| TEST_DIRS.iter().any(|d| d.eq_ignore_ascii_case(n))),
-        _ => false,
-    });
+    // A directory under `src/main/` is production code whatever it is called: the Kotlin and
+    // Java package `kafka.e2e` lives in `src/main/kotlin/kafka/e2e/`. The segments before it
+    // still count (`e2e/app/src/main/...`), and so do file names.
+    let names: Vec<&str> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect();
+    let production_from = names
+        .windows(2)
+        .position(|w| w[0].eq_ignore_ascii_case("src") && w[1].eq_ignore_ascii_case("main"))
+        .map_or(names.len(), |i| i + 2);
+    let in_test_dir = names[..production_from.min(names.len())]
+        .iter()
+        .any(|n| TEST_DIRS.iter().any(|d| d.eq_ignore_ascii_case(n)));
     if in_test_dir {
         return true;
     }
@@ -142,6 +153,32 @@ mod tests {
             "svc/tests_helpers/Conftest.py",
             "pkg/testdata/orders.go",
             "pkg/TestData/orders.go",
+        ] {
+            assert!(is_test_path(Path::new(p)), "{p}");
+        }
+    }
+
+    #[test]
+    fn a_directory_under_src_main_is_production_whatever_it_is_called() {
+        for p in [
+            "order-service/src/main/kotlin/kafka/e2e/order/OrderProducer.kt",
+            "src/main/java/com/acme/testing/Clock.java",
+            "svc/src/main/kotlin/app/fixtures/Seed.kt",
+            "SRC/MAIN/kotlin/e2e/App.kt",
+        ] {
+            assert!(!is_test_path(Path::new(p)), "{p}");
+        }
+    }
+
+    #[test]
+    fn e2e_stays_test_code_outside_and_above_src_main() {
+        for p in [
+            "e2e/app/src/main/kotlin/App.kt",
+            "src/e2e/kotlin/kafka/Flow.kt",
+            "src/test/kotlin/kafka/e2e/App.kt",
+            "svc/e2e/orders.ts",
+            "src/main/kotlin/kafka/e2e/OrderFlowTest.kt",
+            "src/main/kotlin/kafka/e2e/orders.spec.ts",
         ] {
             assert!(is_test_path(Path::new(p)), "{p}");
         }

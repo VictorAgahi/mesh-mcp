@@ -9,6 +9,9 @@
 //! - `StreamBridge.send(name, ..)` on a name every declaration of which is a `StreamBridge`.
 //! - `@StreamListener(name)` (or its `@Input(name)` parameters) and its `@SendTo(name)`.
 //!   `@Input` / `@Output` on a binding interface declare, they send nothing: not read.
+//! - the legacy `@EnableBinding(Source::class)` producer: `source.output().send(..)` on a
+//!   receiver declared as the framework `Source` or `Processor` (a binding interface of the
+//!   application's own is not read).
 //!
 //! A name that is no literal, same-file constant or `Sink` / `Source` / `Processor` constant
 //! is counted, never guessed: a `@Bean(name = X)` never falls back to the method name. So are
@@ -202,6 +205,8 @@ enum Pending {
     SendTo,
     /// `send` on this receiver, which must be a `StreamBridge`.
     Bridge(String),
+    /// `output().send` on this receiver, which must be a framework `Source` or `Processor`.
+    Output(String),
 }
 
 /// A `@Bean` method, kept until the whole file's constants are known.
@@ -220,6 +225,8 @@ struct Reader<'s> {
     local_types: HashSet<String>,
     /// Declared name -> whether every declaration of it is a `StreamBridge`.
     bridges: HashMap<String, bool>,
+    /// Declared name -> the one type it is declared with, `None` when two differ.
+    declared: HashMap<String, Option<String>>,
     /// String constant -> its value, `None` when two differ.
     constants: HashMap<String, Option<String>>,
     beans: Vec<BeanMethod>,
@@ -380,6 +387,14 @@ impl<'s> Reader<'s> {
     fn declare(&mut self, name: &str, ty: &str) {
         let bridge = last_segment(ty.trim_end_matches('?')) == "StreamBridge";
         *self.bridges.entry(name.to_string()).or_insert(bridge) &= bridge;
+        let ty = ty.trim_end_matches('?').trim().to_string();
+        let known = self
+            .declared
+            .entry(name.to_string())
+            .or_insert(Some(ty.clone()));
+        if known.as_ref() != Some(&ty) {
+            *known = None;
+        }
     }
 
     fn constant(&mut self, name: &str, value: &str) {
@@ -406,6 +421,13 @@ impl<'s> Reader<'s> {
             call.start_position().row as u32 + 1,
             call.end_position().row as u32 + 1,
         );
+        let compact: String = receiver.chars().filter(|c| !c.is_whitespace()).collect();
+        if let Some(owner) = compact.strip_suffix(".output()") {
+            let owner = owner.trim_start_matches("this.").to_string();
+            self.named
+                .push((at, Pending::Output(owner), Name::Literal("output".into())));
+            return;
+        }
         let target = name_of(self.short(argument).trim());
         self.named
             .push((at, Pending::Bridge(receiver.to_string()), target));
@@ -546,10 +568,15 @@ impl<'s> Reader<'s> {
                 .iter()
                 .any(|w| w == "org.springframework.cloud.stream.function");
         for ((line, line_end), pending, name) in &self.named {
-            if let Pending::Bridge(receiver) = pending {
-                if !bridge_imported || !self.bridges.get(receiver).copied().unwrap_or(false) {
+            match pending {
+                Pending::Bridge(receiver)
+                    if !bridge_imported
+                        || !self.bridges.get(receiver).copied().unwrap_or(false) =>
+                {
                     continue;
                 }
+                Pending::Output(receiver) if !self.is_binding_source(receiver) => continue,
+                _ => {}
             }
             let value = match name {
                 Name::Literal(value) => Some(value.clone()),
@@ -568,7 +595,9 @@ impl<'s> Reader<'s> {
                 kind: match pending {
                     Pending::Listener => ScsSiteKind::Listener { binding: value },
                     Pending::SendTo => ScsSiteKind::SendTo { binding: value },
-                    Pending::Bridge(_) => ScsSiteKind::Bridge { target: value },
+                    Pending::Bridge(_) | Pending::Output(_) => {
+                        ScsSiteKind::Bridge { target: value }
+                    }
                 },
             });
         }
@@ -576,6 +605,17 @@ impl<'s> Reader<'s> {
         out.dropped = out.sites.len().saturating_sub(MAX_SCS_SITES_PER_FILE) as u32;
         out.sites.truncate(MAX_SCS_SITES_PER_FILE);
         out
+    }
+
+    /// Whether `receiver` is declared, everywhere, as the framework `Source` or `Processor`.
+    fn is_binding_source(&self, receiver: &str) -> bool {
+        let Some(Some(ty)) = self.declared.get(receiver) else {
+            return false;
+        };
+        ["Source", "Processor"].into_iter().any(|t| {
+            self.imports
+                .is(ty, "org.springframework.cloud.stream.messaging", t)
+        })
     }
 
     fn reference(&self, path: &str) -> Option<String> {
@@ -634,6 +674,7 @@ pub(crate) fn scan(tree: &Tree, content: &str, java: bool) -> ScsSource {
         imports: Imports::default(),
         local_types: HashSet::new(),
         bridges: HashMap::new(),
+        declared: HashMap::new(),
         constants: HashMap::new(),
         beans: Vec::new(),
         named: Vec::new(),
