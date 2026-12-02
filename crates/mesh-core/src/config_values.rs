@@ -195,21 +195,22 @@ impl ConfigValues {
     /// ancestor of the site; the nearest owners win, so one application's site never reads
     /// another application's value. Owners tied at that depth all count and two different
     /// values among them stay weak. When the nearest owners hold only weak values (a template),
-    /// the strong values of wider owners join them, weak. `None` when no file owns the site:
-    /// the caller reads the workspace-wide values, every one weak.
+    /// the strong values of the same application tree (a wider owner, or a file below the
+    /// owner's root, such as a deployment manifest) join them, weak. `None` when no file owns
+    /// the site: the caller reads the workspace-wide values, every one weak.
     fn scoped_values(&self, key: &str, site: &Path) -> Option<Vec<(&CompactStr, bool)>> {
         let origins = self.scoped.get(key)?;
-        let owners: Vec<(usize, &CompactStr, bool)> = origins
+        let rooted: Vec<(&Path, &CompactStr, bool)> = origins
             .iter()
-            .filter_map(|(f, v, w)| {
-                let root = application_root(f)?;
-                site.starts_with(root)
-                    .then(|| (root.components().count(), v, *w))
-            })
+            .filter_map(|(f, v, w)| Some((application_root(f)?, v, *w)))
             .collect();
-        let best = owners.iter().map(|(d, _, _)| *d).max()?;
+        let depth = |root: &Path| root.components().count();
+        let (tier_root, _, _) = rooted
+            .iter()
+            .filter(|(root, _, _)| site.starts_with(root))
+            .max_by_key(|(root, _, _)| depth(root))?;
         let mut out: Vec<(&CompactStr, bool)> = Vec::new();
-        for (_, value, weak) in owners.iter().filter(|(d, _, _)| *d == best) {
+        for (_, value, weak) in rooted.iter().filter(|(r, _, _)| r == tier_root) {
             match out.iter_mut().find(|(v, _)| *v == *value) {
                 Some((_, w)) => *w &= *weak,
                 None => out.push((value, *weak)),
@@ -218,7 +219,8 @@ impl ConfigValues {
         if out.iter().any(|(_, weak)| !weak) {
             out.retain(|(_, weak)| !weak);
         } else {
-            for (_, value, _) in owners.iter().filter(|(d, _, w)| *d < best && !*w) {
+            let same_tree = |r: &Path| tier_root.starts_with(r) || r.starts_with(tier_root);
+            for (_, value, _) in rooted.iter().filter(|(r, _, w)| !*w && same_tree(r)) {
                 if !out.iter().any(|(v, _)| *v == *value) {
                     out.push((value, true));
                 }
@@ -1248,6 +1250,18 @@ mod tests {
         assert_eq!(
             got,
             [("orders".into(), true), ("orders-example".into(), true)]
+        );
+        // Another application's strong value is not "wider": it never joins.
+        let v2 = values(&[
+            (
+                "/w/a/.env.example",
+                from_dotenv("TOPIC=orders-example", true),
+            ),
+            ("/w/b/.env", from_dotenv("TOPIC=orders-b", false)),
+        ]);
+        assert_eq!(
+            topics(v2.resolve_at("${TOPIC}", Some(Path::new("/w/a/src")))),
+            [("orders-example".into(), true)]
         );
         // A site outside `a` reads the root value only.
         assert_eq!(
