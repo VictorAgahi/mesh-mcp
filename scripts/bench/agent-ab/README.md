@@ -19,6 +19,27 @@ Permission-bypassing `--claude-arg` values are refused (exit 3) unless
 `permissions.defaultMode`). The runner's own `--permission-mode` is limited to
 `default`, `acceptEdits` (the default) and `plan`.
 
+## The child shell and the results file
+
+- Every `claude` call gets `CLAUDE_CODE_SHELL=<bash>` (`shutil.which("bash")`), so the agent's Bash tool does not run under the
+  operator's zsh profile (`alias cd=z` gave `command not found: z`; zsh's default NOMATCH gave `no matches found` on
+  `--include=*.x`). Claude CLI 2.1.334 tries `CLAUDE_CODE_SHELL`, then `SHELL`, keeps a path containing bash or zsh, runs
+  `<shell> -c -l` and sources `$HOME/.<bash|zsh>rc`; a temporary `HOME` is no alternative (the keychain lookup fails, exit 44).
+  Limit: bash still sources the operator's `~/.bashrc` and login files, and on macOS `/bin/bash` is 3.2.
+- A shell probe models that start (`bash -l -c 'source "$HOME/.bashrc"; shopt -s expand_aliases; type cd; echo --include=*.nomatch'`;
+  the CLI's snapshot expands aliases, a plain non-interactive `type cd` would not show one) and needs `cd` to be the builtin
+  and the glob to arrive literal. It is a model of the CLI, not the CLI: an alias on `cd` in `~/.bashrc`, `~/.bash_profile` or
+  `~/.profile` fails it. The dry run prints `shell probe: ok` or `FAILED`; `--execute` exits 3 with nothing spent when it
+  fails. Run the dry run before every paid campaign: it is the check of your own bash startup files.
+- `--results` must be outside every task repository and outside its parent (for a workspace task: outside the directory that
+  holds the workspace), in an existing directory, and not itself a directory; paths are compared with `samefile`, so `/tmp` and
+  `/private/tmp`, symlinks and a case variant on a case-insensitive filesystem are one place. Otherwise the agent can list it.
+  The dry run prints the resolved path; `--execute` exits 3 when refused. The audit DB follows it by suffix
+  (`out.jsonl` -> `out.audit.db`).
+- The campaign log is the operator's own redirect (`run.py` writes none): put it outside the workspace's parent too.
+- Not covered: `CLAUDECODE` / `CLAUDE_CODE_*` session variables and the operator's `~/.claude` hooks and settings still reach
+  every arm; `success_cmd` runs in the operator's environment.
+
 ## Use
 
 ```bash
