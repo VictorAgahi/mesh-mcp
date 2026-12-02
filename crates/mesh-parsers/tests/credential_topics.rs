@@ -178,3 +178,17 @@ fn an_asyncapi_channel_leaves_no_copy_in_the_synthesized_signature() {
     assert!(!stored.to_ascii_lowercase().contains(MARK), "{stored}");
     assert!(stored.contains("channel orders.created"), "{stored}");
 }
+
+#[test]
+fn a_scheme_less_dsn_given_to_a_generic_send_is_refused_and_counted() {
+    // `user:pw@host/db` has an `@` like an email address, but it is a credential: it must reach
+    // the refusal counter, not vanish as "not a topic".
+    let dsn = ["svc:", MARK, "@db.internal/orders"].concat();
+    let source = format!(
+        "from kafka import KafkaProducer\ndef a(bus):\n    bus.send(\"{dsn}\", b\"x\")\n    bus.send(\"orders.created\", b\"x\")\n"
+    );
+    let index = extract("svc/app/b.py", &source);
+    assert_eq!(index.credential_topics_refused, 1);
+    assert_eq!(topics(&index.producers), &["orders.created"]);
+    assert!(!without_source_text(index).contains(MARK));
+}

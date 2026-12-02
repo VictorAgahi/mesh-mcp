@@ -63,6 +63,7 @@ Mesh-side precision defects found by the benchmark (sites mesh-mcp reports that 
 | :-- | :-- | --: | :-- | :-- | :-- | :-- | :-- |
 | L20 | The same site reported several times (one row per name x4) | 0 (extra) | digital-restaurant:.../configuration/AMQPMessageSourceConfiguration.java:21 (12 rows for 3 names) | duplicated rows | n/a | dedupe sites by (file, line, role, name) in the graph or the renderer | S |
 | L21 | NestJS `queryBus.execute(new GetHeroesQuery())` and `@QueryHandler`: read as events on purpose (T4 records queries with commands and events, `docs/parser-support.md` 3.5); the benchmark truth leaves queries out because they are request/response | 0 (extra) | nest-cqrs-example:src/heroes/heroes.controller.ts:22 | reported as producer/consumer `getheroesquery` | n/a | decision: keep queries as topics (user: all event-related things count as topics) and make the truth include them | S |
+| L22 | Python: a generic `send` / `publish` on a producer built in a sibling module, in a file that imports no broker library (`from app.events import publisher`), is no longer read (gate added with L19) | 0 (none in the 54-repo corpus) | n/a | not read | n/a | cross-file receiver resolution if a field report shows one | S |
 
 ## Notes for ticket writers
 

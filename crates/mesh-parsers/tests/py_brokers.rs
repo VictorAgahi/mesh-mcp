@@ -934,10 +934,27 @@ fn an_email_address_is_not_a_topic_even_with_a_broker_import() {
 }
 
 #[test]
-fn generic_send_and_publish_need_a_broker_import_but_a_literal_topic_still_reads() {
-    // Decoys: a comment and a string that merely mention a library are no import.
-    let decoys = "# import kafka\nx = \"from redis import Redis\"\ndef a(bus):\n    bus.send(\"fp.topic\", 1)\n    bus.publish(\"fp.topic2\", 1)\n";
-    assert!(read(decoys).is_empty(), "{:?}", read(decoys));
-    let kept = "import faust\ndef a(bus):\n    bus.send(\"ok.topic\", 1)\n";
-    assert_eq!(read(kept), vec![s('P', "?", "ok.topic")]);
+fn generic_send_and_publish_need_a_real_broker_import() {
+    // Decoys: a comment, a string and a docstring that merely mention a library are no import.
+    let decoys = [
+        "# import kafka\ndef a(bus):\n    bus.send(\"fp.topic\", 1)\n",
+        "x = \"from redis import Redis\"\ndef a(bus):\n    bus.send(\"fp.topic\", 1)\n",
+        "\"\"\"\nfrom redis import Redis\nimport kafka\n\"\"\"\ndef a(bus):\n    bus.publish(\"fp.topic\", 1)\n",
+        "def a(bus):\n    '''\n    from kafka import KafkaProducer\n    '''\n    bus.publish(\"fp.topic\", 1)\n",
+        "import os  # redis\ndef a(bus):\n    bus.send(\"fp.topic\", 1)\n",
+    ];
+    for code in decoys {
+        assert!(read(code).is_empty(), "{code}: {:?}", read(code));
+    }
+    // Positives: a plain, an indented, an aliased and a dotted import, and one after a docstring.
+    let kept = [
+        "import faust\ndef a(bus):\n    bus.send(\"ok.topic\", 1)\n",
+        "def a(bus):\n    import faust\n    bus.send(\"ok.topic\", 1)\n",
+        "import aiomqtt as mq\ndef a(bus):\n    bus.publish(\"ok.topic\", 1)\n",
+        "from paho.mqtt import client\ndef a(bus):\n    bus.publish(\"ok.topic\", 1)\n",
+        "\"\"\"doc\n\"\"\"\nimport valkey\ndef a(bus):\n    bus.send(\"ok.topic\", 1)\n",
+    ];
+    for code in kept {
+        assert_eq!(read(code), vec![s('P', "?", "ok.topic")], "{code}");
+    }
 }

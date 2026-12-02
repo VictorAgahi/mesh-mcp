@@ -185,6 +185,7 @@ const BROKER_LIBS: &[&str] = &[
     "pika",
     "kombu",
     "redis",
+    "valkey",
     "nats",
     "boto3",
     "pubsub",
@@ -192,6 +193,10 @@ const BROKER_LIBS: &[&str] = &[
     "faust",
     "pulsar",
     "paho",
+    "aiomqtt",
+    "asyncio_mqtt",
+    "gmqtt",
+    "amqtt",
     "zmq",
     "stomp",
     "amqp",
@@ -199,13 +204,37 @@ const BROKER_LIBS: &[&str] = &[
     "eventhub",
 ];
 
-/// Whether an `import` / `from` line of the file names a broker library.
+/// Whether the file has an `import` / `from` statement line (any indentation, any alias, text
+/// after a `#` ignored) that contains a [`BROKER_LIBS`] name. Line-based: lines inside a
+/// triple-quoted string (a docstring) are skipped; a backslash continuation, a statement after
+/// a `;` and a single-quoted string spanning lines are not modelled. The name is matched as a
+/// substring of the line, so `from app.redis_utils import x` counts.
 fn imports_broker(content: &str) -> bool {
-    content.lines().any(|l| {
-        let l = l.trim_start();
-        (l.starts_with("import ") || l.starts_with("from "))
-            && BROKER_LIBS.iter().any(|lib| l.contains(lib))
-    })
+    let mut open: Option<&str> = None;
+    for line in content.lines() {
+        if let Some(d) = open {
+            if line.matches(d).count() % 2 == 1 {
+                open = None;
+            }
+            continue;
+        }
+        let code = line.split('#').next().unwrap_or("").trim_start();
+        if (code.starts_with("import ") || code.starts_with("from "))
+            && BROKER_LIBS.iter().any(|lib| code.contains(lib))
+        {
+            return true;
+        }
+        let first = [r#"""""#, "'''"]
+            .into_iter()
+            .filter_map(|d| line.find(d).map(|at| (at, d)))
+            .min();
+        if let Some((_, d)) = first {
+            if line.matches(d).count() % 2 == 1 {
+                open = Some(d);
+            }
+        }
+    }
+    false
 }
 
 /// Methods a call is read for at all, so the receiver evaluation runs on few calls.

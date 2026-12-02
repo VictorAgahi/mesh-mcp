@@ -1,5 +1,6 @@
 use super::py_brokers::{self, Claim};
 use super::py_celery::CeleryGate;
+use mesh_core::member_consts::literal_is_credential;
 use mesh_core::CelerySite;
 use mesh_core::{Broker, CompactStr, ContractNode, FilePath, NodeKind, RepoId};
 use std::collections::HashSet;
@@ -644,11 +645,12 @@ impl PythonExtractor {
                     "produce" | "send" | "send_and_wait" | "publish" => {
                         // `send` / `publish` are everyday method names: without a broker
                         // import and with an `@` (an email address) the string is no topic. A
-                        // URL with credentials (`://`) stays, for the credential refusal to count.
+                        // credential-shaped literal stays, for the refusal count.
                         let generic = matches!(method, "send" | "publish");
                         if let Some(topic) = Self::first_arg_value(args, source, "topic", root)
                             .filter(|t| {
-                                !generic || (brokered && (!t.contains('@') || t.contains("://")))
+                                !generic
+                                    || (brokered && (!t.contains('@') || literal_is_credential(t)))
                             })
                         {
                             producers.push((enclosing, CompactStr::new(topic)));
