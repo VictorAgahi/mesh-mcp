@@ -24,6 +24,7 @@ Not goals for 1.0.0: new languages, an eleventh tool, any claim of agent savings
 | Zero-config recall, applications | 117/314 (37.3%), median 72.7%, 4 of 9 repos at 0 | `scripts/golden/REFERENCE.md` |
 | Zero-config recall, libraries | 423/807 (52.4%), median 56.0%, 0 of 12 at 0 | `scripts/golden/REFERENCE.md` |
 | Agent A/B, one-repository tasks | 54/54 correct; tool called 0/18 unprompted, 4/18 with instructions | `scripts/bench/agent-ab/tasks-9.0/RESULTS.md` |
+| Level 2 pilot, multi-repository tasks | 6/6 correct; tool called 0/6 with the question-first instructions | `scripts/bench/agent-ab/tasks-multi/RESULTS.md` |
 | Agent, forced use | cost +13%, duration -8%, tool calls -26% | same |
 
 The recall figures use a scanner corrected after reading MeshMCP output, so they favour it
@@ -44,7 +45,7 @@ The recall figures use a scanner corrected after reading MeshMCP output, so they
 
 6 runs (`scripts/bench/agent-ab/run.py`, 2 multi-repository tasks, 3 repetitions, instructions arm, no tool named
 in the prompt). Measure: did the agent call MeshMCP. About 0.09 $ per run at the 2026-12-01 prices, so about 0.6 $.
-Each campaign needs the user's explicit approval. **Not runnable yet:** the multi-repository tasks do not exist.
+Each campaign needs the user's explicit approval. Tasks: `scripts/bench/agent-ab/tasks-multi/` (M1, M2); first run 2026-12-02.
 
 ### Level 3: release A/B, once
 
@@ -73,6 +74,6 @@ Explicit approval, with the task list and a spend ceiling.
 | id | target | today |
 | :-- | :-- | :-- |
 | T1 | Applications never used for fixing: >= 50% of sites, at most 2 in 9 repos at 0 | 37.3%, 4 in 9 |
-| T2 | Level 2: MeshMCP called unprompted in at least 3 of 6 runs | no multi-repository baseline |
+| T2 | Level 2: MeshMCP called unprompted in at least 3 of 6 runs | 0 of 6 (2026-12-02) |
 
 T1 needs a new set of unseen applications: once a repository is read to fix MeshMCP it stops counting.
