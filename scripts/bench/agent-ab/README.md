@@ -37,8 +37,32 @@ Permission-bypassing `--claude-arg` values are refused (exit 3) unless
   The dry run prints the resolved path; `--execute` exits 3 when refused. The audit DB follows it by suffix
   (`out.jsonl` -> `out.audit.db`).
 - The campaign log is the operator's own redirect (`run.py` writes none): put it outside the workspace's parent too.
-- Not covered: `CLAUDECODE` / `CLAUDE_CODE_*` session variables and the operator's `~/.claude` hooks and settings still reach
-  every arm; `success_cmd` runs in the operator's environment.
+- Not covered: `success_cmd` runs in the operator's environment.
+
+## The child's context
+
+Every arm gets the same customisations whether `run.py` starts from a plain terminal or from inside a Claude Code session.
+
+- **Environment.** `child_env()` drops `CLAUDECODE`, `CLAUDE_PID`, `CLAUDE_EFFORT`, `AI_AGENT`, `TRACEPARENT` and every
+  `CLAUDE_CODE_*` variable except a named keep-list of auth, provider and TLS switches (`CLAUDE_CODE_OAUTH_TOKEN`,
+  `CLAUDE_CODE_USE_BEDROCK` / `VERTEX` / `FOUNDRY` / `MANTLE` / `GATEWAY`, ..., see `KEEP_CLAUDE_CODE`), then sets
+  `CLAUDE_CODE_SHELL`. The dry run prints the dropped names, never a value. `CLAUDE_CONFIG_DIR` and `ANTHROPIC_*` are not
+  touched: a campaign must not set them to anything but the campaign's own choice.
+- **Settings sources.** Every call passes `--setting-sources project,local`: the operator's `~/.claude/settings.json` (hooks,
+  `enabledPlugins`, `model`, `effortLevel`, `env`), `~/.claude/{skills,commands,agents}` and `~/.claude/CLAUDE.md` are not loaded,
+  and neither are the hooks and skills of the plugins those settings enable. The runner's own `--settings` JSON
+  (`--exclude-claude-md`) and the repository's `CLAUDE.md` (arm C) still apply. An omitted `--model` now means the CLI default,
+  not the operator's `model`; effort is the CLI default too. Pass `--model` explicitly in a campaign.
+- **Hook events.** Stream-json runs pass `--include-hook-events`, else only `SessionStart` / `Setup` hooks are reported and a
+  `PreToolUse` hook (the RTK rewrite) would be invisible.
+- **Row fields.** `child_loaded` is what the stream-json `system`/`init` event reported (`plugins`, `skills`, `slash_commands`,
+  `mcp_servers`, `hook_events` count, `model`); `operator_leak` is true when a plugin is loaded, a skill is not one of the 15
+  built-in skills of CLI 2.1.334 (`BUILTIN_SKILLS`), a slash command is plugin-namespaced (`a:b`) or any hook event appears. Both are
+  null with `--output-format json` or when the run ended before init. The built-in set was read from the pilot transcripts, not from
+  a real init event: check the first approved rows (every one must read `false`), and read `child_loaded` of a `true` row before
+  trusting it.
+- **Not covered.** Auto memory (`~/.claude/projects/<workspace slug>/memory`) is on by default and not tied to a settings source;
+  the dir exists empty after the pilot. A `CLAUDE.md` in a parent directory of the workspace is project memory and is still read.
 
 ## Use
 
