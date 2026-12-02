@@ -344,7 +344,15 @@ impl PythonExtractor {
                     // class of this file) is not the shape-based Kafka reader's.
                     if matches!(claim, None | Some(Claim::Broker(Broker::Kafka))) {
                         Self::detect_event_call(
-                            node, source, idx, producers, consumers, root, celery, waiting,
+                            node,
+                            source,
+                            idx,
+                            producers,
+                            consumers,
+                            root,
+                            celery,
+                            waiting,
+                            brokers.brokered(),
                         );
                     }
                     if let Some(Claim::Broker(b)) = claim {
@@ -596,6 +604,7 @@ impl PythonExtractor {
         root: Node,
         celery: &CeleryGate,
         waiting: &mut Vec<CelerySite>,
+        brokered: bool,
     ) {
         let Some(func) = node.child_by_field_name("function") else {
             return;
@@ -633,7 +642,12 @@ impl PythonExtractor {
                         }
                     }
                     "produce" | "send" | "send_and_wait" | "publish" => {
-                        if let Some(topic) = Self::first_arg_value(args, source, "topic", root) {
+                        // `send` / `publish` are everyday method names: without a broker
+                        // import and with an `@` (an email address) the string is no topic.
+                        let generic = matches!(method, "send" | "publish");
+                        if let Some(topic) = Self::first_arg_value(args, source, "topic", root)
+                            .filter(|t| !generic || (brokered && !t.contains('@')))
+                        {
                             producers.push((enclosing, CompactStr::new(topic)));
                         }
                     }

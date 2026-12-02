@@ -904,3 +904,40 @@ def run():
         ]
     );
 }
+
+// ---- precision of the shape-based reader (L19) -------------------------------------------
+
+#[test]
+fn a_notification_send_with_an_email_address_is_not_a_topic() {
+    // cosmicpython `notifications.send("stock@made.com", ...)`: no broker library is imported.
+    let code = r#"
+from allocation import notifications
+
+def send_out_of_stock_notification(event, notifications: notifications.AbstractNotifications):
+    notifications.send(
+        "stock@made.com",
+        f"Out of stock for {event.sku}",
+    )
+
+def publish_allocated_event(event, publish):
+    publish("channel", event)
+    notifications.publish("news.letter", event)
+"#;
+    assert!(read(code).is_empty(), "{:?}", read(code));
+}
+
+#[test]
+fn an_email_address_is_not_a_topic_even_with_a_broker_import() {
+    let code = "from kafka import KafkaProducer\n\
+        def a(mailer, p):\n    mailer.send(\"ops@example.com\", \"body\")\n    p.send(\"real.topic\", b\"x\")\n";
+    assert_eq!(read(code), vec![s('P', "?", "real.topic")]);
+}
+
+#[test]
+fn generic_send_and_publish_need_a_broker_import_but_a_literal_topic_still_reads() {
+    // Decoys: a comment and a string that merely mention a library are no import.
+    let decoys = "# import kafka\nx = \"from redis import Redis\"\ndef a(bus):\n    bus.send(\"fp.topic\", 1)\n    bus.publish(\"fp.topic2\", 1)\n";
+    assert!(read(decoys).is_empty(), "{:?}", read(decoys));
+    let kept = "import faust\ndef a(bus):\n    bus.send(\"ok.topic\", 1)\n";
+    assert_eq!(read(kept), vec![s('P', "?", "ok.topic")]);
+}

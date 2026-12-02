@@ -127,9 +127,16 @@ pub(crate) struct Scan {
     sites: Vec<Site>,
     claims: HashMap<(usize, usize), Claim>,
     capped: bool,
+    /// An import line of the file names a broker library.
+    brokered: bool,
 }
 
 impl Scan {
+    /// Whether the file imports a broker library at all.
+    pub(crate) fn brokered(&self) -> bool {
+        self.brokered
+    }
+
     /// The claim on `call`, if this pass recognised it.
     pub(crate) fn claim(&self, call: Node) -> Option<Claim> {
         self.claims
@@ -171,6 +178,22 @@ const PREFILTER: &[&str] = &[
     ".produce(",
     ".send_and_wait(",
 ];
+
+/// Libraries whose import lets the shape-based reader take a generic `send` / `publish` receiver
+/// as a producer (an unbound `notifications.send("a@b.c", ...)` is not one).
+const BROKER_LIBS: &[&str] = &[
+    "pika", "kombu", "redis", "nats", "boto3", "pubsub", "kafka", "faust", "pulsar", "paho",
+    "zmq", "stomp", "amqp", "servicebus", "eventhub",
+];
+
+/// Whether an `import` / `from` line of the file names a broker library.
+fn imports_broker(content: &str) -> bool {
+    content.lines().any(|l| {
+        let l = l.trim_start();
+        (l.starts_with("import ") || l.starts_with("from "))
+            && BROKER_LIBS.iter().any(|lib| l.contains(lib))
+    })
+}
 
 /// Methods a call is read for at all, so the receiver evaluation runs on few calls.
 const CALL_NAMES: &[&str] = &[
@@ -1586,6 +1609,7 @@ pub(crate) fn scan(tree: &Tree, content: &str) -> Scan {
         sites: out.sites,
         claims: out.claims,
         capped,
+        brokered: imports_broker(content),
     }
 }
 

@@ -1,0 +1,1 @@
+- Python: a generic `send` / `publish` call needs a broker library import before its string argument reads as a topic, and a name containing `@` (an email address) is never a topic. Java: Spring and Spring Boot lifecycle events (`ApplicationReadyEvent`, `ContextRefreshedEvent` and the like) are no longer reported as in-process topics; user-defined events are kept.

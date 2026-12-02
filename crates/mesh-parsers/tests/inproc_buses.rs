@@ -692,3 +692,40 @@ fn a_hostile_nested_type_is_read_without_recursion() {
         assert_eq!(sites(&fi), vec![s('C', "Deep")]);
     }
 }
+
+// ---- Spring lifecycle events are no topics (L18) ------------------------------------------
+
+#[test]
+fn spring_lifecycle_events_are_no_topics_but_user_events_are() {
+    let fi = extract(
+        "src/main/java/app/Startup.java",
+        "package app;\n\
+         import org.springframework.boot.context.event.ApplicationReadyEvent;\n\
+         import org.springframework.context.ApplicationEventPublisher;\n\
+         import org.springframework.context.event.ContextRefreshedEvent;\n\
+         import org.springframework.context.event.EventListener;\n\
+         public class Startup {\n\
+           private ApplicationEventPublisher publisher;\n\
+           @EventListener\n\
+           public void onReady(ApplicationReadyEvent e) {}\n\
+           @EventListener(ContextRefreshedEvent.class)\n\
+           public void onRefresh() {}\n\
+           @EventListener({ContextRefreshedEvent.class, OrderPlacedEvent.class})\n\
+           public void both() {}\n\
+           @EventListener\n\
+           public void onOrder(OrderPlacedEvent e) {}\n\
+           @EventListener\n\
+           public void lookalike(ApplicationReadyEventLog e) {}\n\
+           public void fire() { publisher.publishEvent(new ContextRefreshedEvent(null)); publisher.publishEvent(new OrderPlacedEvent()); }\n\
+         }\n",
+    );
+    assert_eq!(
+        sites(&fi),
+        vec![
+            s('C', "ApplicationReadyEventLog"),
+            s('C', "OrderPlacedEvent"),
+            s('C', "OrderPlacedEvent"),
+            s('P', "OrderPlacedEvent"),
+        ]
+    );
+}
