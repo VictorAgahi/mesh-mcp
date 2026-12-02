@@ -1251,7 +1251,6 @@ mod tests {
             );
         }
     }
-    use super::*;
 
     fn values(files: &[(&str, ConfigFile)]) -> ConfigValues {
         let mut v = ConfigValues::default();
