@@ -7,6 +7,8 @@ line per run to a results file:
   B = with MeshMCP    (`mesh-mcp run --standalone`, isolated audit DB)
   C = B plus the project routing text, written as the repository's CLAUDE.md for that
       run only (--routing-file: the section `mesh-mcp init --write-ide-config` installs)
+  F = B with FORCED appended to the prompt: the tool is named, so F against A measures what MeshMCP
+      is worth once used, apart from whether an agent chooses it
 
 SAFETY: this spends real money. The default is a dry run that only prints the
 plan. A real run needs --execute AND the environment variable
@@ -36,7 +38,7 @@ Multi-repository task: `"repos": {"child-dir": "<commit>", ...}` makes `repo` a 
 children are separate git repositories. The agent runs in the workspace (ANSWER.txt, the arm C CLAUDE.md and
 `success_cmd` live there, `outside_paths` is relative to it); every child is reset and checked at its own commit
 (`commit` is ignored); anything else in the workspace root is stray (files are removed by --reset-worktree,
-except a CLAUDE.md, which is refused; stray directories too). Without `mesh_config`, arms B and C index every child as a root.
+except a CLAUDE.md, which is refused; stray directories too). Without `mesh_config`, arms B, C and F index every child as a root.
 
 Order: the arms rotate across repetitions per task (two arms: A,B then B,A: ABBA;
 three: A,B,C then B,C,A then C,A,B).
@@ -120,7 +122,7 @@ def done_keys(results_path, retry_errors):
 
 
 def mesh_config_path(task, args, workdir):
-    """The mesh config of arms B and C: the task's own, else for a workspace one that indexes every child repo."""
+    """The mesh config of arms B, C and F: the task's own, else for a workspace one that indexes every child repo."""
     if task.get("mesh_config") or not task.get("repos"):
         return Path(task.get("mesh_config") or args.mesh_config).resolve()
     roots = ", ".join(json.dumps(str(Path(task["repo"]).resolve() / n)) for n in sorted(task["repos"]))
@@ -148,8 +150,12 @@ def mcp_config(arm, args, task, workdir):
     return path
 
 
+FORCED = (" Use the MeshMCP tools (the mcp__mesh-mcp__* tools) to answer this question, then check what matters with"
+          " your usual tools.")
+
+
 def claude_cmd(arm, args, task, workdir):
-    cmd = [args.claude, "-p", task["prompt"], "--output-format", args.output_format,
+    cmd = [args.claude, "-p", task["prompt"] + (FORCED if arm == "F" else ""), "--output-format", args.output_format,
            "--mcp-config", str(mcp_config(arm, args, task, workdir)), "--strict-mcp-config",
            "--permission-mode", args.permission_mode]
     cmd += ["--setting-sources", SETTING_SOURCES]
@@ -457,7 +463,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tasks")
     ap.add_argument("--results", default="ab-results.jsonl")
-    ap.add_argument("--arms", nargs="+", default=["A", "B"], choices=["A", "B", "C"])
+    ap.add_argument("--arms", nargs="+", default=["A", "B"], choices=["A", "B", "C", "F"])
     ap.add_argument("--routing-file", help="text of arm C's CLAUDE.md")
     ap.add_argument("--exclude-claude-md", action="append", metavar="PATH",
                     help="an instruction file kept out of every arm (claudeMdExcludes), e.g. the operator's own")
@@ -481,8 +487,8 @@ def main():
         return selftest()
     if not args.tasks:
         ap.error("--tasks is required")
-    if set(args.arms) & {"B", "C"} and not (args.mesh_binary and args.mesh_config):
-        ap.error("arms B and C need --mesh-binary and --mesh-config")
+    if set(args.arms) & {"B", "C", "F"} and not (args.mesh_binary and args.mesh_config):
+        ap.error("arms B, C and F need --mesh-binary and --mesh-config")
     if "C" in args.arms and not (args.routing_file and Path(args.routing_file).is_file()):
         ap.error("arm C needs --routing-file")
 

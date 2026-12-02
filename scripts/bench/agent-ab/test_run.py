@@ -262,6 +262,26 @@ class Isolation(unittest.TestCase):
                 self.assertEqual(json.loads(cmd[cmd.index("--settings") + 1]), {"claudeMdExcludes": ["/h/CLAUDE.md"]})
             self.assertNotIn("--settings", run.claude_cmd("A", args("claude"), {"prompt": "p"}, w))
 
+    def test_only_arm_f_names_the_tool_and_it_has_the_server(self):
+        with tempfile.TemporaryDirectory() as w:
+            prompts = {}
+            for arm in "ABCF":
+                cmd = run.claude_cmd(arm, args("claude"), {"id": "T1", "prompt": "Q?", "repo": w}, w)
+                prompts[arm] = cmd[cmd.index("-p") + 1]
+                servers = json.loads(Path(cmd[cmd.index("--mcp-config") + 1]).read_text())["mcpServers"]
+                self.assertEqual(list(servers), [] if arm == "A" else ["mesh-mcp"], arm)
+            self.assertEqual({prompts[a] for a in "ABC"}, {"Q?"})
+            self.assertEqual(prompts["F"], "Q?" + run.FORCED)
+            self.assertIn("mcp__mesh-mcp__", run.FORCED)
+
+    def test_arm_f_needs_the_mesh_binary(self):
+        with tempfile.TemporaryDirectory() as w, contextlib.redirect_stderr(io.StringIO()):
+            tasks = Path(w) / "t.json"
+            tasks.write_text(json.dumps({"tasks": [{"id": "T1", "prompt": "Q", "repo": w}]}))
+            with self.assertRaises(SystemExit):
+                sys.argv = ["run.py", "--tasks", str(tasks), "--arms", "A", "F", "--results", str(Path(w) / "r" / "x.jsonl")]
+                run.main()
+
     def test_three_arms_rotate(self):
         runs = run.plan_runs([{"id": "T1"}], ["A", "B", "C"], 3)
         self.assertEqual("".join(r["arm"] for r in runs), "ABCBCACAB")
