@@ -29,6 +29,8 @@ struct FlowGroups {
     /// For a block whose members are all `already traced`: the earlier block that lists the same
     /// publish sites (its group number). That block is referred to instead of repeated.
     same_as: Vec<Option<usize>>,
+    /// Where each hop is printed, as a hop index: a member of a block is printed with the block's first.
+    at: Vec<usize>,
 }
 
 /// Every file a trace names, numbered `F1..` in order of first use.
@@ -246,13 +248,13 @@ impl MarkdownFormatter {
                     String::new()
                 }
                 (None, Some(s)) if seqs.count[s] > 1 && defined.contains(&s) => {
-                    Self::flow_copy(trace, hop, s, &files)
+                    Self::flow_copy(trace, &groups, hop, s, &files)
                 }
                 (None, Some(s)) => {
                     seq_defined = (seqs.count[s] > 1).then_some(s);
-                    Self::flow_hop(trace, hop, seq_defined, &files)
+                    Self::flow_hop(trace, &groups, hop, seq_defined, &files)
                 }
-                (None, None) => Self::flow_hop(trace, hop, None, &files),
+                (None, None) => Self::flow_hop(trace, &groups, hop, None, &files),
             };
             let block_used = files.take_used();
             let mut next_used = used.clone();
@@ -358,7 +360,7 @@ impl MarkdownFormatter {
         } else {
             "a publish back through its callers (`called by`: caller declaration, `at` the call site) to the entry site (consumer, route, handler) that reaches it; hop 1.2 continues hop 1 through a topic its consumer listens to."
         });
-        out.push_str(" Confidence per step: exact / heuristic / ambiguous; a hop is as strong as its weakest step, a chain as its weakest hop. `already traced`: the topic was expanded earlier in this answer (cycle or join).");
+        out.push_str(" Confidence per step: exact / heuristic / ambiguous; a hop is as strong as its weakest step, a chain as its weakest hop. `already traced`: the topic was expanded at another hop (cycle or join).");
         if has_copies {
             out.push_str(" `= S<n>`: the steps of sequence S<n> (same names, topics, confidences) at these places, `|` between steps (`in L`: the enclosing callable's line).");
         }
@@ -496,7 +498,12 @@ impl MarkdownFormatter {
     /// What follows a hop, one text per topic (`` `topic`: what ``). A run of three or more
     /// consecutive sibling hop ids is written `a-b`. `own_topic` is the topic the hop's last step
     /// publishes: the first outcome of a line that names it leaves the name out.
-    fn flow_next_texts(trace: &FlowTrace, hop: &FlowHop, own_topic: Option<&str>) -> Vec<String> {
+    fn flow_next_texts(
+        trace: &FlowTrace,
+        groups: &FlowGroups,
+        hop: &FlowHop,
+        own_topic: Option<&str>,
+    ) -> Vec<String> {
         let counterpart = if trace.direction == FlowDirection::Forward {
             "consumer"
         } else {
@@ -545,7 +552,7 @@ impl MarkdownFormatter {
                         "not traced: the hop limit ({}) stopped the trace first",
                         mesh_core::MAX_FLOW_HOPS
                     ),
-                    FlowOutcome::AlreadyTraced => Self::flow_already_traced(trace, hop, &nx.topic),
+                    FlowOutcome::AlreadyTraced => Self::flow_already_traced(trace, groups, hop, &nx.topic),
                 };
                 let more = if nx.more > 0 {
                     format!(
@@ -566,7 +573,12 @@ impl MarkdownFormatter {
     /// `already traced`, as the engine cut it. The engine expands a topic at the first hop that
     /// reaches it breadth-first and the page lists hops depth-first, so the hop that expanded the
     /// topic can be listed after the hop that was cut: then it is named, never left to be searched.
-    fn flow_already_traced(trace: &FlowTrace, hop: &FlowHop, topic: &str) -> String {
+    fn flow_already_traced(
+        trace: &FlowTrace,
+        groups: &FlowGroups,
+        hop: &FlowHop,
+        topic: &str,
+    ) -> String {
         let expanded = |h: &FlowHop| {
             h.next
                 .iter()
@@ -575,12 +587,10 @@ impl MarkdownFormatter {
         let me = trace.hops.iter().position(|h| std::ptr::eq(h, hop));
         let there = trace.hops.iter().position(expanded);
         match (me, there) {
-            (Some(m), Some(t)) if t > m => {
-                format!(
-                    "already traced (expanded in hop {}, listed below)",
-                    trace.hops[t].id
-                )
-            }
+            (Some(m), Some(t)) if groups.at[t] > groups.at[m] => format!(
+                "already traced (expanded in hop {}, below)",
+                trace.hops[t].id
+            ),
             _ => "already traced".to_string(),
         }
     }
@@ -655,7 +665,13 @@ impl MarkdownFormatter {
     }
 
     /// A hop with its steps. `seq` is the sequence (`S3`) a later hop of the page may repeat.
-    fn flow_hop(trace: &FlowTrace, hop: &FlowHop, seq: Option<usize>, files: &FlowFiles) -> String {
+    fn flow_hop(
+        trace: &FlowTrace,
+        groups: &FlowGroups,
+        hop: &FlowHop,
+        seq: Option<usize>,
+        files: &FlowFiles,
+    ) -> String {
         let forward = trace.direction == FlowDirection::Forward;
         let mut out = format!(
             "\n### Hop {} {}{}{}\n",
@@ -690,7 +706,7 @@ impl MarkdownFormatter {
             )),
             None => {}
         }
-        for text in Self::flow_next_texts(trace, hop, None) {
+        for text in Self::flow_next_texts(trace, groups, hop, None) {
             out.push_str(&format!("-> {text}\n"));
         }
         out
@@ -698,7 +714,13 @@ impl MarkdownFormatter {
 
     /// A hop that repeats sequence `seq` already printed on the page: its places only. Its end and
     /// what follows it are said in full (a bound is never shortened to nothing).
-    fn flow_copy(trace: &FlowTrace, hop: &FlowHop, seq: usize, files: &FlowFiles) -> String {
+    fn flow_copy(
+        trace: &FlowTrace,
+        groups: &FlowGroups,
+        hop: &FlowHop,
+        seq: usize,
+        files: &FlowFiles,
+    ) -> String {
         let places: Vec<String> = hop
             .steps
             .iter()
@@ -728,7 +750,7 @@ impl MarkdownFormatter {
             None => None,
         };
         let own = hop.steps.last().and_then(|s| s.topic.as_deref());
-        let next = Self::flow_next_texts(trace, hop, own);
+        let next = Self::flow_next_texts(trace, groups, hop, own);
         let tail: Vec<String> = end.into_iter().chain(next).collect();
         format!(
             "\nHop {} {} = S{}: {}{}\n",
@@ -800,10 +822,14 @@ impl MarkdownFormatter {
             let mine = sites(&members[g]);
             same_as[g] = (0..g).find(|&e| same_as[e].is_none() && sites(&members[e]) == mine);
         }
+        let at = (0..of_hop.len())
+            .map(|i| of_hop[i].map_or(i, |g| members[g][0]))
+            .collect();
         FlowGroups {
             members,
             of_hop,
             same_as,
+            at,
         }
     }
 
@@ -882,18 +908,24 @@ impl MarkdownFormatter {
         ));
         if let Some(e) = groups.same_as[g] {
             let name = |i: usize| trace.hops.get(i).map_or("?", |h| h.id.as_str());
-            let (first, last) = (members[0], members[members.len() - 1]);
+            // The heading `Hop a-b` names the members when they are consecutive siblings.
             let ids: Vec<&str> = members.iter().map(|&i| name(i)).collect();
-            let ids = Self::compact_ids(&ids);
+            let key = |id: &str| -> Option<(String, u64)> {
+                let (prefix, last) = id.rsplit_once('.').unwrap_or(("", id));
+                Some((prefix.to_string(), last.parse().ok()?))
+            };
+            let consecutive = ids.windows(2).all(|w| {
+                matches!((key(w[0]), key(w[1])), (Some((p, a)), Some((q, b))) if p == q && b == a + 1)
+            });
             out.push_str(&format!(
                 ", the same sites as the block `Hop {}-{}` (`offset: {}`), every one `already traced`{}\n",
                 name(groups.members[e][0]),
                 name(groups.members[e][groups.members[e].len() - 1]),
                 groups.members[e][0],
-                if ids == format!("{}-{}", name(first), name(last)) {
+                if consecutive {
                     String::new()
                 } else {
-                    format!(" (hops {ids})")
+                    format!(" (hops {})", Self::compact_ids(&ids))
                 }
             ));
             return out;
@@ -903,7 +935,7 @@ impl MarkdownFormatter {
             let Some(step) = hop.steps.last() else {
                 continue;
             };
-            let nexts = Self::flow_next_texts(trace, hop, step.topic.as_deref());
+            let nexts = Self::flow_next_texts(trace, groups, hop, step.topic.as_deref());
             let mut text = Self::flow_step_text(step, forward, files);
             // The group line says its confidence once; a member that differs keeps its own.
             if step.confidence.label() == group_confidence {

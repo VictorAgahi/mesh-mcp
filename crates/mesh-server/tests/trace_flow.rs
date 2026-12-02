@@ -1227,9 +1227,9 @@ async fn already_traced_sits_on_the_hop_the_engine_cut_not_on_the_first_one_prin
         ("f", &[("main.ts", &relay("shared.topic", "end.topic"))]),
     ]);
     let text = common::plain(&call(&state, "trace_flow", json!({ "target": "in.topic" })).await);
-    // The engine cut `e` (hop 1.1.1): it says so and names the hop listed below that expanded the topic.
+    // The engine cut `e` (hop 1.1.1): it says so and names the hop below that expanded the topic.
     assert!(
-        text.contains("### Hop 1.1.1 (level 3, heuristic; chain heuristic)\n1. consume `mid.topic` at `e main.ts:2`, in `setup` (`e main.ts:1`) [heuristic]\n2. produce `shared.topic` at `e main.ts:3` [heuristic]\n-> `shared.topic`: already traced (expanded in hop 2.1, listed below)\n"),
+        text.contains("### Hop 1.1.1 (level 3, heuristic; chain heuristic)\n1. consume `mid.topic` at `e main.ts:2`, in `setup` (`e main.ts:1`) [heuristic]\n2. produce `shared.topic` at `e main.ts:3` [heuristic]\n-> `shared.topic`: already traced (expanded in hop 2.1, below)\n"),
         "{text}"
     );
     // `d` (hop 2.1) is the first hop of the topic for the engine: it carries the expansion.
@@ -1260,4 +1260,36 @@ async fn copies_say_already_traced_only_where_their_own_hop_was_cut() {
         "{text}"
     );
     assert_eq!(text.matches("already traced").count(), 2, "{text}");
+}
+
+/// A block a `fan_out` cut touched keeps its own lines and its cut: the reference line has no room
+/// for "+K more not followed".
+#[tokio::test]
+async fn a_block_cut_by_fan_out_is_never_shortened_to_a_reference() {
+    let handler = SWITCH_HANDLER.replace("['in.topic', 'x.three']", "['in.topic', 'x.one']");
+    let (_dir, state) = rooted_workspace(&[("hub", &[("main.ts", &handler)])]);
+    let text = common::plain(
+        &call(
+            &state,
+            "trace_flow",
+            json!({ "target": "in.topic", "fan_out": 2 }),
+        )
+        .await,
+    );
+    assert!(text.contains("### Hop 1.1-1.2 (level 2"), "{text}");
+    assert!(
+        text.contains("- 1.1 produce `x.one` at `main.ts:4`: already traced\n"),
+        "{text}"
+    );
+    assert!(!text.contains("the same sites as the block"), "{text}");
+    // Hop 2 expanded `x.two`; it is printed in the block above, so nothing is "below".
+    assert!(
+        text.contains("- 1.2 produce `x.two` at `main.ts:5`: already traced\n"),
+        "{text}"
+    );
+    assert_eq!(
+        text.matches("+1 more not followed (fan_out 2)").count(),
+        2,
+        "{text}"
+    );
 }

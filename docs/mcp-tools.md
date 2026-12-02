@@ -1116,7 +1116,7 @@ id, its places and its own outcome (a cut is said on the hop that carries it, ne
 sequence). A copy says `already traced` where the engine says so: a topic is expanded once per
 answer, at the first hop that reaches it breadth-first, so only that hop carries the topic's own
 outcome. The page lists hops depth-first: when the hop that expanded the topic is listed after the
-hop that was cut, the cut hop says `already traced (expanded in hop 2.1, listed below)`.
+hop that was cut, the cut hop says `already traced (expanded in hop 2.1, below)`.
 
 Calls are resolved without a type checker, from the calls layer (`Callable` nodes and `Calls`
 edges, `contracts/calls.rs`): TypeScript / NestJS / Angular (9.0 T2a), Java / Spring, Go and Python
@@ -1207,7 +1207,7 @@ notes; a later page says so and prints only its hops and the `Files` it uses.
 ```markdown
 ## Flow trace for `POST /orders` (forward)
 *Entry: route `POST /orders`, 1 entry site(s). Bounds (clamped): event_depth 3, call_depth 6, fan_out 20. Hops: 4; weakest chain confidence: ambiguous.*
-*Places are `F<n>:<line>`, the files under `Files`. A hop runs from an entry site (consumer, route, handler) through resolved calls (`call`: callee declaration, `at` the call site) to a publish; hop 1.2 continues hop 1 through the topic it publishes. Confidence per step: exact / heuristic / ambiguous; a hop is as strong as its weakest step, a chain as its weakest hop. `already traced`: the topic was expanded earlier in this answer (cycle or join).*
+*Places are `F<n>:<line>`, the files under `Files`. A hop runs from an entry site (consumer, route, handler) through resolved calls (`call`: callee declaration, `at` the call site) to a publish; hop 1.2 continues hop 1 through the topic it publishes. Confidence per step: exact / heuristic / ambiguous; a hop is as strong as its weakest step, a chain as its weakest hop. `already traced`: the topic was expanded at another hop (cycle or join).*
 
 Files:
 F1 src/order.controller.ts
