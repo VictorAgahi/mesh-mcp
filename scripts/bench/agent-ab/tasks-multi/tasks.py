@@ -66,7 +66,9 @@ TASKS = [
                "order that is in status Submitted. Assume every item of the order has stock, the payment succeeds and "
                "nothing else is triggered from outside. List every integration event that gets published afterwards, "
                "directly or through later events, until nothing more is published, with the repository whose code "
-               "publishes it. Do not list the starting event. Write one line per event, as "
+               "publishes it: the service whose own application code decides to publish that event, not the shared "
+               "event-bus library (EventBusRabbitMQ) that carries it and not the domain-model repository "
+               "(Ordering.Domain) where domain events are raised. Do not list the starting event. Write one line per event, as "
                "`RepositoryDirectory EventClassName`.",
      "expected": ["Ordering.API OrderStatusChangedToAwaitingValidationIntegrationEvent",
                   "Catalog.API OrderStockConfirmedIntegrationEvent",
@@ -138,7 +140,7 @@ def prepare(workspace, clones):
         sys.exit("error: the split differs from SPLIT_COMMITS:\n" + json.dumps(commits, indent=4))
     (ws / "cfg").mkdir(exist_ok=True)
     cfg = ws / "cfg" / f"{SOURCE['workspace']}.toml"
-    roots = ", ".join(f'"{repos_dir / n}"' for n in sorted(commits))
+    roots = ", ".join(json.dumps(str(repos_dir / n)) for n in sorted(commits))
     cfg.write_text(f'[workspace]\nname = "{SOURCE["workspace"]}"\nversion = "1.0.0"\nroots = [{roots}]\n\n'
                    "[engines.contracts]\nenabled = true\n")
     rows = [{"id": t["id"], "prompt": t["prompt"] + FORMAT, "repo": str(repos_dir), "repos": commits,

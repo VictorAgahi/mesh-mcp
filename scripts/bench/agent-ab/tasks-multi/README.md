@@ -136,5 +136,5 @@ That is a dry run (6 runs). A paid run also needs `--execute`, the user's approv
 `routing.md` is made as for `tasks-9.0` (README there). In a workspace task `run.py` runs the agent in the
 workspace directory (`ANSWER.txt` and arm C's `CLAUDE.md` live at its root, which is refused if one exists), resets and
 checks each child at its commit, and, without a `mesh_config` in the task, indexes every child as a root (`prepare`
-writes `cfg/eshop.toml` with the same 20 roots). `--reset-worktree` removes only stray files of the workspace root and
+writes `cfg/eshop.toml` with the same 20 roots). `--reset-worktree` removes the stray files and directories of the workspace root (a symlink is unlinked, never followed; `CLAUDE.md` is always refused) and
 resets the children: use it on the throwaway workspace `prepare` makes.

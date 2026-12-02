@@ -206,6 +206,34 @@ class Workspace(unittest.TestCase):
         self.assertEqual(run.outside_paths(out, str(self.ws)), [])
         self.assertEqual(run.outside_paths(event(f"cat {self.ws}-other/x"), str(self.ws)), [f"{self.ws}-other/x"])
 
+    def test_a_sibling_read_from_inside_a_child_stays_in_the_workspace(self):
+        def event(command):
+            return json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "input": {"command": command}}]}})
+        inside = event("cd alpha && grep -rn X ../beta ../beta/src ../")
+        self.assertEqual(run.outside_paths(inside, str(self.ws), ("alpha", "beta")), [])
+        out = event("cd alpha && cat ../Other ../../x ../.. && ls ../beta2")
+        self.assertEqual(run.outside_paths(out, str(self.ws), ("alpha", "beta")), ["../..", "../../x", "../Other", "../beta2"])
+        self.assertEqual(run.outside_paths(inside, str(self.ws)), ["../", "../beta", "../beta/src"])  # single repo: unchanged
+
+    def test_reset_removes_stray_directories_but_never_follows_links_or_touches_children(self):
+        elsewhere = Path(self.tmp.name) / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "keep").write_text("k")
+        (self.ws / ".claude" / "sub").mkdir(parents=True)
+        (self.ws / ".claude" / "sub" / "f").write_text("x")
+        (self.ws / "link").symlink_to(elsewhere)
+        row = run.execute(self.RUN, self.task(), args(str(self.claude)))  # without reset: refused
+        self.assertIn(".claude", row["error"])
+        row = run.execute(self.RUN, self.task(), args(str(self.claude), reset_worktree=True))
+        self.assertEqual(row["status"], "ok")
+        self.assertEqual(sorted(p.name for p in self.ws.iterdir()), ["alpha", "beta"])
+        self.assertEqual((elsewhere / "keep").read_text(), "k")
+        (self.ws / "CLAUDE.md").write_text("theirs")
+        (self.ws / ".claude").mkdir()
+        row = run.execute(self.RUN, self.task(), args(str(self.claude), reset_worktree=True))
+        self.assertIn("CLAUDE.md", row["error"])
+        self.assertEqual((self.ws / "CLAUDE.md").read_text(), "theirs")
+
     def test_repos_must_name_child_directories(self):
         for bad in ({}, {"a/b": "x"}, {"..": "x"}, ["a"]):
             path = Path(self.tmp.name) / "t.json"

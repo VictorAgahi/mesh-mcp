@@ -31,7 +31,7 @@ Multi-repository task: `"repos": {"child-dir": "<commit>", ...}` makes `repo` a 
 children are separate git repositories. The agent runs in the workspace (ANSWER.txt, the arm C CLAUDE.md and
 `success_cmd` live there, `outside_paths` is relative to it); every child is reset and checked at its own commit
 (`commit` is ignored); anything else in the workspace root is stray (files are removed by --reset-worktree,
-except a CLAUDE.md, which is refused). Without `mesh_config`, arms B and C index every child as a root.
+except a CLAUDE.md, which is refused; stray directories too). Without `mesh_config`, arms B and C index every child as a root.
 
 Order: the arms rotate across repetitions per task (two arms: A,B then B,A: ABBA;
 three: A,B,C then B,C,A then C,A,B).
@@ -47,6 +47,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -162,9 +163,10 @@ def parse_output(stdout):
 OUTSIDE = re.compile(r"(?:/Users|/home|/private|/tmp|/var|/etc|~|\$HOME|\$\{HOME\})(?:/[\w.\-]+)+|(?<![\w.])\.\./[\w.\-/]*")
 
 
-def outside_paths(stdout, repo):
+def outside_paths(stdout, repo, children=()):
     """Paths in tool inputs that leave the task repository: an agent with a shell can read the checker. A
-    heuristic (a variable or a glob can hide a path): an empty list is not a proof."""
+    heuristic (a variable or a glob can hide a path): an empty list is not a proof. In a workspace (`children`
+    named) `../Sibling` is read from inside a child repository, so it stays in the workspace."""
     roots = {str(Path(repo)), os.path.realpath(repo)}
     found = set()
     for line in stdout.splitlines():
@@ -179,6 +181,8 @@ def outside_paths(stdout, repo):
         for block in (event.get("message", {}).get("content") or []):
             if isinstance(block, dict) and block.get("type") == "tool_use":
                 for path in OUTSIDE.findall(json.dumps(block.get("input"))):
+                    if children and path.startswith("../") and path[3:].split("/")[0] in {"", *children}:
+                        continue
                     if not any(path == r or path.startswith(r + "/") for r in roots):
                         found.add(path)
     return sorted(found)
@@ -220,11 +224,15 @@ def prepare_repo(task, reset):
         return prepare_one(task["repo"], task.get("commit"), reset)
     ws = Path(task["repo"])
     for p in ws.iterdir():  # the workspace root is not a repository: a stale ANSWER.txt would pass the next run
-        if p.name not in task["repos"] and reset and p.name != "CLAUDE.md" and p.is_file():
+        if p.name in task["repos"] or p.name == "CLAUDE.md" or not reset:
+            continue
+        if p.is_dir() and not p.is_symlink():  # a symlink is unlinked, never followed
+            shutil.rmtree(p)
+        else:
             p.unlink()
     stray = sorted(p.name for p in ws.iterdir() if p.name not in task["repos"])
     if stray:
-        raise RuntimeError(f"{ws} has files that are not repositories: {stray} (clean it or pass --reset-worktree)")
+        raise RuntimeError(f"{ws} has entries that are not repositories: {stray} (clean it or pass --reset-worktree)")
     return {name: prepare_one(ws / name, commit, reset) for name, commit in task["repos"].items()}
 
 
@@ -260,7 +268,7 @@ def execute(run, task, args):
                                text=True, timeout=args.timeout, stdin=subprocess.DEVNULL)
             result, tools, have = parse_output(p.stdout)
             row.update(row_from(run, result, tools, have))
-            row["outside_paths"] = outside_paths(p.stdout, task["repo"])
+            row["outside_paths"] = outside_paths(p.stdout, task["repo"], task.get("repos") or ())
             if p.returncode != 0 and row["status"] == "ok":
                 row["status"] = "error"
         except subprocess.TimeoutExpired as e:
