@@ -1172,8 +1172,8 @@ paths, then by exact declaration name.
 
 #### Pagination and truncation
 Paged by hop: a page is about 5,000 bytes (the constant `FLOW_PAGE_BYTES`, `markdown/flow.rs`;
-the header, notes and `Files` table count), holds as many hops as fit (at least one, so a page of
-one very large block can be longer), in depth-first order; the footer
+the header, notes, `Files` table and the notes the tool appends after the page count), holds as many
+hops as fit (at least one, so a page of one block bigger than a page by itself is longer and says so), in depth-first order; the footer
 `More hops: repeat the same call with offset: N` gives the next page, and `Showing hops a-b of N`
 says which hops the page holds. The first page carries the entry, the bounds, the legend and the
 notes; a later page says so and prints only its hops and the `Files` it uses.

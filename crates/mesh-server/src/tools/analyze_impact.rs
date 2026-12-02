@@ -130,18 +130,23 @@ pub(crate) fn with_literal_clash_note(
     graph: &mesh_core::ContractGraph,
     target: &str,
 ) -> String {
-    let Some(key) = graph.target_literal_clash(target) else {
+    let Some(note) = literal_clash_note(graph, target) else {
         return text;
     };
-    let bare = key.split_once(':').map_or("", |(_, rest)| rest);
-    let note = format!(
-        "**Ambiguous target**: `{key}` is both a topic key spelled so (its hub is `{key} (literal)`) and the `{broker}` channel of `{bare}`. Both are listed; the `{broker}` ones are `heuristic` in the matrix. Query `{bare}` for every channel of the name.\n",
-        broker = key.split_once(':').map_or("", |(b, _)| b)
-    );
     match text.split_once('\n') {
         Some((heading, rest)) => format!("{heading}\n\n{note}{rest}"),
         None => format!("{text}\n\n{note}"),
     }
+}
+
+/// The "ambiguous target" note [`with_literal_clash_note`] adds, when it applies.
+pub(crate) fn literal_clash_note(graph: &mesh_core::ContractGraph, target: &str) -> Option<String> {
+    let key = graph.target_literal_clash(target)?;
+    let bare = key.split_once(':').map_or("", |(_, rest)| rest);
+    Some(format!(
+        "**Ambiguous target**: `{key}` is both a topic key spelled so (its hub is `{key} (literal)`) and the `{broker}` channel of `{bare}`. Both are listed; the `{broker}` ones are `heuristic` in the matrix. Query `{bare}` for every channel of the name.\n",
+        broker = key.split_once(':').map_or("", |(b, _)| b)
+    ))
 }
 
 impl AnalyzeImpactTool {

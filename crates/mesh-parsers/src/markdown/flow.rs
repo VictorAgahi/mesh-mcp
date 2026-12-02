@@ -19,11 +19,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// Size of one `trace_flow` page in bytes, hops and notes together.
+/// Size of one `trace_flow` page in bytes: hops, notes and the text the tool adds after the page.
 pub const FLOW_PAGE_BYTES: usize = 5000;
-
-/// Left out of a page for what `trace_flow` appends after it (gap notes, the literal-clash note).
-const FLOW_TAIL_RESERVE: usize = 350;
 
 /// The groups [`MarkdownFormatter::flow_groups`] found in a trace.
 struct FlowGroups {
@@ -133,7 +130,15 @@ impl MarkdownFormatter {
     /// Renders one page of a [`FlowTrace`] (`trace_flow`): the header, the notes (first page),
     /// the `Files` table, then hops from `offset` in depth-first order, as many as fit
     /// [`FLOW_PAGE_BYTES`] (at least one, so a page always makes progress).
-    pub fn format_flow_trace(trace: &FlowTrace, roots: &[PathBuf], offset: usize) -> String {
+    ///
+    /// `tail` is the length of what the caller appends to the page (gap notes, the literal-clash
+    /// note): it counts in the budget, so the answer as sent stays within [`FLOW_PAGE_BYTES`].
+    pub fn format_flow_trace(
+        trace: &FlowTrace,
+        roots: &[PathBuf],
+        offset: usize,
+        tail: usize,
+    ) -> String {
         let forward = trace.direction == FlowDirection::Forward;
         let dir = if forward { "forward" } else { "reverse" };
         let total = trace.hops.len();
@@ -205,7 +210,7 @@ impl MarkdownFormatter {
             return Self::flow_with_table(out, &files, &head_used, "");
         }
         const FOOTER_UPPER_BOUND: usize = 160;
-        let fixed = out.len() + notes.len() + 96 + FOOTER_UPPER_BOUND + FLOW_TAIL_RESERVE;
+        let fixed = out.len() + notes.len() + 96 + FOOTER_UPPER_BOUND + tail;
         let mut body = String::new();
         let mut end = offset;
         let mut used = head_used.clone();
@@ -253,7 +258,8 @@ impl MarkdownFormatter {
             if end > offset && !block.is_empty() && over {
                 break;
             }
-            over_budget |= over;
+            // Said only of what is true: the first block of the page, bigger than a page by itself.
+            over_budget |= end == offset && block.len() > FLOW_PAGE_BYTES;
             used = next_used;
             printed.extend(group_printed);
             defined.extend(seq_defined);

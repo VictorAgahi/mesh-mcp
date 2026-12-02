@@ -1133,3 +1133,33 @@ async fn a_block_bigger_than_the_page_is_announced() {
     let text = call(&small, "trace_flow", json!({ "target": "in.topic" })).await;
     assert!(!text.contains("exceeds the page budget"), "{text}");
 }
+
+/// One consume site whose handler publishes `n` topics with names of `pad` characters: one same-file block.
+fn switch_workspace(n: usize, pad: usize) -> (tempfile::TempDir, Arc<AppState>) {
+    let long = "x".repeat(pad);
+    let mut handler = String::from(
+        "subscribe('q', ['in.topic'], onEvent);\nfunction onEvent(e) {\n  switch (e.type) {\n",
+    );
+    for i in 0..n {
+        handler.push_str(&format!(
+            "    case '{i}': publish('{long}.{i:02}', e); break;\n"
+        ));
+    }
+    handler.push_str("  }\n}\n");
+    rooted_workspace(&[("hub", &[("main.ts", &handler)])])
+}
+
+/// The note says what is true: a block of about 3.7 KB on a first page that has a legend and notes
+/// still makes a page under the budget, so it does not say it exceeds it.
+#[tokio::test]
+async fn a_block_that_fits_the_page_is_not_announced_as_too_big() {
+    let (_dir, state) = switch_workspace(32, 40);
+    let text = call(
+        &state,
+        "trace_flow",
+        json!({ "target": "in.topic", "fan_out": 50 }),
+    )
+    .await;
+    assert!(text.len() < 5000 && text.len() > 3000, "{}", text.len());
+    assert!(!text.contains("exceeds the page budget"), "{text}");
+}
