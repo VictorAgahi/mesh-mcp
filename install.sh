@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # CausalMesh (MeshMCP) — Official 1-Liner Installer
-# Usage: curl -fsSL https://raw.githubusercontent.com/VictorAgahi/causalmesh/main/install.sh | bash
+# Usage: curl -fsSL https://raw.githubusercontent.com/VictorAgahi/mesh-mcp/main/install.sh | bash
 
 set -euo pipefail
 
-REPO="VictorAgahi/causalmesh"
+REPO="VictorAgahi/mesh-mcp"
 VERSION="${MESH_VERSION:-latest}"
 
 BOLD="\033[1m"
@@ -80,27 +80,51 @@ echo -e "⬇ Downloading CausalMesh from ${CYAN}${DOWNLOAD_URL}${RESET}..."
 
 DOWNLOAD_SUCCESS=0
 try_download() {
-  local url="$1"
+  local url="$1" out="$2"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$url" -o "$TMP_DIR/archive.${EXT}" 2>/dev/null && return 0
+    curl -fsSL "$url" -o "$out" 2>/dev/null && return 0
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$TMP_DIR/archive.${EXT}" "$url" 2>/dev/null && return 0
+    wget -qO "$out" "$url" 2>/dev/null && return 0
   fi
   return 1
 }
 
-if try_download "$DOWNLOAD_URL"; then
+# The checksum comes from the same release as the archive: it catches a corrupt or half-published
+# asset, not a compromised release. No checksum or a wrong one installs nothing.
+verify_checksum() {
+  local url="$1" expected actual
+  if ! try_download "$url.sha256" "$TMP_DIR/checksum"; then
+    echo -e "${RED}✖ No checksum at $url.sha256. Nothing installed.${RESET}"
+    exit 1
+  fi
+  expected="$(awk '{print tolower($1); exit}' "$TMP_DIR/checksum")"
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "$TMP_DIR/archive.${EXT}" | awk '{print $1}')"
+  else
+    actual="$(shasum -a 256 "$TMP_DIR/archive.${EXT}" | awk '{print $1}')"
+  fi
+  if [ "$expected" != "$actual" ]; then
+    echo -e "${RED}✖ SHA-256 mismatch for $url. Nothing installed.${RESET}"
+    echo -e "  expected: $expected\n  actual:   $actual"
+    exit 1
+  fi
+  echo -e "✔ SHA-256 verified"
+}
+
+if try_download "$DOWNLOAD_URL" "$TMP_DIR/archive.${EXT}"; then
   DOWNLOAD_SUCCESS=1
 elif [ "$TARGET_OS" = "unknown-linux-musl" ]; then
   # Fallback to gnu if musl is not found
   GNU_URL="${DOWNLOAD_URL/unknown-linux-musl/unknown-linux-gnu}"
   echo -e "ℹ Trying fallback GNU target: ${CYAN}${GNU_URL}${RESET}..."
-  if try_download "$GNU_URL"; then
+  if try_download "$GNU_URL" "$TMP_DIR/archive.${EXT}"; then
     DOWNLOAD_SUCCESS=1
+    DOWNLOAD_URL="$GNU_URL"
   fi
 fi
 
 if [ "$DOWNLOAD_SUCCESS" -eq 1 ]; then
+  verify_checksum "$DOWNLOAD_URL"
   echo -e "📦 Unpacking binaries into ${INSTALL_DIR}..."
   if [ "$EXT" = "tar.gz" ]; then
     tar -xzf "$TMP_DIR/archive.${EXT}" -C "$TMP_DIR"

@@ -26,7 +26,7 @@ If you only want to see it work, jump to [Step 1](#step-1--install) then
 ### Prebuilt binary (no Rust needed)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/VictorAgahi/causalmesh/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/VictorAgahi/mesh-mcp/main/install.sh | bash
 ```
 
 Installs `mesh-mcp` and `meshd` into `~/.local/bin/`. Make sure that's on your `PATH`:
@@ -43,8 +43,9 @@ example) it falls back to `cargo install` from the repository, which needs a Rus
 
 ### What the installer does not give you
 
-`install.sh` downloads the rolling `latest` build of `main` over HTTPS from GitHub. This repository
-documents no checksum or signature verification, no SBOM or provenance, no version pinning of that
+`install.sh` downloads the rolling `latest` build of `main` over HTTPS from GitHub and checks it against
+the `.sha256` published next to it, which catches a corrupt download, not a compromised release. This
+repository documents no signature verification, no SBOM or provenance, no version pinning of that
 build and no offline or air-gapped install path (building from source needs crates.io). If you need
 those, build from a pinned commit yourself. The runtime binaries contain no network client code; the
 installer is the only step that downloads anything.

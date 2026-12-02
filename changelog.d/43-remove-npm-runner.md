@@ -1,0 +1,1 @@
+- Removed `bin/mesh-mcp.js`: it was never published, downloaded nothing and checked placeholder hashes.
