@@ -1,7 +1,7 @@
 # 3. The graph
 
 Chapter 2 ended with independent facts per file. This chapter connects them into one graph that the
-tools can walk. The code is mostly `crates/mesh-core/src/contracts.rs` (type `ContractGraph`) and
+tools can walk. The code is mostly `crates/mesh-core/src/contracts/` (type `ContractGraph`) and
 `crates/mesh-core/src/types.rs`.
 
 ## Nodes and edges
