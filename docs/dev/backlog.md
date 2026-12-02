@@ -16,9 +16,43 @@ from [`../eda-known-limits.md`](../eda-known-limits.md) (16-repository run, olde
 | 7 | Rewrite the product instructions around the question ("what does X trigger, who reacts") | tool called 0/18 unprompted |
 | 8 | Recall: type registrations (`AddSubscription<E,H>`, `SubscribeToIntegrationEvent<T>`, `IConsumer<T>`) (L07, L08) | about 39 sites, T1 |
 | 9 | Recall: wrapper inference through the call graph, confidence heuristic (L12, L17) | about 24 sites, T1 |
-| 10 | R8: installs on 8.0.1 versus a 1.0.0; install script and tags; `releases/latest` serves the tagged v8.0.1 although README and SETUP say rolling build of `main`; the old repository name `VictorAgahi/causalmesh` is still in docs and `Cargo.toml` | release |
+| 10 | R8: installs on 8.0.1 versus a 1.0.0: decisions in the R8 section below (numbering, cache schema in the file name, daemon meta name); install script, README, SETUP and repository name already fixed | release |
 | 11 | Flaky `meshd` test `never_cross_talk` (2 of 8) | R1 |
 | 12 | `platforms.yml` has never run | R1 |
+
+## R8 decisions needed
+
+Measured on 2026-12-02 against the GitHub releases and the code (ticket 56, item 10). Fixed in that PR: `install.sh` accepts
+`MESH_VERSION=1.0.0` (adds the `v`), a pinned version falls back to `cargo install --tag`, the rolling release can no
+longer take the `releases/latest` flag (`make_latest` in `release.yml`), the docs name the tagged release, the old repository
+name is gone from URLs we own. Nothing in the crates compares versions by order: every check is string equality
+(`warn_on_daemon_version_mismatch`, `check_sibling_meshd_version`, `check_daemon_version`, cache key, socket name). There is no
+self-update and no update check, so an 8.0.1 install never learns that 1.0.0 exists and `install.sh` never compares.
+
+1. **How to number the release against 8.0.1.** Tags `v8.0.1` ... `v1.0.0` are accepted by `release.yml` (`v*.*.*`) and GitHub
+   marks the newest published release Latest by date, not by number, so `releases/latest` serves 1.0.0 once it is tagged.
+   Anything that sorts by version ranks 8.0.1 above 1.0.0 (`git tag --sort=-v:refname`, `cargo` or Dependabot on a tag, a
+   future package manager, any user script comparing versions).
+   - A. Ship 1.0.0 as chosen, document the rollback (`MESH_VERSION=v8.0.1`). Cheap; ordered tooling is wrong forever.
+   - B. Ship 9.0.0 (next higher). Every tool agrees; gives up the 1.0.0 name the vision file sets.
+   - C. 1.0.0 as the product name, crate and tag `9.0.0`. Two numbers to explain.
+   Recommendation: A only if no tool of ours or the users sorts by version (none found); otherwise B. The user decides.
+2. **Shared parse cache across the two versions.** The cache directory is keyed without the version
+   (`cache_family_id`), and a database whose `PRAGMA user_version` differs from the binary's `SCHEMA_VERSION` (12 in
+   8.0.1, 39 today) is dropped and recreated on open. An old 8.0.1 session left running next to a 1.0.0 one makes each
+   open wipe the other's cache (cold boot every time). Option: file name carries `SCHEMA_VERSION` (small code change, own
+   ticket). Recommendation: do it before 1.0.0, or say in the release notes to close old agent sessions.
+3. **Orphaned 8.0.1 `meshd` after an upgrade.** The socket and the `.meta` file are keyed by `workspace_id`, which hashes
+   the version; a 1.0.0 `doctor` and `warn_on_daemon_version_mismatch` look at the 1.0.0 id only, so they cannot see or
+   stop the 8.0.1 daemon (the mismatch warning can only fire for a record written under the same id). The installer now
+   prints `pkill meshd`. Option: a version-free meta name (own ticket). Recommendation: yes, small.
+4. **Keep the rolling `latest` release?** Nothing fetches it (`install.sh` treats `latest` as GitHub's alias) and the docs no
+   longer promise it. It stays a moving build of `main` with `make_latest: false`. Recommendation: remove it from
+   `release.yml` after 1.0.0 (one run per merge less).
+5. **Linux arm64** has no prebuilt asset (not built by `release.yml`); `install.sh` builds from source there, `latest` from the
+   default branch, not from the release. Add the target or leave it documented.
+6. Renaming `com.causalmesh.mcp` (launchd label, `deploy/`) and the `CausalMesh` banner/strings would change an identifier
+   users may have loaded; left as is. Decide with 1.0.0 naming.
 
 ## SHOULD
 

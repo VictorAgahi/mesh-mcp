@@ -11,6 +11,7 @@ tar -czf "$T/assets/archive" -C "$T/pkg" mesh-mcp meshd
 # The shim is called as: curl -fsSL <url> -o <out>
 cat > "$T/bin/curl" <<'SHIM'
 #!/bin/sh
+echo "$2" >> "$ASSETS/urls"
 case "$2" in *.sha256) f="$ASSETS/sha256" ;; *) f="$ASSETS/archive" ;; esac
 [ -f "$f" ] && cp "$f" "$4"
 SHIM
@@ -46,3 +47,15 @@ refuses "wrong checksum" "mismatch"
 refuses "empty checksum file" "mismatch"
 rm "$T/assets/sha256"
 refuses "no checksum published" "No checksum"
+
+# A version without the leading "v" is the same release, not a 404 that falls through to a source build.
+echo "$GOOD  archive.tar.gz" > "$T/assets/sha256"
+rm -f "$T/assets/urls"
+MESH_VERSION=1.0.0 installs "pinned version without v"
+grep -q '/releases/download/v1.0.0/mesh-mcp-' "$T/assets/urls" || fail "pinned version: wrong URL"
+rm -f "$T/assets/urls"
+MESH_VERSION=v8.0.1 installs "pinned older version"
+grep -q '/releases/download/v8.0.1/mesh-mcp-' "$T/assets/urls" || fail "pinned older version: wrong URL"
+rm -f "$T/assets/urls"
+installs "default is the latest release"
+grep -q '/releases/latest/download/mesh-mcp-' "$T/assets/urls" || fail "default: wrong URL"

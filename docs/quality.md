@@ -1233,7 +1233,7 @@ order (641 MB), boot is slower here (19.0 s vs 15.3 s, different binary and root
 contract mix, 3 cold runs each, median checked against the `linux` section of `budgets-50k.json`;
 ~440 MB of corpus under `/tmp` on a runner with 86 GB free; the whole job took 3 min). Its
 calibration run was the one `workflow_dispatch`
-[36324854400](https://github.com/VictorAgahi/causalmesh/actions/runs/36324854400), on `513c34d`
+[36324854400](https://github.com/VictorAgahi/mesh-mcp/actions/runs/36324854400), on `513c34d`
 (before the 4.13 `smart_search` merge), runner load1 2.5–3.4:
 
 | variant | boot ms | peak RSS MB | p50 ms | p95 ms | reload ms | budget (1.3 × median) |

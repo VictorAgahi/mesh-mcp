@@ -1,7 +1,7 @@
 # CLAUDE.md — Claude Code Developer Directives for MeshMCP
 
 > **Project**: MeshMCP (version: `[workspace.package]` in `Cargo.toml`)  
-> **Repository**: `VictorAgahi/causalmesh`  
+> **Repository**: `VictorAgahi/mesh-mcp`  
 > **Environment**: stable Rust, MSRV 1.90 (`rust-version` in `Cargo.toml`; PR CI: Linux only; macOS and Windows weekly, non-blocking, in `platforms.yml`)
 
 ---

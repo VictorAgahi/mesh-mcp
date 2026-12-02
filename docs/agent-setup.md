@@ -132,7 +132,7 @@ Checklist, in this order:
 - **Docs**: `[engines.docs] paths` should point at real architecture/ADR folders.
 
 The full annotated reference:
-<https://github.com/VictorAgahi/causalmesh/blob/main/mesh-mcp.toml>.
+<https://github.com/VictorAgahi/mesh-mcp/blob/main/mesh-mcp.toml>.
 
 ---
 

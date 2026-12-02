@@ -68,7 +68,7 @@ Arguments, output formats and error handling: [docs/mcp-tools.md](docs/mcp-tools
 
 ## Installation
 
-**Prebuilt binaries (recommended).** `install.sh` downloads the rolling `latest` build of `main` for macOS
+**Prebuilt binaries (recommended).** `install.sh` downloads the latest tagged release (pin one with `MESH_VERSION=vX.Y.Z`) for macOS
 (arm64, x86-64), Linux x86-64 and Windows x86-64, and falls back to `cargo install` elsewhere:
 
 ```bash
@@ -86,9 +86,9 @@ mesh-mcp doctor                                   # config, roots, parsers, daem
 nothing, idempotent):
 
 ```bash
-git clone https://github.com/VictorAgahi/causalmesh.git
+git clone https://github.com/VictorAgahi/mesh-mcp.git
 cd /path/to/your/workspace
-/path/to/causalmesh/scripts/install_pilot.sh        # cargo build --release, then init after confirmation
+/path/to/mesh-mcp/scripts/install_pilot.sh        # cargo build --release, then init after confirmation
 ```
 
 It copies `mesh-mcp` and `meshd` into `~/.local/bin`, runs
