@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -317,6 +318,102 @@ class Main(unittest.TestCase):
 
     def test_unsafe_claude_arg_refused(self):
         self.assertEqual(self.main(["--claude-arg=--dangerously-skip-permissions"]), 3)
+
+
+class ChildShell(unittest.TestCase):
+    """The agent's shell does not depend on the operator's profile; the results file is out of its reach."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(os.path.realpath(self.tmp.name))
+        self.home = self.d / "home"
+        self.home.mkdir()
+        # the pilot's two failures, as an operator's zsh profile would cause them
+        (self.home / ".zshrc").write_text("alias cd=z\nsetopt EXTENDED_GLOB\n")
+        self.repo = self.d / "ws" / "repo"
+        self.repo.mkdir(parents=True)
+        for c in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]):
+            subprocess.run(["git", "-C", str(self.repo), *c], check=True, capture_output=True)
+        self.called = self.d / "called"
+        self.claude = self.d / "claude"
+        self.claude.write_text(FAKE_CLAUDE.format(py=sys.executable).replace(
+            "import json\n", f"import json, os\nopen({str(self.called)!r}, 'w').write(os.environ.get('CLAUDE_CODE_SHELL', 'unset'))\n", 1))
+        self.claude.chmod(0o755)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def env(self):
+        return run.child_env({**os.environ, "HOME": str(self.home)})
+
+    def test_probe_passes_under_child_env_whatever_the_zsh_profile(self):
+        ok, detail = run.shell_probe(self.env())
+        self.assertTrue(ok, detail)
+        p = subprocess.run(run.probe_cmd(self.env()["CLAUDE_CODE_SHELL"]), env=self.env(), capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("cd is a shell builtin", p.stdout)
+        self.assertIn("--include=*.nomatch", p.stdout.splitlines())
+
+    @unittest.skipUnless(shutil.which("zsh"), "no zsh")
+    def test_the_same_command_under_zsh_fails(self):  # negative control: the probe can fail
+        zsh = shutil.which("zsh")
+        p = subprocess.run(run.probe_cmd(zsh), env={**self.env(), "CLAUDE_CODE_SHELL": zsh}, capture_output=True, text=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertFalse(run.shell_probe({**self.env(), "CLAUDE_CODE_SHELL": zsh})[0])
+
+    def test_execute_gives_the_child_a_bash_shell(self):
+        row = run.execute(Execute.RUN, {"id": "T1", "prompt": "p", "repo": str(self.repo)}, args(str(self.claude)))
+        self.assertEqual(row["status"], "ok")
+        self.assertTrue(self.called.read_text().endswith("bash"), self.called.read_text())
+
+    def go(self, results, home=None, repo=None, tasks_extra=()):
+        tasks = self.d / "t.json"
+        tasks.write_text(json.dumps({"tasks": [{"id": "T1", "prompt": "p", "repo": str(repo or self.repo)}, *tasks_extra]}))
+        old, olde = sys.argv, dict(os.environ)
+        sys.argv = ["run.py", "--tasks", str(tasks), "--results", str(results), "--arms", "A", "--reps", "1", "--claude", str(self.claude),
+                    "--max-budget-usd", "1", "--execute"]
+        os.environ.update({"MESH_AB_APPROVED_RUNS": "9", "HOME": str(home or self.home)})
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return run.main()
+        finally:
+            sys.argv = old
+            os.environ.clear()
+            os.environ.update(olde)
+
+    def test_a_results_path_outside_the_parent_runs(self):  # the control of the refusals below
+        out = self.d / "elsewhere"
+        out.mkdir()
+        self.assertEqual(self.go(out / "r.jsonl"), 0)
+        self.assertTrue(self.called.exists())
+
+    def test_results_in_the_workspace_parent_or_the_repo_are_refused(self):
+        link = self.d / "link"
+        link.symlink_to(self.repo.parent)  # another spelling of the same directory (/tmp vs /private/tmp on macOS)
+        for results in (self.repo.parent / "r.jsonl", self.repo / "r.jsonl", link / "r.jsonl", link / "repo" / "sub" / "r.jsonl"):
+            self.assertEqual(self.go(results), 3, results)
+            self.assertFalse(self.called.exists())
+        self.assertIsNotNone(run.results_guard(self.repo.parent.parent / "ws" / "x.jsonl", [{"id": "T", "repo": str(self.repo)}]))
+        self.assertIsNone(run.results_guard(self.d / "ws2" / "x.jsonl", [{"id": "T", "repo": str(self.repo)}]))  # a sibling of the parent
+
+    def test_every_task_repository_is_guarded(self):
+        other = self.d / "other" / "repo2"
+        other.mkdir(parents=True)
+        self.assertEqual(self.go(self.d / "other" / "r.jsonl", tasks_extra=[{"id": "T2", "prompt": "p", "repo": str(other)}]), 3)
+        self.assertFalse(self.called.exists())
+
+    def test_a_profile_that_breaks_the_probe_exits_3_with_nothing_spent(self):
+        bad = self.d / "badhome"
+        bad.mkdir()
+        (bad / ".bashrc").write_text("shopt -s failglob\n")
+        self.assertFalse(run.shell_probe(run.child_env({**os.environ, "HOME": str(bad)}))[0])
+        out = self.d / "elsewhere"
+        out.mkdir()
+        self.assertEqual(self.go(out / "r.jsonl", home=bad), 3)
+        self.assertFalse(self.called.exists())
+        self.assertFalse((out / "r.jsonl").exists())
+        (bad / ".bashrc").write_text("shopt -s nullglob\n")  # the glob vanishes, exit status 0: the literal is what is checked
+        self.assertFalse(run.shell_probe(run.child_env({**os.environ, "HOME": str(bad)}))[0])
 
 
 if __name__ == "__main__":

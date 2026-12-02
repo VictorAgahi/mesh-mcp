@@ -21,6 +21,9 @@ usage:
            [--exclude-claude-md PATH ...] [--execute]
     run.py --selftest
 
+The child's shell: every `claude` call gets CLAUDE_CODE_SHELL=<bash> (see child_env); --execute first runs a shell probe
+and checks that --results is outside every task repository and its parent; either failing exits 3 with nothing spent.
+
 Tasks file (JSON, or the YAML subset of score_events.py; single-line prompts):
     {"tasks": [{"id": "T1", "prompt": "...", "repo": "/abs/path",
                 "commit": "<sha, optional>", "success_cmd": "<shell, optional>",
@@ -236,6 +239,49 @@ def prepare_repo(task, reset):
     return {name: prepare_one(ws / name, commit, reset) for name, commit in task["repos"].items()}
 
 
+def child_env(base=None):
+    """The environment of every `claude` call: the operator's own plus CLAUDE_CODE_SHELL=<bash>. The CLI keeps that
+    path when it contains bash or zsh and is executable (else SHELL), so the agent's Bash tool never runs under the
+    operator's zsh profile (`alias cd=z`, NOMATCH). Raises OSError when no bash is on PATH."""
+    env = dict(os.environ if base is None else base)
+    bash = shutil.which("bash", path=env.get("PATH"))
+    if not bash:
+        raise OSError("no bash on PATH")
+    env["CLAUDE_CODE_SHELL"] = bash
+    return env
+
+
+def probe_cmd(shell):
+    """What the CLI does at start (2.1.334): `<shell> -c -l`, then source ~/.<bash|zsh>rc; then the two things that broke the pilot."""
+    rc = "zsh" if "zsh" in os.path.basename(shell) else "bash"
+    return [shell, "-l", "-c", f'source "$HOME/.{rc}rc" 2>/dev/null; type cd; echo --include=*.nomatch']
+
+
+def shell_probe(env):
+    """(ok, detail): in the child's shell `cd` is the builtin and an unmatched glob reaches the command unchanged."""
+    shell = env.get("CLAUDE_CODE_SHELL", "")
+    try:
+        p = subprocess.run(probe_cmd(shell), env=env, capture_output=True, text=True, timeout=30,
+                           stdin=subprocess.DEVNULL, cwd=tempfile.gettempdir())
+    except (subprocess.SubprocessError, OSError) as e:
+        return False, f"{shell or 'no shell'}: {type(e).__name__}"
+    lines = p.stdout.splitlines()
+    ok = p.returncode == 0 and any("cd is a shell builtin" in l for l in lines) and "--include=*.nomatch" in lines
+    return ok, f"{shell}: " + ("ok" if ok else f"exit {p.returncode}, stdout {p.stdout.strip()[:120]!r}, stderr {p.stderr.strip()[:120]!r}")
+
+
+def results_guard(results, tasks):
+    """Refusal text when `results` sits in a task repository or in its parent (the agent can list a sibling file), else
+    None. Compared on realpath, so /tmp and /private/tmp, or a symlink spelling, are the same place."""
+    res = Path(os.path.realpath(results))
+    for t in tasks:
+        repo = Path(os.path.realpath(t["repo"]))
+        for root in (repo, repo.parent):
+            if res.is_relative_to(root):
+                return f"--results {res} is inside {root} (task {t['id']}): the agent under test can list it"
+    return None
+
+
 def _text(x):
     return x.decode("utf-8", "replace") if isinstance(x, bytes) else (x or "")
 
@@ -265,7 +311,7 @@ def execute(run, task, args):
     with tempfile.TemporaryDirectory(prefix="ab-") as workdir:
         try:
             p = subprocess.run(claude_cmd(run["arm"], args, task, workdir), cwd=task["repo"], capture_output=True,
-                               text=True, timeout=args.timeout, stdin=subprocess.DEVNULL)
+                               text=True, timeout=args.timeout, stdin=subprocess.DEVNULL, env=child_env())
             result, tools, have = parse_output(p.stdout)
             row.update(row_from(run, result, tools, have))
             row["outside_paths"] = outside_paths(p.stdout, task["repo"], task.get("repos") or ())
@@ -328,6 +374,8 @@ def selftest():
     assert unsafe_claude_args(["--allowedTools", "Read", "Bash(git:*)"]) and unsafe_claude_args(["--permission-mode=acceptEdits"])
     assert unsafe_claude_args(["--settings", "x.json"]) and unsafe_claude_args(["--settings=x.json"])
     assert not unsafe_claude_args(["--permission-mode", "plan", "--allowedTools", "Read", "--max-turns", "5"])
+    assert child_env({"PATH": os.environ["PATH"]})["CLAUDE_CODE_SHELL"].endswith("bash")
+    assert results_guard("/x/ws/r.jsonl", [{"id": "T", "repo": "/x/ws/repo"}]) and not results_guard("/x/other/r.jsonl", [{"id": "T", "repo": "/x/ws/repo"}])
     print("selftest ok")
 
 
@@ -387,6 +435,14 @@ def main():
         with tempfile.TemporaryDirectory(prefix="ab-") as w:
             print("example command (arm of the first run): " + " ".join(
                 repr(c) if " " in c else c for c in claude_cmd(todo[0]["arm"], args, tasks[todo[0]["task"]], w)))
+    refusal = results_guard(args.results, tasks.values())
+    try:
+        env = child_env()
+        probe_ok, probe_detail = shell_probe(env)
+    except OSError as e:
+        probe_ok, probe_detail = False, str(e)
+    print(f"results path: {os.path.realpath(args.results)} ({'ok' if not refusal else 'REFUSED: ' + refusal})")
+    print(f"shell probe: {'ok' if probe_ok else 'FAILED'} ({probe_detail})")
     if not args.execute:
         print("dry run: nothing executed (pass --execute and set MESH_AB_APPROVED_RUNS to run)")
         return 0
@@ -396,6 +452,9 @@ def main():
     approved = os.environ.get("MESH_AB_APPROVED_RUNS", "")
     if not approved.isdigit() or int(approved) < len(todo):
         print(f"refused: set MESH_AB_APPROVED_RUNS=<N> with N >= {len(todo)} (got {approved or 'unset'})", file=sys.stderr)
+        return 3
+    if refusal or not probe_ok:
+        print(f"refused: {refusal or 'shell probe failed (see README: the child shell)'}", file=sys.stderr)
         return 3
     with open(args.results, "a") as out:
         for i, run in enumerate(todo, 1):

@@ -1,0 +1,1 @@
+- `scripts/bench/agent-ab/run.py` starts every `claude -p` with `CLAUDE_CODE_SHELL=<bash>` so the agent's Bash tool no longer inherits the operator's zsh profile (`alias cd=z`, NOMATCH), probes that shell before `--execute`, and refuses a `--results` path inside a task repository or its parent (exit 3, nothing spent). No behaviour change of the product.
