@@ -12,11 +12,12 @@ Re-run on 2026-12-02, macOS: `make verify TARGET=<name>`, two byte-identical run
 
 ## `trace_flow` response size, same 40 chains
 
-Re-run on 2026-12-02, macOS: `python3 scripts/golden/response_sizes.py <release mesh-mcp>`, two identical runs.
+Re-run on 2026-12-02 after #183 (sprint 4: already traced blocks no longer repeated), unchanged by #182, macOS:
+`python3 scripts/golden/response_sizes.py <release mesh-mcp>`. Run it without `-I`: it imports `score_events` from its own folder.
 
 | total bytes | median | max |
 | --: | --: | --: |
-| 70955 | 1702 | 3834 |
+| 66446 | 1633 | 3115 |
 
 ## Zero-config recall, unseen repositories (production sites)
 
