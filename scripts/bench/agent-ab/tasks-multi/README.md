@@ -1,11 +1,12 @@
-# Multi-repository A/B task set (frozen before any run)
+# Multi-repository A/B task set (frozen before any run; M3, M4 added for backlog 14)
 
 Two read-only questions whose answer needs several repositories of one workspace, judged by exact set equality
 (`tasks.py check`; a partial answer fails). Truth: sources read and searched at the pinned commit, without mesh-mcp.
-**No campaign has been run.** `tasks-9.0/` is a separate frozen set and is not touched.
+The level 2 pilot of M1 and M2 is in `RESULTS.md`. `tasks-9.0/` is a separate frozen set and is not touched.
 
-These two tasks are the level 2 pilot set of `docs/dev/vision.md` (`--arms C --reps 3` = 6 runs, instructions arm,
-no tool named in a prompt; the measure is whether the agent called MeshMCP). Level 3 can reuse them.
+M1 and M2 are the level 2 pilot set of `docs/dev/vision.md` (`--arms C --reps 3` = 6 runs, instructions arm,
+no tool named in a prompt; the measure is whether the agent called MeshMCP). Level 3 can reuse them. M3 and M4 are the
+same two questions asked by behaviour, naming no event class (backlog 14, below); `prepare --tasks` picks the set.
 
 ## Workspace and limits
 
@@ -116,6 +117,24 @@ and registers handlers by `typeof(T).Name`, `EventBus/Extensions/EventBusBuilder
 MeshMCP guess (reading only): class declarations are ordinary symbols, but the subscribe and publish sites go through
 the unread typed bus (L07), so a complete answer may need a text search to finish.
 
+### M3, M4: the same questions, naming no event class (backlog 14)
+
+The level 2 pilot (`RESULTS.md`) went straight to `grep` on the class name each prompt gave. M3 is M1 and M4 is M2,
+with the same expected answers (asserted by `selftest`), asked by behaviour: M3 starts from "the background order
+processor has just decided that the grace period of an order is over" (`OrderProcessor/Services/GracePeriodManagerService.cs:56,60`,
+the start of M1), M4 asks about "the integration event that the ordering service publishes once it has recorded an
+order as paid" (`Ordering.API/Application/DomainEventHandlers/OrderStatusChangedToPaidDomainEventHandler.cs:32`, the
+only one: `PaymentProcessor` publishes the payment result, not the paid status). `selftest` fails if a prompt of M3 or
+M4 spells a CamelCase identifier of three or more words (a class name or its stem), other than the answer-format
+placeholders (a heuristic: a two-word stem, an `I` prefix or snake_case would pass it). M4 drops M2's last sentence
+about look-alike class names, which named no class but pointed at one, and adds "Domain events do not count" (the paid
+domain event is raised in `Ordering.Domain`). M3 drops M1's two repository names in brackets; both are excluded by
+description, so the expected set is the same. Plain words stay greppable ("grace period", "paid" reach the classes in
+one search): a pilot where MeshMCP is still not called is read with that in mind.
+
+Run M3 and M4 in a fresh workspace directory whose parent holds no M1/M2 file: the pilot directory's `results.jsonl`,
+`campaign.log` and `tasks.json` name the classes and hold M2's answer, which is M4's.
+
 ## Re-deriving blind
 
 `git -C <eShop clone> grep -n -E 'AddSubscription<|PublishAsync|AddAndSaveEventAsync|PublishThroughEventBusAsync' 3c6e531a6063676ece317644f72172fb42a935b3 -- src`
@@ -125,11 +144,13 @@ lists every subscription and publication; the rest is following the handlers nam
 
 ```bash
 python3 tasks.py selftest
-python3 tasks.py prepare ~/bench-ws/ab-multi        # refuses an existing ~/bench-ws/ab-multi/eshop
-python3 ../run.py --tasks ~/bench-ws/ab-multi/tasks.json --arms C --reps 3 --routing-file ~/bench-ws/ab-multi/routing.md \
-  --exclude-claude-md "$HOME/.claude/**" --results ~/bench-ws/ab-multi/results.jsonl --mesh-binary PATH/mesh-mcp \
-  --mesh-config ~/bench-ws/ab-multi/cfg/eshop.toml --model MODEL --max-budget-usd 1 --reset-worktree \
-  --claude-arg=--setting-sources --claude-arg=project,local --claude-arg=--allowedTools --claude-arg=mcp__mesh-mcp
+WS=~/bench-ab14                                        # fresh; M1 M2 by default, --tasks M3 M4 for backlog 14
+python3 tasks.py prepare $WS --tasks M3 M4             # refuses an existing $WS/eshop
+mkdir -p ~/bench-results/ab14                          # outside the workspace's parent (run.py refuses it there)
+python3 ../run.py --tasks $WS/tasks.json --arms C --reps 3 --routing-file $WS/routing.md \
+  --exclude-claude-md "$HOME/.claude/**" --results ~/bench-results/ab14/results.jsonl --mesh-binary PATH/mesh-mcp \
+  --mesh-config $WS/cfg/eshop.toml --model MODEL --max-budget-usd 1 --reset-worktree \
+  --claude-arg=--allowedTools --claude-arg=mcp__mesh-mcp
 ```
 
 That is a dry run (6 runs). A paid run also needs `--execute`, the user's approval and `MESH_AB_APPROVED_RUNS=<N>`.
