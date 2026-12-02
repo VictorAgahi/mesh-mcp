@@ -468,8 +468,8 @@ fn agent_guidance(for_claude_code: bool, team_skill: bool) -> String {
         "{GUIDANCE_BEGIN}
 ## Cross-repository questions: MeshMCP
 
-This workspace is indexed by MeshMCP (MCP server `mesh-mcp`). For these questions the graph answers across
-every indexed root; check what matters with your usual read and search tools:
+This workspace is indexed by MeshMCP (MCP server `mesh-mcp`). For these questions the graph searches
+every indexed root at once; check what matters with your usual read and search tools:
 
 - What does this event, route or handler trigger, who reacts to it, and what ends up publishing this event? → `trace_flow`, `analyze_impact` (flat producer and consumer list)
 - Who calls this RPC, which handler serves it, does this `.proto` change break it? → `analyze_grpc`
@@ -488,7 +488,7 @@ For an exact identifier (an enum value, a class name), plain text search is stil
         text.push_str(
             "
 In Claude Code these tools load on demand: `ToolSearch` with
-`select:mcp__mesh-mcp__find_dependents,mcp__mesh-mcp__analyze_impact,mcp__mesh-mcp__analyze_grpc,mcp__mesh-mcp__trace_flow`.
+`select:mcp__mesh-mcp__find_dependents,mcp__mesh-mcp__analyze_impact,mcp__mesh-mcp__analyze_grpc,mcp__mesh-mcp__trace_flow,mcp__mesh-mcp__diff_mesh`.
 ",
         );
     }
@@ -897,9 +897,14 @@ mod tests {
         for text in [&first, &agents] {
             let question =
                 text.find("What does this event, route or handler trigger, who reacts to it");
-            let tool = text.find("`trace_flow`");
+            let tool = crate::tools::ToolRegistry::list_tools()
+                .as_array()
+                .expect("tools array")
+                .iter()
+                .filter_map(|t| text.find(t["name"].as_str().expect("name")))
+                .min();
             assert!(
-                question.is_some() && question < tool,
+                question.is_some() && tool.is_some() && question < tool,
                 "the routing text must open with the question, not a tool name: {text}"
             );
         }

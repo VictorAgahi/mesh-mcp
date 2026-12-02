@@ -143,8 +143,8 @@ pub async fn run_refusing_server(
 /// an opaque tool's claim"). The routing agents did follow lives in the project's `CLAUDE.md` /
 /// `AGENTS.md`, written by `mesh-mcp init --write-ide-config`.
 pub const MCP_SERVER_INSTRUCTIONS: &str = "\
-MeshMCP answers cross-repository questions from a static graph of packages, gRPC contracts and event flows (14 languages). When your question is one of these, ask it first, then verify what matters with your usual tools:
-- What does this event, route or handler trigger, who reacts to it, and what ends up publishing this event? `trace_flow` (hop by hop), `analyze_impact` (flat list of producers and consumers, what breaks if it changes).
+MeshMCP answers cross-repository questions from a static graph of packages, gRPC contracts and event flows (declarations in 14 languages). When your question is one of these, ask it first, then verify what matters with your usual tools:
+- What does this event, route or handler trigger, who reacts to it, and what ends up publishing this event? `trace_flow` (hop by hop), `analyze_impact` (flat list of an event's producers and consumers; for a route, its handler only).
 - Who calls this RPC, which handler serves it, does this .proto change break the wire format? `analyze_grpc` (`find_dependents` is for imports and symbol usage, not RPC callers).
 - Who imports or uses this package, module or symbol? `find_dependents`.
 - What does my branch change in the mesh, and what will it break? `diff_mesh`.
@@ -154,7 +154,7 @@ MeshMCP answers cross-repository questions from a static graph of packages, gRPC
 For an exact identifier (an enum value, a class name), plain grep is fine.
 
 In clients that defer MCP tool schemas (such as Claude Code), load them with:
-  ToolSearch select:mcp__mesh-mcp__find_dependents,mcp__mesh-mcp__analyze_impact,mcp__mesh-mcp__analyze_grpc,mcp__mesh-mcp__trace_flow
+  ToolSearch select:mcp__mesh-mcp__find_dependents,mcp__mesh-mcp__analyze_impact,mcp__mesh-mcp__analyze_grpc,mcp__mesh-mcp__trace_flow,mcp__mesh-mcp__diff_mesh
 
 READING RESULTS: every row carries a path:line you can open to check it. A 0 means no literal call site in any indexed root. 'Not statically resolved' (no producer or consumer found) is not absence: the name may be built at runtime (registry, config, template string) or live in an unindexed root. A claim of absence (\"never called\", \"no producer\") needs a query across ALL roots with the tool that matches the question. Rows marked 'heuristic' or 'ambiguous', and notes about unresolved, dynamic or depth-limited hops, are worth a targeted check.";
 
@@ -395,10 +395,16 @@ mod tests {
             first.contains("What does this event, route or handler trigger, who reacts to it"),
             "{first}"
         );
+        let first_tool = ToolRegistry::list_tools()
+            .as_array()
+            .expect("tools array")
+            .iter()
+            .filter_map(|t| instructions.find(t["name"].as_str().expect("name")))
+            .min()
+            .expect("a tool name");
         assert!(
-            instructions.find("What does this event").expect("question")
-                < instructions.find("`trace_flow`").expect("tool"),
-            "the first question must come before the first tool name"
+            instructions.find("What does this event").expect("question") < first_tool,
+            "the first question must come before any tool name"
         );
         // 7.0.19: no wording that tells the agent not to verify.
         for banned in [
@@ -411,23 +417,39 @@ mod tests {
         }
     }
 
-    /// 9.0 ticket 61: a tool description opens with the question the agent has, not a label.
+    /// 9.0 ticket 61: a tool description opens with the question the agent has, not a label:
+    /// one sentence that starts with a question word, names no tool and has no `:` or `;`.
     #[test]
     fn every_tool_description_opens_with_a_question() {
         let tools = ToolRegistry::list_tools();
-        for tool in tools.as_array().expect("tools array") {
-            if tool["name"]
-                .as_str()
-                .is_some_and(|n| n.starts_with("test_"))
-            {
+        let tools = tools.as_array().expect("tools array");
+        let names: Vec<&str> = tools
+            .iter()
+            .map(|t| t["name"].as_str().expect("name"))
+            .collect();
+        let question_words = [
+            "What", "Which", "Who", "Where", "How", "Does", "Is", "Are", "Do", "Can", "When",
+        ];
+        for tool in tools {
+            let name = tool["name"].as_str().expect("name");
+            if name.starts_with("test_") {
                 continue;
             }
             let description = tool["description"].as_str().expect("description");
             let opening = description.split_inclusive('?').next().expect("opening");
+            assert!(opening.ends_with('?'), "{name}: no question: {opening}");
             assert!(
-                opening.ends_with('?') && !opening.contains(". "),
-                "{} must open with a question, got: {opening}",
-                tool["name"]
+                !opening.contains([':', ';']) && !opening.contains(". "),
+                "{name}: the opening is a label or several sentences: {opening}"
+            );
+            assert!(
+                names.iter().all(|n| !opening.contains(n)),
+                "{name}: the opening names a tool: {opening}"
+            );
+            let first = opening.split_whitespace().next().expect("first word");
+            assert!(
+                question_words.contains(&first),
+                "{name}: must start with a question word, got {first}"
             );
         }
     }
