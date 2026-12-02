@@ -202,7 +202,11 @@ impl ConfigValues {
         let origins = self.scoped.get(key)?;
         let rooted: Vec<(&Path, &CompactStr, bool)> = origins
             .iter()
-            .filter_map(|(f, v, w)| Some((application_root(f)?, v, *w)))
+            .filter_map(|(f, v, w)| {
+                // A relative path leaves an empty root, which would own every site.
+                let root = application_root(f).filter(|r| !r.as_os_str().is_empty())?;
+                Some((root, v, *w))
+            })
             .collect();
         let depth = |root: &Path| root.components().count();
         let (tier_root, _, _) = rooted
@@ -223,6 +227,25 @@ impl ConfigValues {
             for (_, value, _) in rooted.iter().filter(|(r, _, w)| !*w && same_tree(r)) {
                 if !out.iter().any(|(v, _)| *v == *value) {
                     out.push((value, true));
+                }
+            }
+        }
+        // A strong value of a file inside the winning root that does not own the site (a sibling
+        // module, a deployment folder) may be the real one: no longer exact.
+        let nearby: Vec<&CompactStr> = rooted
+            .iter()
+            .filter(|(r, v, w)| {
+                !*w && !site.starts_with(r)
+                    && r.starts_with(tier_root)
+                    && !out.iter().any(|(o, _)| o == v)
+            })
+            .map(|(_, v, _)| *v)
+            .collect();
+        if !nearby.is_empty() {
+            out.iter_mut().for_each(|(_, w)| *w = true);
+            for v in nearby {
+                if !out.iter().any(|(o, _)| *o == v) {
+                    out.push((v, true));
                 }
             }
         }
@@ -1234,6 +1257,57 @@ mod tests {
         let at = |dir| topics(v.resolve_at("${t}", Some(Path::new(dir))));
         assert_eq!(at("/w/a/src/main/java"), [("alpha".into(), false)]);
         assert_eq!(at("/w/b/src/main/java"), [("beta".into(), false)]);
+    }
+
+    #[test]
+    fn a_nearer_configuration_that_does_not_own_the_site_makes_the_owner_weak() {
+        let at = |v: &ConfigValues, dir| {
+            let mut got = topics(v.resolve_at("${t}", Some(Path::new(dir))));
+            got.sort();
+            got
+        };
+        // (a) a sibling module of the site sets another value than the root file.
+        let v = values(&[
+            ("/w/application.properties", props("t=root")),
+            (
+                "/w/a/a-boot/src/main/resources/application.properties",
+                props("t=alpha"),
+            ),
+        ]);
+        let both = [("alpha".into(), true), ("root".into(), true)];
+        assert_eq!(at(&v, "/w/a/a-web/src/main/java/p"), both);
+        // The sibling's own site is owned by it alone.
+        assert_eq!(
+            at(&v, "/w/a/a-boot/src/main/java/p"),
+            [("alpha".into(), false)]
+        );
+        // (b) a deployment folder inside the owner's tree.
+        let v = values(&[
+            ("/w/a/application.properties", props("t=alpha")),
+            ("/w/a/sub/deploy/app.properties", props("t=sub")),
+        ]);
+        assert_eq!(
+            at(&v, "/w/a/sub/src/main/java"),
+            [("alpha".into(), true), ("sub".into(), true)]
+        );
+        // A template inside the tree is no evidence against the owner's value.
+        let v = values(&[
+            ("/w/a/application.properties", props("t=alpha")),
+            ("/w/a/sub/.env.example", from_dotenv("t=tmpl", true)),
+            ("/w/b/application.properties", props("t=beta")),
+        ]);
+        assert_eq!(at(&v, "/w/a/sub/src"), [("alpha".into(), false)]);
+    }
+
+    #[test]
+    fn a_relative_configuration_path_owns_no_site() {
+        let v = values(&[
+            ("application.properties", props("t=a")),
+            ("b/application.properties", props("t=b")),
+        ]);
+        let mut got = topics(v.resolve_at("${t}", Some(Path::new("x/src"))));
+        got.sort();
+        assert_eq!(got, [("a".into(), true), ("b".into(), true)]);
     }
 
     #[test]
