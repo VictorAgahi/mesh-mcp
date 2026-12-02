@@ -72,7 +72,7 @@ Arguments, output formats and error handling: [docs/mcp-tools.md](docs/mcp-tools
 (arm64, x86-64), Linux x86-64 and Windows x86-64, and falls back to `cargo install` elsewhere:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/VictorAgahi/causalmesh/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/VictorAgahi/mesh-mcp/main/install.sh | bash
 ```
 
 **Connect an agent:**

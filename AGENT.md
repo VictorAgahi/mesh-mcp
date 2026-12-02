@@ -65,7 +65,6 @@ causalmesh/
 ├── install.sh                 # prebuilt-binary installer (GitHub releases)
 ├── scripts/                   # install_pilot.sh, determinism.sh, golden/, bench/, test_git_storm.sh
 ├── deploy/                    # systemd unit, launchd plist
-├── bin/mesh-mcp.js            # npm runner (downloads a release binary)
 ├── docs/                      # architecture, tools, governance, quality (measurements), benchmarks
 └── crates/
     ├── mesh-core/src/         # types, contracts (graph), state (snapshot), security (jail),

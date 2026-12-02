@@ -1,0 +1,50 @@
+# Backlog
+
+Ranked: take from the top. MUST = needed for 1.0.0 (criteria in [`vision.md`](vision.md)). A new MUST replaces work of
+the same size. Defects not reproduced since they were written are marked `repro first`. Site counts for `Lnn` rows come
+from [`../eda-known-limits.md`](../eda-known-limits.md) (16-repository run, older than the current readers).
+
+## MUST
+
+| # | item | why |
+| --: | :-- | :-- |
+| 1 | `trace_flow` states false limits: "hop limit (2000)" not reached, "Depth limit reached: 0" | never false (sprint 1) |
+| 2 | `trace_flow` labels: `produce >` on a NATS wildcard; consume site is the method line, so 36% of proof lines miss the topic | never false (sprint 1) |
+| 3 | False path through `event-bus:1`; duplicated rows for one site (L20) | never false (sprint 1) |
+| 4 | Compact `trace_flow`: distinct step sequences, file table, one proof line per step, limits stated (reuse the `p9/49-ask-mesh` prototype and its query set) | R5; one trace reached 47 KB |
+| 5 | Precision: an email address read as a topic (L19), Spring lifecycle events (L18) | never false |
+| 6 | Multi-repository agent tasks, truth established without MeshMCP | blocks level 2, level 3, R9 |
+| 7 | Rewrite the product instructions around the question ("what does X trigger, who reacts") | tool called 0/18 unprompted |
+| 8 | Recall: type registrations (`AddSubscription<E,H>`, `SubscribeToIntegrationEvent<T>`, `IConsumer<T>`) (L07, L08) | about 39 sites, T1 |
+| 9 | Recall: wrapper inference through the call graph, confidence heuristic (L12, L17) | about 24 sites, T1 |
+| 10 | R8: installs on 8.0.1 versus a 1.0.0; install script and tags; `releases/latest` serves the tagged v8.0.1 although README and SETUP say rolling build of `main`; the old repository name `VictorAgahi/causalmesh` is still in docs and `Cargo.toml` | release |
+| 11 | Flaky `meshd` test `never_cross_talk` (2 of 8) | R1 |
+| 12 | `platforms.yml` has never run | R1 |
+
+## SHOULD
+
+- Recall: framework pattern packs detected from manifests: Eventuate Tram (L03, 52), Debezium, SmallRye, Pulsar,
+  Camel (L13, 30), Kafka Streams rest (L02, 23), Dapr (L10, 21), Wolverine (L09, 14).
+- `doctor` suggests patterns for messaging-looking code nothing matched.
+- Name resolution (constants, enums, config) (L16): 70% of missed development sites have no literal name.
+- PreToolUse hook on text search when the pattern is an indexed event: reminds, never blocks; watch latency.
+- One small always-loaded tool (client support not verified).
+- A nearer non-Celery `config.py` does not shadow a farther one.
+- Health counters accumulate across reloads (`repro first`).
+- `trace_flow` has no `declared_gap_note`; `files_const_capped` counted, never shown; an `analyze_impact` end note
+  can be cut by the 48 KB cap (all `repro first`).
+
+## COULD
+
+- `analyze_grpc` misses the Node server of CurrencyService.
+- vendure events carry the wrong broker label; imported constant `QUEUE_NAME` reported as `queue_name`.
+- Python producer reported on the function line.
+- Kotlin Axon handlers fall back to same-file hops; MediatR `AddDomainEvent` counted without a package reference.
+- Short answers for the other tools; more useful empty answers.
+- WebSocket, SSE and notification outputs are not modelled (grep only, not verified).
+- Library precision judged on 38 sites only; truth scanner gaps listed in `scripts/bench/eda/results/FRESH.md`.
+
+## Housekeeping
+
+- `p9/49-ask-mesh` (prototype, gate 3 results) exists only on this machine: push or drop.
+- Old worktrees, branches and `stash@{0}`: review, then remove.
