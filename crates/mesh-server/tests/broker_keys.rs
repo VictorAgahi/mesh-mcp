@@ -2,6 +2,8 @@
 
 //! 9.0 T7: broker-qualified topic keys through the tools, on `examples/eda/multi-broker`.
 
+mod common;
+
 use mesh_core::{expand_roots, AppState, AuditLogger, BackgroundRescanEngine, Config};
 use mesh_server::tools::ToolRegistry;
 use serde_json::{json, Value};
@@ -45,10 +47,7 @@ async fn call(state: &Arc<AppState>, tool: &str, args: Value) -> String {
         .await
         .expect("tool call");
     assert_eq!(res["isError"], json!(false), "{res}");
-    res["content"][0]["text"]
-        .as_str()
-        .expect("text")
-        .to_string()
+    common::plain(res["content"][0]["text"].as_str().expect("text"))
 }
 
 const FIXTURE: &str = "examples/eda/multi-broker";

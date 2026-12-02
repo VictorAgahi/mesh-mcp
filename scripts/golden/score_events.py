@@ -511,9 +511,24 @@ def match_hops(golden_hops, calls):
 PATH_LINE_RE = re.compile(r"([A-Za-z0-9_@.\-/\\]+\.[A-Za-z0-9]+):(\d+)(?:[-:]\d+)?")
 
 
+FILE_TABLE_RE = re.compile(r"^F(\d+) (.+)$", re.M)
+FILE_TAG_RE = re.compile(r"(?<![\w./\\-])F(\d+):(\d+)")
+
+
+def expand_file_tags(answer):
+    """trace_flow (9.x) writes a place as `F3:12` and lists each file once (`F3 [root ]path`, under
+    `Files:`). The tags are numbered over the whole trace, so the tables of all the pages of one
+    answer agree: write every `F<n>:<line>` out as `path:line` before the places are read. An
+    answer without a table (analyze_impact, older trace_flow) is returned unchanged."""
+    table = {int(n): rest.rsplit(" ", 1)[-1] for n, rest in FILE_TABLE_RE.findall(answer)}
+    if not table:
+        return answer
+    return FILE_TAG_RE.sub(lambda m: f"{table[int(m.group(1))]}:{m.group(2)}" if int(m.group(1)) in table else m.group(0), answer)
+
+
 def extract_occurrences(answer):
     """Ordered (path, line) occurrences of a Markdown answer."""
-    return [(m.group(1).replace("\\", "/"), int(m.group(2))) for m in PATH_LINE_RE.finditer(answer)]
+    return [(m.group(1).replace("\\", "/"), int(m.group(2))) for m in PATH_LINE_RE.finditer(expand_file_tags(answer))]
 
 
 def chain_traced(steps, occurrences):

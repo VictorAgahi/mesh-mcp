@@ -3,6 +3,8 @@
 //! 9.0 T3: `trace_flow` on the committed fixtures, and its agreement with
 //! `analyze_impact` past depth 1 (both run the chain engine of `contracts::flow`).
 
+mod common;
+
 use mesh_core::{expand_roots, AppState, AuditLogger, BackgroundRescanEngine, Config};
 use mesh_server::tools::ToolRegistry;
 use serde_json::{json, Value};
@@ -62,28 +64,76 @@ fn matrix_sites(text: &str) -> BTreeSet<(String, String)> {
         .collect()
 }
 
-/// `(role, path:line)` of the consume / produce steps of a trace, plus the
-/// consumers its "Depth limit reached" note names (reached, not expanded).
+/// `(role, path:line)` of the consume / produce steps of a trace, plus the consumers its "Depth
+/// limit reached" note names (reached, not expanded). Read from the text with its places written
+/// out (`common::plain`); a hop that repeats a sequence (`= S2: place | place`) takes the roles of
+/// the steps that sequence printed.
 fn trace_sites(text: &str) -> BTreeSet<(String, String)> {
+    let text = common::plain(text);
     let mut out: BTreeSet<(String, String)> = text
         .lines()
         .filter(|l| l.starts_with("**Depth limit reached**"))
         .flat_map(|l| l.split("(`").skip(1).filter_map(|x| x.split('`').next()))
         .filter_map(|loc| Some(("consumer".to_string(), loc.rsplit(' ').next()?.to_string())))
         .collect();
-    out.extend(text.lines().filter_map(|l| {
-        let (_, rest) = l.split_once(". ")?;
-        let role = if rest.starts_with("consume ") {
-            "consumer"
-        } else if rest.starts_with("produce ") {
-            "producer"
-        } else {
-            return None;
+    let mut roles: std::collections::HashMap<String, Vec<Option<&str>>> = Default::default();
+    let mut current: Option<String> = None;
+    let site = |place: &str| -> String {
+        let at = place
+            .trim_start_matches('`')
+            .split('`')
+            .next()
+            .unwrap_or("");
+        at.rsplit(' ').next().unwrap_or("").to_string()
+    };
+    for l in text.lines() {
+        if let Some(rest) = l.strip_prefix("### Hop ") {
+            current = rest
+                .rsplit_once(" S")
+                .filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit()))
+                .map(|(_, n)| format!("S{n}"));
+            if let Some(c) = &current {
+                roles.insert(c.clone(), Vec::new());
+            }
+            continue;
+        }
+        if let (true, Some((_, tail))) = (l.starts_with("Hop "), l.split_once(" = S")) {
+            let (n, places) = tail.split_once(": ").unwrap_or(("", ""));
+            let places = places.split(" -> ").next().unwrap_or("");
+            for (k, place) in places.split(" | ").enumerate() {
+                let role = roles
+                    .get(&format!("S{n}"))
+                    .and_then(|r| r.get(k))
+                    .copied()
+                    .flatten();
+                if let Some(role) = role {
+                    out.insert((role.to_string(), site(place)));
+                }
+            }
+            continue;
+        }
+        let Some((num, rest)) = l.split_once(". ") else {
+            continue;
         };
-        let at = rest.split(" at `").nth(1)?.split('`').next()?;
+        if num.is_empty() || !num.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let role = if rest.starts_with("consume ") {
+            Some("consumer")
+        } else if rest.starts_with("produce ") {
+            Some("producer")
+        } else {
+            None
+        };
+        if let Some(c) = &current {
+            roles.entry(c.clone()).or_default().push(role);
+        }
+        let (Some(role), Some(at)) = (role, rest.split(" at `").nth(1)) else {
+            continue;
+        };
         // A multi-root answer prefixes the root label (`svc/a main.ts:3`): the matrix has a Root column.
-        Some((role.to_string(), at.rsplit(' ').next()?.to_string()))
-    }));
+        out.insert((role.to_string(), site(at)));
+    }
     out
 }
 
@@ -147,12 +197,14 @@ async fn analyze_impact_agrees_with_trace_flow_on_the_fixtures() {
 #[tokio::test]
 async fn layered_ts_forward_and_reverse_chains() {
     let state = state_for("examples/eda/layered-ts");
-    let forward = call(
-        &state,
-        "trace_flow",
-        json!({ "target": "POST /orders", "event_depth": 5 }),
-    )
-    .await;
+    let forward = common::plain(
+        &call(
+            &state,
+            "trace_flow",
+            json!({ "target": "POST /orders", "event_depth": 5 }),
+        )
+        .await,
+    );
     // Route -> order service -> inventory -> publisher -> stock.reserved -> shipping -> ...
     let order = [
         "src/order.controller.ts:9",
@@ -172,12 +224,14 @@ async fn layered_ts_forward_and_reverse_chains() {
         pos += at;
     }
     assert!(forward.contains("[injected_field, ambiguous]"), "{forward}");
-    let reverse = call(
-        &state,
-        "trace_flow",
-        json!({ "target": "stock.reserved", "direction": "reverse" }),
-    )
-    .await;
+    let reverse = common::plain(
+        &call(
+            &state,
+            "trace_flow",
+            json!({ "target": "stock.reserved", "direction": "reverse" }),
+        )
+        .await,
+    );
     assert!(
         reverse.contains("called by `OrderService.place`"),
         "{reverse}"
@@ -224,7 +278,8 @@ async fn trace_flow_rejects_unknown_fields_and_says_no_entry() {
 #[tokio::test]
 async fn layered_go_chain_through_constructor_anchored_sites() {
     let state = state_for("examples/eda/layered-go");
-    let text = call(&state, "trace_flow", json!({ "target": "orders.placed" })).await;
+    let text =
+        common::plain(&call(&state, "trace_flow", json!({ "target": "orders.placed" })).await);
     let mut pos = 0;
     for loc in [
         "consumer.go:14",
@@ -455,7 +510,7 @@ async fn trace_flow_names_the_service_of_every_step() {
             )],
         ),
     ]);
-    let text = call(&state, "trace_flow", json!({ "target": "in.topic" })).await;
+    let text = common::plain(&call(&state, "trace_flow", json!({ "target": "in.topic" })).await);
     assert!(
         text.contains("consume `in.topic` at `paiement main.ts:1`"),
         "{text}"
@@ -484,7 +539,7 @@ async fn trace_flow_single_root_keeps_the_plain_location() {
             "subscribe('q', ['in.topic'], onIn);\nfunction onIn() {\n  publish('mid.topic', 1);\n}\n",
         )],
     )]);
-    let text = call(&state, "trace_flow", json!({ "target": "in.topic" })).await;
+    let text = common::plain(&call(&state, "trace_flow", json!({ "target": "in.topic" })).await);
     assert!(text.contains("consume `in.topic` at `main.ts:1`"), "{text}");
     // No group in this answer: the legend of the grouped blocks is not printed.
     assert!(!text.contains("same-file guess"), "{text}");
@@ -523,12 +578,14 @@ async fn analyze_impact_lists_the_wildcard_consumer_of_a_concrete_subject() {
     assert!(text.contains("row(s) are linked by a wildcard"), "{text}");
     assert!(!text.contains("orders.*"), "{text}");
     // The same subscription is an entry of trace_flow on the subject.
-    let trace = call(
-        &state,
-        "trace_flow",
-        json!({ "target": "kitchen.accepted" }),
-    )
-    .await;
+    let trace = common::plain(
+        &call(
+            &state,
+            "trace_flow",
+            json!({ "target": "kitchen.accepted" }),
+        )
+        .await,
+    );
     assert!(trace.contains("at `dispatch main.ts:1`"), "{trace}");
 }
 
@@ -559,7 +616,7 @@ async fn same_file_guesses_are_one_block_per_consume_site() {
         ("hub", &[("main.ts", SWITCH_HANDLER)]),
         ("tail", &[("main.ts", CALL_PATH)]),
     ]);
-    let text = call(&state, "trace_flow", json!({ "target": "in.topic" })).await;
+    let text = common::plain(&call(&state, "trace_flow", json!({ "target": "in.topic" })).await);
     assert!(
         text.contains(
             "### Hop 1-3 (level 1, heuristic; chain heuristic) - same file, no call path"
@@ -573,22 +630,22 @@ async fn same_file_guesses_are_one_block_per_consume_site() {
     // Every publish keeps its hop id, its line and what follows it.
     assert!(
         text.contains(
-            "- 1 produce `x.one` at `main.ts:4`: no consumer statically resolved (chain end)"
+            "- 1 produce `x.one` at `hub main.ts:4`: no consumer statically resolved (chain end)"
         ),
         "{text}"
     );
     assert!(
-        text.contains("- 2 produce `x.two` at `main.ts:5`: continues in hop 2.1"),
+        text.contains("- 2 produce `x.two` at `hub main.ts:5`: continues in hop 2.1"),
         "{text}"
     );
     assert!(
-        text.contains("- 3 produce `x.three` at `main.ts:6`: continues in hop 3.1-3.3"),
+        text.contains("- 3 produce `x.three` at `hub main.ts:6`: continues in hop 3.1-3.3"),
         "{text}"
     );
     // The second level is a group too; its topics were all expanded before.
     assert!(text.contains("### Hop 3.1-3.3 (level 2"), "{text}");
     assert!(
-        text.contains("- 3.1 produce `x.one` at `main.ts:4`: already traced\n"),
+        text.contains("- 3.1 produce `x.one` at `hub main.ts:4`: already traced\n"),
         "{text}"
     );
     // The members are not printed a second time as hops of their own.
@@ -745,12 +802,14 @@ export async function decoy() {
         .unwrap_or_else(|| panic!("a consumer row\n{text}"));
     assert!(row.contains("`wildcard payments.*`"), "{row}");
     assert!(!text.contains("kitchen.accepted.*"), "{text}");
-    let trace = call(
-        &state,
-        "trace_flow",
-        json!({ "target": "payments.refunded" }),
-    )
-    .await;
+    let trace = common::plain(
+        &call(
+            &state,
+            "trace_flow",
+            json!({ "target": "payments.refunded" }),
+        )
+        .await,
+    );
     assert!(!trace.contains("No entry matched"), "{trace}");
     assert!(
         trace.contains(
@@ -866,4 +925,135 @@ async fn a_page_inside_a_group_names_the_block_of_an_earlier_page() {
     let first = call(&state, "trace_flow", json!({ "target": "in.topic" })).await;
     assert!(first.contains("- 3 produce `x.three`"), "{first}");
     assert!(!first.contains("not repeated here"), "{first}");
+}
+
+// ---- 9.0 compact page: a file table, sequences printed once, every place kept ----
+
+/// A consumer inside the callable that publishes: one hop with a resolved call path.
+fn relay(consumed: &str, published: &str) -> String {
+    format!(
+        "function setup() {{\n  subscribe('q', ['{consumed}'], h);\n  publish('{published}', 1);\n}}\n"
+    )
+}
+
+/// Three services with the same steps and a fourth that differs in what it publishes.
+fn three_copies_and_a_decoy() -> (tempfile::TempDir, Arc<AppState>) {
+    let same = relay("in.topic", "out.topic");
+    let other = relay("in.topic", "other.topic");
+    rooted_workspace(&[
+        ("a", &[("main.ts", &same)]),
+        ("b", &[("main.ts", &same)]),
+        ("c", &[("main.ts", &same)]),
+        ("d", &[("main.ts", &other)]),
+    ])
+}
+
+#[tokio::test]
+async fn hops_with_the_same_steps_print_them_once_and_keep_every_place() {
+    let (_dir, state) = three_copies_and_a_decoy();
+    let text = call(&state, "trace_flow", json!({ "target": "in.topic" })).await;
+    // Every file once, numbered in trace order, the service in front of the path.
+    assert!(
+        text.contains("Files:\nF1 a main.ts\nF2 b main.ts\nF3 c main.ts\nF4 d main.ts\n"),
+        "{text}"
+    );
+    // The first hop of the sequence prints its steps.
+    assert!(
+        text.contains(" S1\n1. consume `in.topic` at F1:2, in `setup` (F1:1) ["),
+        "{text}"
+    );
+    assert!(text.contains("2. produce `out.topic` at F1:3 ["), "{text}");
+    // The copies print their places, in step order, and what follows.
+    assert!(
+        text.contains("= S1: F2:2 (in F2:1) | F2:3 -> already traced\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("= S1: F3:2 (in F3:1) | F3:3 -> already traced\n"),
+        "{text}"
+    );
+    // What the first hop says of the topic is said once, in full.
+    assert_eq!(
+        text.matches("no consumer statically resolved").count(),
+        2,
+        "{text}"
+    );
+    assert_eq!(text.matches(" = S1:").count(), 2, "{text}");
+    assert!(
+        text.contains("`= S<n>`"),
+        "the legend of the copies is printed\n{text}"
+    );
+    // The decoy publishes another topic: its own steps, never a copy of S1.
+    assert!(
+        text.contains("1. consume `in.topic` at F4:2, in `setup` (F4:1) ["),
+        "{text}"
+    );
+    assert!(
+        text.contains("2. produce `other.topic` at F4:3 ["),
+        "{text}"
+    );
+    assert!(!text.contains("F4:2 (in F4:1)"), "{text}");
+    // No place is dropped: both lines of the four files are on the page.
+    for f in 1..=4 {
+        for line in [2, 3] {
+            assert!(
+                text.contains(&format!("F{f}:{line}")),
+                "F{f}:{line}\n{text}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_page_numbers_files_like_the_first_page_and_lists_only_its_own() {
+    let (_dir, state) = three_copies_and_a_decoy();
+    let page = call(
+        &state,
+        "trace_flow",
+        json!({ "target": "in.topic", "offset": 1 }),
+    )
+    .await;
+    // Hop 2 starts the page: its sequence is printed again there, with the first page's tags.
+    assert!(page.contains("### Hop 2 (level 1,"), "{page}");
+    assert!(
+        page.contains("1. consume `in.topic` at F2:2, in `setup` (F2:1) ["),
+        "{page}"
+    );
+    assert!(page.contains("\nF2 b main.ts\n"), "{page}");
+    assert!(!page.contains("F1 a main.ts"), "{page}");
+    assert!(!page.contains("F1:"), "{page}");
+}
+
+/// A bound that cut the walk is said in the notes and on the hop that carries it; a copy of that hop
+/// says what the engine says of its topic (`already traced`), never "no consumer" for a cut.
+#[tokio::test]
+async fn a_cut_is_never_printed_as_a_chain_end() {
+    let relayed = relay("in.topic", "mid.topic");
+    let next = relay("mid.topic", "end.topic");
+    let (_dir, state) = rooted_workspace(&[
+        ("a", &[("main.ts", &relayed)]),
+        ("b", &[("main.ts", &relayed)]),
+        ("z", &[("main.ts", &next)]),
+    ]);
+    let text = call(
+        &state,
+        "trace_flow",
+        json!({ "target": "in.topic", "event_depth": 1 }),
+    )
+    .await;
+    assert!(
+        text.contains("**Depth limit reached** (event_depth 1): 1 consumer(s) were not expanded: `consume:mid.topic` (F3:2). Repeat with `event_depth: 2`."),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "-> `mid.topic`: **Depth limit reached**: 1 consumer(s) not expanded (event_depth 1)\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("Hop 2 (level 1, heuristic; chain heuristic) = S1: F2:2 (in F2:1) | F2:3 -> already traced\n"),
+        "{text}"
+    );
+    assert!(!text.contains("no consumer statically resolved"), "{text}");
 }

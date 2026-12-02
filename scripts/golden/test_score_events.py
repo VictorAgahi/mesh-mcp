@@ -161,6 +161,19 @@ class Chains(unittest.TestCase):
     def test_occurrence_extraction(self):
         self.assertEqual(se.extract_occurrences("`src/a.ts:10` event-bus:1 (src/b.go:7-9)"), [("src/a.ts", 10), ("src/b.go", 7)])
 
+    def test_file_tags_of_a_compact_trace_are_written_out(self):
+        # Two pages joined: the tags are numbered over the whole trace, so both tables agree.
+        page1 = "Files:\nF1 svc/a src/a.ts\nF2 svc/b src/b.go\n### Hop 1\n1. consume `t` at F1:10, in `h` (F1:9) [exact]\n"
+        page2 = "Files:\nF2 svc/b src/b.go\nHop 2 (level 1, exact; chain exact) = S1: F2:7 | F3:5 | xF2:8\n"
+        self.assertEqual(
+            se.extract_occurrences(page1 + page2),
+            [("src/a.ts", 10), ("src/a.ts", 9), ("src/b.go", 7)],
+        )
+        # No table, no rewriting: `F2:7` stays a non-path.
+        self.assertEqual(se.extract_occurrences("see F2:7 and src/a.ts:3"), [("src/a.ts", 3)])
+        steps = [{"file": "src/a.ts", "line": 10}, {"file": "src/b.go", "line": 7}]
+        self.assertTrue(se.chain_traced(steps, se.extract_occurrences(page1 + page2)))
+
 
 class Yaml(unittest.TestCase):
     def test_schema_example_parses(self):
