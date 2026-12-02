@@ -1296,7 +1296,7 @@ mod tests {
             ("/w/a/sub/.env.example", from_dotenv("t=tmpl", true)),
             ("/w/b/application.properties", props("t=beta")),
         ]);
-        assert_eq!(at(&v, "/w/a/sub/src"), [("alpha".into(), false)]);
+        assert_eq!(at(&v, "/w/a/other/src"), [("alpha".into(), false)]);
     }
 
     #[test]
