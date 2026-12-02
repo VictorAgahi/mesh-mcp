@@ -14,7 +14,7 @@ from [`../eda-known-limits.md`](../eda-known-limits.md) (16-repository run, olde
 | 10 | R8: installs on 8.0.1 versus a 1.0.0: decisions in the R8 section below (numbering, cache schema in the file name, daemon meta name); install script, README, SETUP and repository name already fixed | release |
 | 11 | Flaky `meshd` test `never_cross_talk` (2 of 8) | R1 |
 | 12 | `platforms.yml` has never run | R1 |
-| 14 | Level 2 pilot: MeshMCP called 0/6 on M1, M2 (both name the class). Next lever chosen by the user (2026-12-02): a task without the class name (M1, M2 rewritten as behaviour), its pilot cost confirmed before any spend | T2, R9 |
+| 17 | Agent tasks the model has not memorised: the backlog 14 pilot (M3, M4 without the class name, 0/6 MeshMCP calls) shows the model recalls eShop's class names and greps them first (5 of 6 runs). Options: a less known repository, identifiers renamed consistently in the split, or questions no single identifier search answers; needs a user decision before any new task set | T2, R9 |
 | 15 | A `${key}` that no two files set differently stays exact when a configuration file of the site's application tree failed to parse, unless the failed file sits in the same directory (keys two files set differently are fixed by #182; found by its round 4 review) | never false |
 
 ## R8 decisions needed
@@ -66,6 +66,8 @@ self-update and no update check, so an 8.0.1 install never learns that 1.0.0 exi
 
 ## COULD
 
+- `operator_leak` flags the CLI's own plugins (`cc-plugin-*`) as a leak: true on all 6 rows of the backlog 14 pilot
+  (RESULTS.md); add them to the built-in baseline.
 - Agent runs (#189 leftovers): the auto-memory directory of a task workspace (`~/.claude/projects/<slug>/memory`) is a
   possible channel between runs; `--mcp-config` through `--claude-arg` is still accepted and never sets `operator_leak`;
   the refusal message says "permission-bypassing" for a context-widening flag.
