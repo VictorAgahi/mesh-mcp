@@ -110,7 +110,8 @@ handler's decapitated declaration (exact file and `L<start>-L<end>`). Routes dec
 to the ordinary symbol search, and when that also finds nothing, the nearest routes are listed. A
 fragment-only route hit (`/state`) never replaces the symbol results of the same query: it is shown
 only when no symbol matches. Test code is judged on the path relative to its workspace root, so a
-checkout living under a directory named `testing` or `e2e` keeps its routes visible. The
+checkout living under a directory named `testing` or `e2e` keeps its routes visible, and so does a
+directory under `src/main/` (the Kotlin package `kafka.e2e`). The
 workspace key `http_prefix` (see below) is accepted with or without in the query and prepended
 when displayed; `[workspace.http_prefixes]` overrides it per root (keyed by root directory name,
 path relative to the workspace root, or a glob on either), so a route is shown, and matched with

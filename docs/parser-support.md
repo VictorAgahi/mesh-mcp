@@ -1119,8 +1119,9 @@ dependency of the module; else unknown, and the site then joins every broker's c
 identifiers, and binder types are kept. No URL, password, JAAS entry or group name is read into the graph.
 
 **You will not get**: a class that implements `Function` or `Consumer`; a bean returning a custom subtype;
-`@Input` / `@Output` declarations of a binding interface (declarations, not sends); `source.output().send(..)`;
-`getStreamBridge().send(..)` and a bridge the file does not declare; the
+`@Input` / `@Output` declarations of a binding interface (declarations, not sends); `output().send(..)` on a binding
+interface of the application's own (only the framework `Source` and `Processor`, declared as the receiver's type in
+the same file, are read: `source.output().send(..)` is a producer on the `output` binding); `getStreamBridge().send(..)` and a bridge the file does not declare; the
 `spring.cloud.stream.sendto.destination` header; `spring.cloud.stream.function.routing`; a `functionRouter`;
 dependencies inherited from a parent POM or a Gradle `subprojects` block or version catalog (the module is then
 gated only by its configuration); configuration outside the module (config server, environment, a shared module).
