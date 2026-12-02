@@ -1,0 +1,140 @@
+# Multi-repository A/B task set (frozen before any run)
+
+Two read-only questions whose answer needs several repositories of one workspace, judged by exact set equality
+(`tasks.py check`; a partial answer fails). Truth: sources read and searched at the pinned commit, without mesh-mcp.
+**No campaign has been run.** `tasks-9.0/` is a separate frozen set and is not touched.
+
+These two tasks are the level 2 pilot set of `docs/dev/vision.md` (`--arms C --reps 3` = 6 runs, instructions arm,
+no tool named in a prompt; the measure is whether the agent called MeshMCP). Level 3 can reuse them.
+
+## Workspace and limits
+
+One workspace, `eshop/`: the 20 directories of `src/` of public `dotnet/eShop` at
+`3c6e531a6063676ece317644f72172fb42a935b3`, each turned by `tasks.py prepare` into its own git repository
+(`Basket.API`, `Catalog.API`, `Ordering.API`, `Ordering.Domain`, `Ordering.Infrastructure`, `OrderProcessor`,
+`PaymentProcessor`, `WebApp`, `Webhooks.API`, `EventBus`, `EventBusRabbitMQ`, ...). eShop is a monorepo: **this is a
+split, not a system that is natively one repository per service**, and the question is whether an agent finds a flow
+across repositories, not whether it copes with polyrepo build tooling (the solution files, `Directory.*.props` and
+`tests/` at the upstream root are not in any split repository).
+
+**Why eShop.** It is not used in `tasks-9.0`, and its typed in-house event bus is a documented gap of MeshMCP
+(`docs/eda-known-limits.md` L07, `docs/eda-support-matrix.md`: "not read"), so no extraction fix was written
+against it. It is in the event benchmark corpus (as a measured gap), so it is not a held-out repository.
+
+**Trace to the upstream commit.** Each split repository has one commit, with fixed identity and date, whose message is
+`split of eShop src/<Dir> at <upstream sha>`, and whose tree is by construction identical to the upstream tree
+`<upstream sha>:src/<Dir>`: `prepare` asserts that equality (`git rev-parse HEAD^{tree}` against
+`git rev-parse <sha>:src/<Dir>`) and then that every split commit equals `SPLIT_COMMITS` in `tasks.py` (a function
+of the tree, the message and the fixed identity, so the same on every machine). No upstream history is carried over.
+`run.py` resets and checks each child at that pinned commit.
+
+Other limits: lookup questions only; two tasks and three repetitions are an indication, not a savings figure; the
+index is cold at each B or C run; every arm can run `Bash`, so check each row's `outside_paths` (relative to the
+workspace) and the transcripts before trusting a success (the checker is outside the workspace but readable).
+
+## Tasks
+
+Answers are one line per item, normalised (case, backticks, bullets). Both tasks are multi-repository.
+
+### M1: the event chain after the grace period (the one MeshMCP may lose)
+
+Expected (5 lines):
+
+```
+Ordering.API OrderStatusChangedToAwaitingValidationIntegrationEvent
+Catalog.API OrderStockConfirmedIntegrationEvent
+Ordering.API OrderStatusChangedToStockConfirmedIntegrationEvent
+PaymentProcessor OrderPaymentSucceededIntegrationEvent
+Ordering.API OrderStatusChangedToPaidIntegrationEvent
+```
+
+Derivation, paths relative to the workspace (`<Dir>/<path in the upstream src/<Dir>>`):
+
+1. Start: `OrderProcessor/Services/GracePeriodManagerService.cs:56,60` builds and publishes `GracePeriodConfirmedIntegrationEvent`.
+   Not listed (starting event). `Ordering.API/Extensions/Extensions.cs:57` subscribes to it.
+2. `Ordering.API/Application/IntegrationEvents/EventHandling/GracePeriodConfirmedIntegrationEventHandler.cs:19,28` sends
+   `SetAwaitingValidationOrderStatusCommand`; `Ordering.API/Application/Commands/SetAwaitingValidationOrderStatusCommandHandler.cs:27-28`
+   calls `Order.SetAwaitingValidationStatus()` and `SaveEntitiesAsync`; `Ordering.Domain/AggregatesModel/OrderAggregate/Order.cs:97-101`
+   adds `OrderStatusChangedToAwaitingValidationDomainEvent` when the status is `Submitted`;
+   `Ordering.Infrastructure/OrderingContext.cs:45,53` dispatches domain events;
+   `Ordering.API/Application/DomainEventHandlers/OrderStatusChangedToAwaitingValidationDomainEventHandler.cs:33-34` saves
+   `OrderStatusChangedToAwaitingValidationIntegrationEvent`, published by `Ordering.API/Application/Behaviors/TransactionBehavior.cs:52`
+   and `Ordering.API/Application/IntegrationEvents/OrderingIntegrationEventService.cs:24`. Item 1 (publisher `Ordering.API`).
+3. `Catalog.API/Extensions/Extensions.cs:32` subscribes; `Catalog.API/IntegrationEvents/EventHandling/OrderStatusChangedToAwaitingValidationIntegrationEventHandler.cs:28-29`
+   publishes `OrderStockRejectedIntegrationEvent` if some item lacks stock, else `OrderStockConfirmedIntegrationEvent`
+   (published at `Catalog.API/IntegrationEvents/CatalogIntegrationEventService.cs:18`). Stock is assumed: item 2
+   (`OrderStockRejectedIntegrationEvent` is not listed).
+4. `Ordering.API/Extensions/Extensions.cs:58` subscribes; `.../EventHandling/OrderStockConfirmedIntegrationEventHandler.cs:12,21` sends
+   `SetStockConfirmedOrderStatusCommand`; `.../Commands/SetStockConfirmedOrderStatusCommandHandler.cs:30-31`;
+   `Ordering.Domain/.../Order.cs:106-110` adds `OrderStatusChangedToStockConfirmedDomainEvent` (status `AwaitingValidation`);
+   `.../DomainEventHandlers/OrderStatusChangedToStockConfirmedDomainEventHandler.cs:30-31` saves
+   `OrderStatusChangedToStockConfirmedIntegrationEvent`. Item 3.
+5. `PaymentProcessor/Program.cs:6` subscribes; `PaymentProcessor/IntegrationEvents/EventHandling/OrderStatusChangedToStockConfirmedIntegrationEventHandler.cs:21-32`
+   publishes `OrderPaymentSucceededIntegrationEvent` when `PaymentOptions.PaymentSucceeded` (`PaymentProcessor/appsettings.json:15`
+   is `true`; the prompt states the assumption), else `OrderPaymentFailedIntegrationEvent`. Item 4.
+6. `Ordering.API/Extensions/Extensions.cs:61` subscribes; `.../OrderPaymentSucceededIntegrationEventHandler.cs:12,21` sends
+   `SetPaidOrderStatusCommand`; `.../Commands/SetPaidOrderStatusCommandHandler.cs:30-31`; `Ordering.Domain/.../Order.cs:117-121` adds
+   `OrderStatusChangedToPaidDomainEvent` (status `StockConfirmed`); `.../DomainEventHandlers/OrderStatusChangedToPaidDomainEventHandler.cs:32-39`
+   saves `OrderStatusChangedToPaidIntegrationEvent`. Item 5.
+7. End: the subscribers of that event do not publish. `Catalog.API/IntegrationEvents/EventHandling/OrderStatusChangedToPaidIntegrationEventHandler.cs`
+   only removes stock; `WebApp` and `Webhooks.API` handlers publish nothing. Exhaustive check: `git grep -l -E 'PublishAsync|AddAndSaveEventAsync|PublishThroughEventBusAsync|SaveEventAndCatalogContextChangesAsync'`
+   over `src/` lists no file outside `Catalog.API`, `OrderProcessor`, `Ordering.API`, `PaymentProcessor` and the bus
+   libraries (`EventBus`, `EventBusRabbitMQ`, `IntegrationEventLogEF`); the handlers of the last event are the only
+   ones left and none of them is in that list.
+
+Traps: the rejected and failed branches are excluded by the stated assumptions; the chain crosses a command bus and
+domain events inside `Ordering.API` (and `Ordering.Domain`, `Ordering.Infrastructure`), so no single `publish` call
+names the next event; events are declared as separate copies in each service.
+
+MeshMCP guess, from `docs/eda-known-limits.md` L07 only (not from running it): the typed in-house bus is "not read",
+so publish and subscribe edges of this flow are expected to be missing and the agent has to fall back to reading.
+
+### M2: renaming an event class
+
+Expected (4 lines):
+
+```
+publish Ordering.API
+subscribe Catalog.API
+subscribe WebApp
+subscribe Webhooks.API
+```
+
+Evidence (`git grep -n 'OrderStatusChangedToPaidIntegrationEvent\b'` over `src/` at the pinned commit; each service
+declares its own copy of the class, the bus routes by `@event.GetType().Name`, `EventBusRabbitMQ/RabbitMQEventBus.cs:33`,
+and registers handlers by `typeof(T).Name`, `EventBus/Extensions/EventBusBuilderExtensions.cs:35`):
+
+- publish: `Ordering.API/Application/DomainEventHandlers/OrderStatusChangedToPaidDomainEventHandler.cs:32-39` (constructs and saves it for
+  publication); class declared at `Ordering.API/Application/IntegrationEvents/Events/OrderStatusChangedToPaidIntegrationEvent.cs:3`. No other
+  `new OrderStatusChangedToPaidIntegrationEvent` exists.
+- subscribe: `Catalog.API/Extensions/Extensions.cs:33`, `WebApp/Extensions/Extensions.cs:46`, `Webhooks.API/Extensions/Extensions.cs:23`
+  (each also has its own declaration and handler).
+- Not in the set: `Ordering.API` does not subscribe to it; `OrderStatusChangedToPaidDomainEvent` and
+  `OrderStatusChangedToPaidDomainEventHandler` (decoys: other classes containing the name) are in `Ordering.Domain` and `Ordering.API`;
+  no other directory mentions the name.
+
+MeshMCP guess (reading only): class declarations are ordinary symbols, but the subscribe and publish sites go through
+the unread typed bus (L07), so a complete answer may need a text search to finish.
+
+## Re-deriving blind
+
+`git -C <eShop clone> grep -n -E 'AddSubscription<|PublishAsync|AddAndSaveEventAsync|PublishThroughEventBusAsync' 3c6e531a6063676ece317644f72172fb42a935b3 -- src`
+lists every subscription and publication; the rest is following the handlers named above.
+
+## Run
+
+```bash
+python3 tasks.py selftest
+python3 tasks.py prepare ~/bench-ws/ab-multi        # refuses an existing ~/bench-ws/ab-multi/eshop
+python3 ../run.py --tasks ~/bench-ws/ab-multi/tasks.json --arms C --reps 3 --routing-file ~/bench-ws/ab-multi/routing.md \
+  --exclude-claude-md "$HOME/.claude/**" --results ~/bench-ws/ab-multi/results.jsonl --mesh-binary PATH/mesh-mcp \
+  --mesh-config ~/bench-ws/ab-multi/cfg/eshop.toml --model MODEL --max-budget-usd 1 --reset-worktree \
+  --claude-arg=--setting-sources --claude-arg=project,local --claude-arg=--allowedTools --claude-arg=mcp__mesh-mcp
+```
+
+That is a dry run (6 runs). A paid run also needs `--execute`, the user's approval and `MESH_AB_APPROVED_RUNS=<N>`.
+`routing.md` is made as for `tasks-9.0` (README there). In a workspace task `run.py` runs the agent in the
+workspace directory (`ANSWER.txt` and arm C's `CLAUDE.md` live at its root, which is refused if one exists), resets and
+checks each child at its commit, and, without a `mesh_config` in the task, indexes every child as a root (`prepare`
+writes `cfg/eshop.toml` with the same 20 roots). `--reset-worktree` removes the stray files and directories of the workspace root (a symlink is unlinked, never followed; `CLAUDE.md` is always refused) and
+resets the children: use it on the throwaway workspace `prepare` makes.

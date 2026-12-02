@@ -54,6 +54,10 @@ are re-run with `--retry-errors`. `--selftest` checks the output parser and the 
 - `--exclude-claude-md PATH` keeps an instruction file (the operator's own) out of every arm.
 - Each row lists `outside_paths`: paths in tool inputs that leave the task repository. It is a heuristic, so an
   empty list is not proof that nothing outside was read.
+- A task with `"repos": {"child-dir": "<commit>"}` is a multi-repository task: `repo` is a workspace whose children are
+  separate git repositories (example: `tasks-multi/`). The agent runs in the workspace, each child is reset and checked at
+  its own commit, `outside_paths` is relative to the workspace, arm C's `CLAUDE.md` goes at the workspace root (refused if
+  one exists) and, without a `mesh_config` in the task, B and C index every child as a root.
 - Each run needs a clean working tree at the task's `commit`; `--reset-worktree` resets the task
   repo (`git reset --hard` + `git clean -fd`), so use it on a throwaway clone only.
 - Tool calls come from the stream-json transcript (default `--output-format stream-json`); with

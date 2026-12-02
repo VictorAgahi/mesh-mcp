@@ -27,6 +27,11 @@ Tasks file (JSON, or the YAML subset of score_events.py; single-line prompts):
                 "mesh_config": "<optional, overrides --mesh-config>"}]}
 `success_cmd` runs in `repo` after the run; exit 0 = success. Without it
 `success` is null (judge by blind review, see the protocol).
+Multi-repository task: `"repos": {"child-dir": "<commit>", ...}` makes `repo` a workspace, a directory whose
+children are separate git repositories. The agent runs in the workspace (ANSWER.txt, the arm C CLAUDE.md and
+`success_cmd` live there, `outside_paths` is relative to it); every child is reset and checked at its own commit
+(`commit` is ignored); anything else in the workspace root is stray (files are removed by --reset-worktree,
+except a CLAUDE.md, which is refused; stray directories too). Without `mesh_config`, arms B and C index every child as a root.
 
 Order: the arms rotate across repetitions per task (two arms: A,B then B,A: ABBA;
 three: A,B,C then B,C,A then C,A,B).
@@ -42,6 +47,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -63,6 +69,10 @@ def load_tasks(path):
         for k in ("id", "prompt", "repo"):
             if not t.get(k):
                 raise SystemExit(f"error: task {t.get('id', '?')} lacks '{k}'")
+        repos = t.get("repos")
+        if repos is not None and not (isinstance(repos, dict) and repos and all(
+                n and "/" not in n and n not in (".", "..") for n in repos)):
+            raise SystemExit(f"error: task {t['id']}: 'repos' must map child directory names to commits")
     if len({t["id"] for t in tasks}) != len(tasks):
         raise SystemExit("error: duplicate task ids")
     return tasks
@@ -90,6 +100,17 @@ def done_keys(results_path, retry_errors):
     return keys
 
 
+def mesh_config_path(task, args, workdir):
+    """The mesh config of arms B and C: the task's own, else for a workspace one that indexes every child repo."""
+    if task.get("mesh_config") or not task.get("repos"):
+        return Path(task.get("mesh_config") or args.mesh_config).resolve()
+    roots = ", ".join(json.dumps(str(Path(task["repo"]).resolve() / n)) for n in sorted(task["repos"]))
+    path = Path(workdir) / "mesh-mcp.toml"
+    path.write_text(f'[workspace]\nname = {json.dumps(Path(task["repo"]).name)}\nversion = "1.0.0"\nroots = [{roots}]\n\n'
+                    "[engines.contracts]\nenabled = true\n")
+    return path
+
+
 def mcp_config(arm, args, task, workdir):
     if arm == "A":
         cfg = {"mcpServers": {}}
@@ -101,7 +122,7 @@ def mcp_config(arm, args, task, workdir):
                "MESH_SOCKET_PATH": str(Path(workdir) / "mesh.sock")}
         cfg = {"mcpServers": {"mesh-mcp": {
             "command": str(Path(args.mesh_binary).resolve()),
-            "args": ["--config", str(Path(task.get("mesh_config") or args.mesh_config).resolve()), "run", "--standalone"],
+            "args": ["--config", str(mesh_config_path(task, args, workdir)), "run", "--standalone"],
             "env": env}}}
     path = Path(workdir) / f"mcp-{arm}.json"
     path.write_text(json.dumps(cfg))
@@ -142,9 +163,10 @@ def parse_output(stdout):
 OUTSIDE = re.compile(r"(?:/Users|/home|/private|/tmp|/var|/etc|~|\$HOME|\$\{HOME\})(?:/[\w.\-]+)+|(?<![\w.])\.\./[\w.\-/]*")
 
 
-def outside_paths(stdout, repo):
+def outside_paths(stdout, repo, children=()):
     """Paths in tool inputs that leave the task repository: an agent with a shell can read the checker. A
-    heuristic (a variable or a glob can hide a path): an empty list is not a proof."""
+    heuristic (a variable or a glob can hide a path): an empty list is not a proof. In a workspace (`children`
+    named) `../Sibling` is read from inside a child repository, so it stays in the workspace."""
     roots = {str(Path(repo)), os.path.realpath(repo)}
     found = set()
     for line in stdout.splitlines():
@@ -159,6 +181,8 @@ def outside_paths(stdout, repo):
         for block in (event.get("message", {}).get("content") or []):
             if isinstance(block, dict) and block.get("type") == "tool_use":
                 for path in OUTSIDE.findall(json.dumps(block.get("input"))):
+                    if children and path.startswith("../") and path[3:].split("/")[0] in {"", *children}:
+                        continue
                     if not any(path == r or path.startswith(r + "/") for r in roots):
                         found.add(path)
     return sorted(found)
@@ -182,17 +206,34 @@ def git(repo, *a):
     return subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, timeout=60, check=True)
 
 
-def prepare_repo(task, reset):
-    repo = task["repo"]
-    if task.get("commit") and reset:
-        git(repo, "reset", "--hard", task["commit"])
+def prepare_one(repo, commit, reset):
+    if commit and reset:
+        git(repo, "reset", "--hard", commit)
         git(repo, "clean", "-fdq")
     if git(repo, "status", "--porcelain").stdout.strip():
         raise RuntimeError(f"{repo} has a dirty working tree (clean it or pass --reset-worktree)")
     head = git(repo, "rev-parse", "HEAD").stdout.strip()
-    if task.get("commit") and not head.startswith(task["commit"]):
-        raise RuntimeError(f"{repo} is at {head[:12]}, task wants {task['commit']}")
+    if commit and not head.startswith(commit):
+        raise RuntimeError(f"{repo} is at {head[:12]}, task wants {commit}")
     return head
+
+
+def prepare_repo(task, reset):
+    """HEAD of the task repository, or {child: HEAD} for a workspace."""
+    if not task.get("repos"):
+        return prepare_one(task["repo"], task.get("commit"), reset)
+    ws = Path(task["repo"])
+    for p in ws.iterdir():  # the workspace root is not a repository: a stale ANSWER.txt would pass the next run
+        if p.name in task["repos"] or p.name == "CLAUDE.md" or not reset:
+            continue
+        if p.is_dir() and not p.is_symlink():  # a symlink is unlinked, never followed
+            shutil.rmtree(p)
+        else:
+            p.unlink()
+    stray = sorted(p.name for p in ws.iterdir() if p.name not in task["repos"])
+    if stray:
+        raise RuntimeError(f"{ws} has entries that are not repositories: {stray} (clean it or pass --reset-worktree)")
+    return {name: prepare_one(ws / name, commit, reset) for name, commit in task["repos"].items()}
 
 
 def _text(x):
@@ -227,7 +268,7 @@ def execute(run, task, args):
                                text=True, timeout=args.timeout, stdin=subprocess.DEVNULL)
             result, tools, have = parse_output(p.stdout)
             row.update(row_from(run, result, tools, have))
-            row["outside_paths"] = outside_paths(p.stdout, task["repo"])
+            row["outside_paths"] = outside_paths(p.stdout, task["repo"], task.get("repos") or ())
             if p.returncode != 0 and row["status"] == "ok":
                 row["status"] = "error"
         except subprocess.TimeoutExpired as e:
