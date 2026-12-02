@@ -39,6 +39,8 @@ struct FlowFiles<'a> {
     index: RefCell<HashMap<(RepoId, PathBuf), usize>>,
     /// Tags written since the last [`Self::take_used`].
     used: RefCell<BTreeSet<usize>>,
+    /// Writes every place as `_` and registers nothing: a step's text without its places.
+    blank: bool,
 }
 
 impl<'a> FlowFiles<'a> {
@@ -48,11 +50,22 @@ impl<'a> FlowFiles<'a> {
             lines: RefCell::default(),
             index: RefCell::default(),
             used: RefCell::default(),
+            blank: false,
+        }
+    }
+
+    fn blank() -> FlowFiles<'static> {
+        FlowFiles {
+            blank: true,
+            ..FlowFiles::new(&[])
         }
     }
 
     /// `F3:12`: the tag of `file` (in `repo`'s root) and `line`.
     fn at(&self, repo: RepoId, file: &Path, line: usize) -> String {
+        if self.blank {
+            return "_".to_string();
+        }
         let key = (repo, file.to_path_buf());
         let known = self.index.borrow().get(&key).copied();
         let id = match known {
@@ -199,6 +212,7 @@ impl MarkdownFormatter {
         // Sequences whose steps this page printed, groups printed on this page, and the hops of
         // this range whose group was printed on an earlier page (a group's members are separated
         // by their children, so a page can start between two of them).
+        let mut over_budget = false;
         let mut defined: HashSet<usize> = HashSet::new();
         let mut printed: Vec<usize> = Vec::new();
         let mut elsewhere: Vec<(usize, usize)> = Vec::new();
@@ -230,13 +244,16 @@ impl MarkdownFormatter {
             let block_used = files.take_used();
             let mut next_used = used.clone();
             next_used.extend(block_used.iter().copied());
+            // The note of hops printed in a block of an earlier page grows with this hop.
+            let note_len = Self::flow_elsewhere_note(trace, &groups, &elsewhere, end + 1)
+                .map_or(0, |n| n.len());
+            let over = fixed + body.len() + block.len() + files.table_len(&next_used) + note_len
+                > FLOW_PAGE_BYTES;
             // Never break before a member already printed with its group: no page ends inside one.
-            if end > offset
-                && !block.is_empty()
-                && fixed + body.len() + block.len() + files.table_len(&next_used) > FLOW_PAGE_BYTES
-            {
+            if end > offset && !block.is_empty() && over {
                 break;
             }
+            over_budget |= over;
             used = next_used;
             printed.extend(group_printed);
             defined.extend(seq_defined);
@@ -247,6 +264,11 @@ impl MarkdownFormatter {
             out.push_str(&format!(
                 "*Showing hops {}-{end} of {total}.*\n",
                 offset + 1
+            ));
+        }
+        if over_budget {
+            out.push_str(&format!(
+                "*This block alone exceeds the page budget ({FLOW_PAGE_BYTES} B): a block is never split, so it is printed whole.*\n"
             ));
         }
         out.push_str(&notes);
@@ -557,6 +579,8 @@ impl MarkdownFormatter {
     /// The sequences of a trace (not the hops of a same-file block): hops whose steps, confidences,
     /// end and same-file flag are the same, whatever their places and what follows them.
     fn flow_seqs(trace: &FlowTrace, groups: &FlowGroups) -> FlowSeqs {
+        let blank = FlowFiles::blank();
+        let forward = trace.direction == FlowDirection::Forward;
         let mut keys: HashMap<String, usize> = HashMap::new();
         let mut count: Vec<usize> = Vec::new();
         let mut of_hop = Vec::with_capacity(trace.hops.len());
@@ -565,17 +589,11 @@ impl MarkdownFormatter {
                 of_hop.push(None);
                 continue;
             }
+            // What a copy does not print: the rendered text of every step, minus its places.
             let mut key = format!("{}|{:?}", hop.fallback, hop.end);
-            for s in &hop.steps {
-                key.push_str(&format!(
-                    "\u{1}{:?}\u{2}{}\u{2}{}\u{2}{}\u{2}{}\u{2}{}",
-                    s.kind,
-                    s.node.name,
-                    s.topic.as_deref().unwrap_or(""),
-                    s.confidence.label(),
-                    s.within.map_or("", |c| c.name.as_str()),
-                    s.via.as_deref().unwrap_or("")
-                ));
+            for st in &hop.steps {
+                key.push('\u{1}');
+                key.push_str(&Self::flow_step_text(st, forward, &blank));
             }
             let n = keys.len();
             let s = *keys.entry(key).or_insert(n);

@@ -1057,3 +1057,79 @@ async fn a_cut_is_never_printed_as_a_chain_end() {
     );
     assert!(!text.contains("no consumer statically resolved"), "{text}");
 }
+
+/// Two controllers whose classes, methods and published topic are the same: only the route differs.
+/// The route is part of what a hop IS, so the second hop is not a copy of the first.
+#[tokio::test]
+async fn hops_that_differ_only_by_route_are_not_copies() {
+    let ctrl = |path: &str| {
+        format!(
+            "import {{ Controller, Post }} from '@nestjs/common';\n@Controller('{path}')\nclass C {{\n  @Post()\n  create() {{\n    publish('audit.created', 1);\n  }}\n}}\n"
+        )
+    };
+    let (orders, users) = (ctrl("orders"), ctrl("users"));
+    let (_dir, state) = rooted_workspace(&[
+        ("orders", &[("ctrl.ts", &orders)]),
+        ("users", &[("ctrl.ts", &users)]),
+    ]);
+    let text = common::plain(
+        &call(
+            &state,
+            "trace_flow",
+            json!({ "target": "audit.created", "direction": "reverse" }),
+        )
+        .await,
+    );
+    assert!(text.contains("route `POST /orders`"), "{text}");
+    assert!(text.contains("route `POST /users`"), "{text}");
+    assert!(!text.contains(" = S"), "{text}");
+}
+
+#[test]
+fn plain_leaves_names_and_table_lines_alone_and_refuses_an_unknown_tag() {
+    let text = "Files:\nF1 src/a.ts\nF2 odd/F1:20.ts\nconsume `cache:F1:20` at F1:7, in `my F1:9`\ncache:F1:20 F1:3\n";
+    let out = common::plain(text);
+    assert!(out.contains("F2 odd/F1:20.ts\n"), "{out}");
+    assert!(
+        out.contains("consume `cache:F1:20` at `src/a.ts:7`, in `my F1:9`"),
+        "{out}"
+    );
+    assert!(out.contains("cache:F1:20 `src/a.ts:3`"), "{out}");
+    let bad = std::panic::catch_unwind(|| common::plain("Files:\nF1 src/a.ts\nat F4:2\n"));
+    assert!(bad.is_err(), "a tag the table does not know must panic");
+}
+
+/// A block is never split: one that alone is longer than a page is printed whole and says so; a block
+/// that fits says nothing.
+#[tokio::test]
+async fn a_block_bigger_than_the_page_is_announced() {
+    let long = "x".repeat(60);
+    let mut handler = String::from(
+        "subscribe('q', ['in.topic'], onEvent);\nfunction onEvent(e) {\n  switch (e.type) {\n",
+    );
+    for i in 0..50 {
+        handler.push_str(&format!(
+            "    case '{i}': publish('{long}.{i:02}', e); break;\n"
+        ));
+    }
+    handler.push_str("  }\n}\n");
+    let (_dir, state) = rooted_workspace(&[("hub", &[("main.ts", &handler)])]);
+    let text = call(
+        &state,
+        "trace_flow",
+        json!({ "target": "in.topic", "fan_out": 50 }),
+    )
+    .await;
+    assert!(text.len() > 5000, "{}", text.len());
+    assert!(
+        text.contains("*This block alone exceeds the page budget (5000 B): a block is never split, so it is printed whole.*"),
+        "{text}"
+    );
+    assert!(
+        text.contains("- 50 produce `"),
+        "the whole block is there\n{text}"
+    );
+    let (_dir, small) = rooted_workspace(&[("hub", &[("main.ts", SWITCH_HANDLER)])]);
+    let text = call(&small, "trace_flow", json!({ "target": "in.topic" })).await;
+    assert!(!text.contains("exceeds the page budget"), "{text}");
+}
