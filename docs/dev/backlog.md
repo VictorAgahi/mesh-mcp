@@ -9,7 +9,6 @@ from [`../eda-known-limits.md`](../eda-known-limits.md) (16-repository run, olde
 | # | item | why |
 | --: | :-- | :-- |
 | 2 | Consume site line does not name the topic (552/1729 on the corpus: annotation above the signature, placeholder, variable). Needs a decision: keep the line, or add the topic line | cheap to read |
-| 3 | L20: no exact duplicate reproduced; `${...}` resolves to the value of every application, not the site's own | never false |
 | 6 | Multi-repository agent tasks, truth established without MeshMCP | blocks level 2, level 3, R9 |
 | 7 | Rewrite the product instructions around the question ("what does X trigger, who reacts") | tool called 0/18 unprompted |
 | 8 | Recall: type registrations (`AddSubscription<E,H>`, `SubscribeToIntegrationEvent<T>`, `IConsumer<T>`) (L07, L08) | about 39 sites, T1 |
@@ -19,6 +18,7 @@ from [`../eda-known-limits.md`](../eda-known-limits.md) (16-repository run, olde
 | 12 | `platforms.yml` has never run | R1 |
 | 13 | Agent runs source the operator's shell profile (`cd` alias failed 10 Bash calls of the M1 runs, zsh globbing one call per M2 run); isolate the child shell in `run.py`, keep results outside the workspace's parent | level 3, R9 |
 | 14 | Level 2 pilot: MeshMCP called 0/6 on M1, M2 (both name the class). Decide the next adoption lever (a task without the name, the PreToolUse reminder of SHOULD, a different description) before spending more | T2, R9 |
+| 15 | A `${key}` that no two files set differently stays exact when a configuration file of the site's application tree failed to parse, unless the failed file sits in the same directory (keys two files set differently are fixed by #182; found by its round 4 review) | never false |
 
 ## R8 decisions needed
 
@@ -78,8 +78,15 @@ self-update and no update check, so an 8.0.1 install never learns that 1.0.0 exi
 - Short answers for the other tools; more useful empty answers.
 - WebSocket, SSE and notification outputs are not modelled (grep only, not verified).
 - Library precision judged on 38 sites only; truth scanner gaps listed in `scripts/bench/eda/results/FRESH.md`.
+- A folded `trace_flow` member keeps only its first "already traced" pointer and does not name the topic (#183 review, nothing false).
+- `${key}` resolution: with relative config paths, a template of the owner hides a root-level strong value (tests only, the
+  indexer passes absolute paths); entries dropped by `MAX_ENTRIES_TOTAL` can drop the nearby file that would make an answer
+  weak; Windows paths not tested (#182 review).
+- A YAML file under an application root that fails to parse (a Helm template) makes every scoped key of that application
+  weak: watch recall on Helm-heavy repositories.
 
 ## Housekeeping
 
+- `scripts/golden/response_sizes.py` fails under `python3 -I` (imports `score_events` from its own folder): run it without `-I`.
 - `p9/49-ask-mesh` (prototype, gate 3 results) exists only on this machine: push or drop.
 - Old worktrees, branches and `stash@{0}`: review, then remove.

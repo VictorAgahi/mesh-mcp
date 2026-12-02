@@ -20,7 +20,7 @@ Not goals for 1.0.0: new languages, an eleventh tool, any claim of agent savings
 | measure | value | source |
 | :-- | :-- | :-- |
 | Golden events | tp 352, fp 1, fn 14, chains 36/40, hash `16f39f5ca40f` | `scripts/golden/REFERENCE.md` |
-| `trace_flow` size, 40 chains | total 70955 B, median 1702, max 3834 | `scripts/golden/REFERENCE.md` |
+| `trace_flow` size, 40 chains | total 66446 B, median 1633, max 3115 (frozen reference for R4: 70955, 1702, 3834) | `response_sizes.py` after #183 and #182 |
 | Zero-config recall, applications | 117/314 (37.3%), median 72.7%, 4 of 9 repos at 0 | `scripts/golden/REFERENCE.md` |
 | Zero-config recall, libraries | 423/807 (52.4%), median 56.0%, 0 of 12 at 0 | `scripts/golden/REFERENCE.md` |
 | Agent A/B, one-repository tasks | 54/54 correct; tool called 0/18 unprompted, 4/18 with instructions | `scripts/bench/agent-ab/tasks-9.0/RESULTS.md` |
