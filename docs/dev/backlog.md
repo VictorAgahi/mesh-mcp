@@ -18,6 +18,8 @@ from [`../eda-known-limits.md`](../eda-known-limits.md) (16-repository run, olde
 | 10 | R8: installs on 8.0.1 versus a 1.0.0: decisions in the R8 section below (numbering, cache schema in the file name, daemon meta name); install script, README, SETUP and repository name already fixed | release |
 | 11 | Flaky `meshd` test `never_cross_talk` (2 of 8) | R1 |
 | 12 | `platforms.yml` has never run | R1 |
+| 13 | Agent runs source the operator's shell profile (`cd` alias failed 10 Bash calls of the M1 runs, zsh globbing one call per M2 run); isolate the child shell in `run.py`, keep results outside the workspace's parent | level 3, R9 |
+| 14 | Level 2 pilot: MeshMCP called 0/6 on M1, M2 (both name the class). Decide the next adoption lever (a task without the name, the PreToolUse reminder of SHOULD, a different description) before spending more | T2, R9 |
 
 ## R8 decisions needed
 
