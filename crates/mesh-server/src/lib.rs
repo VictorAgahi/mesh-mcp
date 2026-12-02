@@ -143,20 +143,17 @@ pub async fn run_refusing_server(
 /// an opaque tool's claim"). The routing agents did follow lives in the project's `CLAUDE.md` /
 /// `AGENTS.md`, written by `mesh-mcp init --write-ide-config`.
 pub const MCP_SERVER_INSTRUCTIONS: &str = "\
-MeshMCP indexes this polyglot workspace (14 languages) into a graph of packages, gRPC contracts and event flows.
-
-WHEN TO USE IT: for a question that spans several repositories, start from the graph, then verify what matters with your usual tools.
-1. Who imports or uses a package, module or symbol (\"who imports X\", package usages, reverse dependencies, blast radius of a change): `find_dependents`.
-2. Events and messaging (who publishes an event, outbox writes, topics, queues, streams, consumers): `analyze_impact`.
-3. gRPC (server handlers, \"who calls this RPC\" client call sites, .proto wire-format checks): `analyze_grpc`; `find_dependents` is for imports and symbol usage, not RPC callers.
-4. Symbol declarations across roots: `smart_search`.
-5. What does my branch change in the mesh / what will this change break (contract-level diff against a Git base, with callers, dependents and the .proto wire check): `diff_mesh`.
-6. An event flow end to end (what does handling an event, route or handler trigger; what ends up publishing an event), hop by hop with each call's path:line: `trace_flow`.
-7. Where the event graph looks wrong (topics published but never consumed or consumed but never published, cycles, abnormal fan-out, test-only consumers, payload fields a consumer expects that no producer sends), in one report: `event_anomalies`.
-8. The event graph as an AsyncAPI 3.0 document (observed channels, send / receive operations with path:line), or the declared AsyncAPI document compared with the code (declared but not in code, in code but not declared, payload and broker disagreements): `export_asyncapi`.
+MeshMCP answers cross-repository questions from a static graph of packages, gRPC contracts and event flows (14 languages). When your question is one of these, ask it first, then verify what matters with your usual tools:
+- What does this event, route or handler trigger, who reacts to it, and what ends up publishing this event? `trace_flow` (hop by hop), `analyze_impact` (flat list of producers and consumers, what breaks if it changes).
+- Who calls this RPC, which handler serves it, does this .proto change break the wire format? `analyze_grpc` (`find_dependents` is for imports and symbol usage, not RPC callers).
+- Who imports or uses this package, module or symbol? `find_dependents`.
+- What does my branch change in the mesh, and what will it break? `diff_mesh`.
+- Where does the event graph look wrong (published never consumed, cycles, fan-out, payload mismatches)? `event_anomalies`.
+- What is the event graph as an AsyncAPI 3.0 document, or how does a declared one differ from the code? `export_asyncapi`.
+- Where is this symbol declared? `smart_search`.
 For an exact identifier (an enum value, a class name), plain grep is fine.
 
-LOADING: in clients that defer MCP tool schemas (such as Claude Code), load them with:
+Claude Code defers tool schemas; load them with:
   ToolSearch select:mcp__mesh-mcp__find_dependents,mcp__mesh-mcp__analyze_impact,mcp__mesh-mcp__analyze_grpc,mcp__mesh-mcp__trace_flow
 
 READING RESULTS: every row carries a path:line you can open to check it. A 0 means no literal call site in any indexed root. 'Not statically resolved' (no producer or consumer found) is not absence: the name may be built at runtime (registry, config, template string) or live in an unindexed root. A claim of absence (\"never called\", \"no producer\") needs a query across ALL roots with the tool that matches the question. Rows marked 'heuristic' or 'ambiguous', and notes about unresolved, dynamic or depth-limited hops, are worth a targeted check.";
@@ -384,12 +381,25 @@ mod tests {
             "analyze_impact",
             "find_dependents",
             "smart_search",
+            "trace_flow",
             "ToolSearch select:",
-            "\"who imports X\"",
             "path:line",
+            "Not statically resolved",
+            "plain grep is fine",
         ] {
             assert!(instructions.contains(needle), "missing {needle}");
         }
+        // 9.0 ticket 61: the text opens with the question the agent has, not with a tool name.
+        let first = instructions.lines().nth(1).expect("question list");
+        assert!(
+            first.contains("What does this event, route or handler trigger, who reacts to it"),
+            "{first}"
+        );
+        assert!(
+            instructions.find("What does this event").expect("question")
+                < instructions.find("`trace_flow`").expect("tool"),
+            "the first question must come before the first tool name"
+        );
         // 7.0.19: no wording that tells the agent not to verify.
         for banned in [
             "MANDATORY",
@@ -398,6 +408,21 @@ mod tests {
             "compiler-verified",
         ] {
             assert!(!instructions.contains(banned), "still says {banned}");
+        }
+    }
+
+    /// 9.0 ticket 61: a tool description opens with the question the agent has, not a label.
+    #[test]
+    fn every_tool_description_opens_with_a_question() {
+        let tools = ToolRegistry::list_tools();
+        for tool in tools.as_array().expect("tools array") {
+            let description = tool["description"].as_str().expect("description");
+            let opening = description.split_inclusive('?').next().expect("opening");
+            assert!(
+                opening.ends_with('?') && !opening.contains(". "),
+                "{} must open with a question, got: {opening}",
+                tool["name"]
+            );
         }
     }
 }

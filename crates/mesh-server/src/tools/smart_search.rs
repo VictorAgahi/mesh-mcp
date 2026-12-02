@@ -199,7 +199,7 @@ pub struct SmartSearchTool;
 
 impl McpTool for SmartSearchTool {
     const NAME: &'static str = "smart_search";
-    const DESCRIPTION: &'static str = "Scans scoped repositories for symbol declarations and decapitated AST signatures. Also finds HTTP routes by `METHOD /path` or `/path` (verb-insensitive, path parameter names ignored, optional configured prefix), listing verb, path, handler, file:line and root. Results are ranked and paginated (`limit`/`offset`); line numbers are original source coordinates. DO NOT USE to map package import hierarchies (use find_dependents).";
+    const DESCRIPTION: &'static str = "Where is this symbol declared, and what is its signature? Scans scoped repositories for symbol declarations and decapitated AST signatures. Also finds HTTP routes by `METHOD /path` or `/path` (verb-insensitive, path parameter names ignored, optional configured prefix), listing verb, path, handler, file:line and root. Results are ranked and paginated (`limit`/`offset`); line numbers are original source coordinates. DO NOT USE to map package import hierarchies (use find_dependents).";
     type Args = SmartSearchArgs;
 
     fn meta(args: &Self::Args) -> Option<&RequestMeta> {
