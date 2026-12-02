@@ -53,9 +53,6 @@ self-update and no update check, so an 8.0.1 install never learns that 1.0.0 exi
 
 ## SHOULD
 
-- `repro first`: production sources under a `.../e2e/...` package (`src/main/kotlin/kafka/e2e/`, spring-cloud-stream-samples
-  kafka-e2e-kotlin-sample) are classed as tests (`TEST_DIRS` has `e2e`, `crates/mesh-core/src/test_paths.rs:17`); a
-  directory under `src/main/` is production code.
 - `repro first`: kafka-for-developers-using-spring-boot `LibraryEventsConsumerManualOffset.java:14` is read as a
   consumer although its `@Component` is commented out, and its topic shows as `[REDACTED_SECRET: ...]` in
   `event_anomalies`.
