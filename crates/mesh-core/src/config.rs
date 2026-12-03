@@ -53,6 +53,29 @@ pub struct Config {
     pub engines: EnginesConfig,
     #[serde(default)]
     pub cache: CacheConfig,
+    #[serde(default)]
+    pub coverage: CoverageConfig,
+}
+
+/// `[coverage]`: read only by `mesh-mcp coverage`, never by the index.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoverageConfig {
+    /// Candidate publish / consume sites an agent has read and judged not to be a message
+    /// site. Listed with their reason in the `coverage` output, never dropped silently.
+    #[serde(default)]
+    pub ignore: Vec<CoverageIgnore>,
+}
+
+/// One `[[coverage.ignore]]` entry: the candidate at `path:line` is not a message site.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoverageIgnore {
+    /// Path as `mesh-mcp coverage` prints it (relative to the config directory, `/` separators).
+    pub path: String,
+    pub line: usize,
+    /// Why this is not a message site (required: it is printed with the entry).
+    pub reason: String,
 }
 
 /// `[cache]`: the per-workspace persistent index cache

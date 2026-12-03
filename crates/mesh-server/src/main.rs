@@ -101,6 +101,23 @@ enum Commands {
         json: bool,
     },
 
+    /// Measure how many publish/consume-like sites in the source the event graph binds,
+    /// and list the rest. Exit code 2 below `--min`. Used by an agent configuring
+    /// `mesh-mcp.toml` (see `mesh-mcp agent-guide`).
+    Coverage {
+        /// Minimum coverage (0 to 1) for exit code 0.
+        #[arg(long, default_value = "0.90")]
+        min: f64,
+
+        /// Print the report as JSON on stdout instead of text on stderr.
+        #[arg(long, default_value = "false")]
+        json: bool,
+
+        /// Most unbound candidates to list (the total is always printed).
+        #[arg(long, default_value = "50")]
+        limit: usize,
+    },
+
     /// Generate and view an interactive architecture graph of services, contracts, and topics
     Graph {
         /// Format of the output: html (service map and event chains), mermaid (the service
@@ -143,7 +160,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::AgentGuide => {
             // A CLI subcommand, never the MCP server: stdout is free here.
-            print!("{}", mesh_server::cli::AGENT_SETUP_GUIDE);
+            print!("{}", mesh_server::cli::agent_guide());
         }
         Commands::InstallHooks => {
             let (config, _base) = WorkspaceIndexer::discover_config(cli.config.as_deref())?;
@@ -162,6 +179,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             json,
         } => {
             StatsCommand::run(db.as_deref(), Some(&since), session.as_deref(), json)?;
+        }
+        Commands::Coverage { min, json, limit } => {
+            let code =
+                mesh_server::cli::CoverageCommand::run(cli.config.as_deref(), min, json, limit)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
         }
         Commands::Graph {
             format,
