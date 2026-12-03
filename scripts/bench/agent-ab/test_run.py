@@ -82,6 +82,17 @@ class Execute(unittest.TestCase):
         self.assertEqual((row["disallowed_tools"], row["forced"]), (["Grep", "Glob", "Bash", "Agent"], run.FORCED))
         self.assertNotIn("disallowed_tools", run.execute(dict(self.RUN, arm="F"), self.task(), args(str(self.claude))))
 
+    def test_arm_m_writes_its_final_message_as_the_answer(self):
+        self.claude.write_text(FAKE_CLAUDE.format(py=sys.executable).replace('"tool_use", "name": "Read"', '"text", "text": "hi"')
+                               .replace('"result": "done"', '"result": "graphql A\\ngraphql B"'))
+        row = run.execute(dict(self.RUN, arm="M"), self.task(success_cmd="cat ANSWER.txt"), args(str(self.claude)))
+        self.assertEqual((row["status"], row["tool_calls"], row["no_tools_ok"]), ("ok", 0, True))
+        self.assertEqual((self.repo / "ANSWER.txt").read_text(), "graphql A\ngraphql B\n")
+
+    def test_arm_m_with_a_tool_call_is_not_a_valid_control(self):
+        row = run.execute(dict(self.RUN, arm="M"), self.task(), args(str(self.claude)))  # the fake claude calls Read
+        self.assertEqual((row["tool_calls"], row["no_tools_ok"]), (1, False))
+
     def test_prepare_failure_is_a_row_not_a_crash(self):
         row = run.execute(self.RUN, self.task(repo=self.tmp.name + "/missing"), args(str(self.claude)))
         self.assertEqual(row["status"], "error")
@@ -228,6 +239,8 @@ class Workspace(unittest.TestCase):
         out = event("cd alpha && cat ../Other ../../x ../.. && ls ../beta2")
         self.assertEqual(run.outside_paths(out, str(self.ws), ("alpha", "beta")), ["../..", "../../x", "../Other", "../beta2"])
         self.assertEqual(run.outside_paths(inside, str(self.ws)), ["../", "../beta", "../beta/src"])  # single repo: unchanged
+        walk = event("cd .. && cd .. && cat meta/tasks.json; cd ..; cat second-pass-eda/out/E1.txt")
+        self.assertEqual(run.outside_paths(walk, str(self.ws), ("alpha", "beta")), ["second-pass-eda/out/E1.txt", "tasks.json"])
 
     def test_reset_removes_stray_directories_but_never_follows_links_or_touches_children(self):
         elsewhere = Path(self.tmp.name) / "elsewhere"
@@ -320,7 +333,38 @@ class Config(unittest.TestCase):
         self.assertEqual(t[2], "q" + run.FORCED)  # forced suffix as F
         self.assertIn("mesh-mcp", mcp["mcpServers"])  # MeshMCP loaded as F
         self.assertNotIn("--disallowedTools", f + a)
-        self.assertEqual([x for x in t if x not in ("--disallowedTools", "Grep,Glob,Bash,Agent")], [x.replace("mcp-F", "mcp-T") for x in f])
+        self.assertEqual([x for x in t if x not in ("--disallowedTools", "Grep,Glob,Bash,Agent")],
+                         [x.replace("mcp-F", "mcp-T").replace("Bash,mcp__mesh-mcp", "mcp__mesh-mcp") for x in f])  # T: no Bash allowed either
+
+    def test_the_shell_is_unrestricted_in_every_arm_but_t(self):
+        self.assertEqual([run.allowed_tools(a, "unrestricted") for a in "ABCFTM"],
+                         ["Bash", "Bash,mcp__mesh-mcp", "Bash,mcp__mesh-mcp", "Bash,mcp__mesh-mcp", "mcp__mesh-mcp", None])
+        self.assertEqual([run.allowed_tools(a, "default") for a in "ABCFTM"], [None] * 6)
+        with tempfile.TemporaryDirectory() as w:
+            a, d = run.claude_cmd("A", args("claude"), {"prompt": "q"}, w), run.claude_cmd("A", args("claude", shell="default"), {"prompt": "q"}, w)
+        self.assertEqual(a[a.index("--allowedTools") + 1], "Bash")
+        self.assertNotIn("--allowedTools", d)
+
+    def test_arm_m_has_no_tool_no_server_and_the_note(self):
+        with tempfile.TemporaryDirectory() as w:
+            m = run.claude_cmd("M", args("claude"), {"prompt": "q"}, w)
+            mcp = json.loads(Path(m[m.index("--mcp-config") + 1]).read_text())
+        self.assertEqual(m[m.index("--tools") + 1], "")
+        self.assertEqual(mcp, {"mcpServers": {}})
+        self.assertEqual(m[2], "q" + run.M_NOTE)
+        self.assertNotIn("--allowedTools", m)
+        self.assertNotIn("--disallowedTools", m)
+
+    def test_probe_verdict(self):
+        def stream(result, is_error=False):
+            use = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "u1", "name": "Bash", "input": {"command": "x"}}]}}
+            res = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "u1", "is_error": is_error, "content": result}]}}
+            return "\n".join(json.dumps(e) for e in (use, res))
+        self.assertTrue(run.probe_verdict(stream("92\nprobe-end"))[0])
+        self.assertTrue(run.probe_verdict(stream([{"type": "text", "text": "92\nprobe-end"}]))[0])
+        self.assertFalse(run.probe_verdict(stream("This command requires approval", is_error=True))[0])  # the pilot's denial
+        self.assertFalse(run.probe_verdict(stream("42\nprobe-end"))[0])  # the pipe did not run
+        self.assertEqual(run.probe_verdict("")[1], "no Bash call")
 
     def test_arm_b_gets_an_isolated_home(self):
         with tempfile.TemporaryDirectory() as w:
@@ -381,6 +425,26 @@ class Main(unittest.TestCase):
     def test_execute_needs_approval(self):
         os.environ.pop("MESH_AB_APPROVED_RUNS", None)
         self.assertEqual(self.main(["--execute", "--max-budget-usd", "1"]), 3)
+
+    def test_the_per_run_cap_is_six_dollars(self):
+        env = {"MESH_AB_APPROVED_RUNS": "99"}
+        self.assertEqual(self.main(["--execute", "--max-budget-usd", "6.01"], env), 2)  # argparse usage error
+        self.assertNotEqual(self.main(["--max-budget-usd", "6"], env), 2)
+
+    def test_probe_shell_is_a_dry_run_unless_executed(self):
+        out = io.StringIO()
+        old = sys.argv
+        sys.argv = ["run.py", "--probe-shell"]
+        try:
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(run.main(), 0)
+        finally:
+            sys.argv = old
+        self.assertIn("python3 -c", out.getvalue())
+        self.assertIn("dry run", out.getvalue())
+
+    def test_arm_m_is_accepted(self):
+        self.assertEqual(self.main(["--arms", "M"]), 0)
 
     def test_unsafe_claude_arg_refused(self):
         self.assertEqual(self.main(["--claude-arg=--dangerously-skip-permissions"]), 3)
@@ -641,7 +705,7 @@ class ChildContext(unittest.TestCase):
     def test_flags_that_widen_the_context_are_refused_in_both_spellings(self):
         for flag, value in (("--setting-sources", "user,project"), ("--plugin-dir", "/p"), ("--agents", "{}"),
                             ("--append-system-prompt", "x"), ("--append-system-prompt-file", "/f"),
-                            ("--system-prompt", "x"), ("--system-prompt-file", "/f")):
+                            ("--system-prompt", "x"), ("--system-prompt-file", "/f"), ("--max-budget-usd", "50")):
             self.assertEqual(run.unsafe_claude_args([flag, value]), [flag], flag)
             self.assertEqual(run.unsafe_claude_args([f"{flag}={value}"]), [f"{flag}={value}"], flag)
             self.assertEqual(run.unsafe_claude_args(["--max-turns", "5", flag, value]), [flag], flag)  # not hidden behind a decoy
