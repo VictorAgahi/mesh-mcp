@@ -377,4 +377,23 @@ mod tests {
         assert_eq!(of("/r/b/C/X.cs"), (true, true));
         assert_eq!(of("/r/loose.cs"), (false, false), "no project");
     }
+
+    #[test]
+    fn a_handler_is_evidence_for_its_own_repository_only() {
+        let mut table = MediatrTable::default();
+        let source = |handler, repo| {
+            Some(MediatrFile::Source {
+                global_using: false,
+                waiting: false,
+                handler,
+                repo,
+            })
+        };
+        table.set_file(Path::new("/r/a/H.cs"), source(true, 3));
+        table.set_file(Path::new("/r/b/G.cs"), source(false, 4));
+        table.rebuild();
+        assert!(table.repo_has_handler(3));
+        assert!(!table.repo_has_handler(4), "a file without a handler");
+        assert!(!table.repo_has_handler(5), "a repository with no file");
+    }
 }
