@@ -548,6 +548,9 @@ impl WorkspaceIndexer {
             roots: roots.into(),
             ..MeshSnapshot::default()
         };
+        snapshot
+            .contract_graph
+            .set_dispatch_rules(Self::dispatch_rules(config));
         let mut vfs = vfs;
         if let Some(vfs) = vfs.as_deref_mut() {
             Self::note_stable_rejects(vfs, &stable_rejects, &unread_configs);
@@ -1622,7 +1625,17 @@ impl WorkspaceIndexer {
             .map(ExtractConfig::from_contracts)
             .unwrap_or_default();
         extract_cfg.ts_aliases = TsAliasIndex::new(roots);
+        extract_cfg.call_receivers = mesh_core::dispatch_receivers(Self::dispatch_rules(config));
         extract_cfg
+    }
+
+    /// `[[engines.calls.dispatch]]` (9.0 T93).
+    fn dispatch_rules(config: &Config) -> &[mesh_core::DispatchRule] {
+        config
+            .engines
+            .calls
+            .as_ref()
+            .map_or(&[], |c| c.dispatch.as_slice())
     }
 
     /// Reads `[engines.docs] enabled`, `[engines.contracts] enabled` and

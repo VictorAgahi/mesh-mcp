@@ -125,6 +125,14 @@ pub struct FlowStep<'g> {
     pub confidence: EdgeConfidence,
 }
 
+impl FlowStep<'_> {
+    /// The reason of the `[[engines.calls.dispatch]]` rule a `Call` step came from, `None` for a
+    /// call resolved from the code.
+    pub fn declared_reason(&self) -> Option<&str> {
+        self.via.as_deref()?.strip_prefix("declared: ")
+    }
+}
+
 /// What a hop leads to past its last step, per topic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

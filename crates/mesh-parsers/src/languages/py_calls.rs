@@ -184,7 +184,7 @@ fn init_injections(b: &mut Builder, func: Node, class: &str, source: &[u8]) {
 }
 
 /// The call facts of one parsed Python file.
-pub fn extract(tree: &Tree, source: &[u8]) -> CallFacts {
+pub fn extract(tree: &Tree, source: &[u8], receivers: &[String]) -> CallFacts {
     let root = tree.root_node();
     let mut b = Builder::new();
 
@@ -407,6 +407,9 @@ pub fn extract(tree: &Tree, source: &[u8]) -> CallFacts {
                             Some((callee, CallReceiver::This))
                         } else if modules.contains(name) && !shadows.has(caller, name) {
                             Some((callee, CallReceiver::Namespace(CompactStr::new(name))))
+                        } else if receivers.iter().any(|r| r == name) {
+                            // A local or parameter an `[[engines.calls.dispatch]]` rule names.
+                            Some((callee, CallReceiver::Local(CompactStr::new(name))))
                         } else {
                             None
                         }
@@ -499,7 +502,7 @@ mod tests {
             LanguageKind::Python,
             code,
             AstGuard::INDEX_PARSE_TIMEOUT_MICROS,
-            |tree| extract(tree, code.as_bytes()),
+            |tree| extract(tree, code.as_bytes(), &[]),
         ) {
             ParseOutcome::Parsed(f) => f,
             _ => CallFacts::default(),

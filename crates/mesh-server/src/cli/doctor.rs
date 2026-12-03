@@ -90,13 +90,16 @@ impl DoctorCheck {
 impl DoctorCommand {
     /// Scans the workspace once (no persistent cache, nothing written) and
     /// reports the rejected-file summary: counts per reason, first 10 paths.
-    fn index_health_check(config_path: Option<&Path>) -> DoctorCheck {
-        let check = Self::index_health_inner(config_path);
+    fn index_health_check(config_path: Option<&Path>) -> Vec<DoctorCheck> {
+        let mut dispatch = None;
+        let check = Self::index_health_inner(config_path, &mut dispatch);
         // The depth line is part of the summary every branch prints, but a cut tree is never "ok".
-        if check.status == "ok" && check.message.contains("Crawl depth limit (") {
-            return DoctorCheck::warn(check.name, check.message);
-        }
-        check
+        let check = if check.status == "ok" && check.message.contains("Crawl depth limit (") {
+            DoctorCheck::warn(check.name, check.message)
+        } else {
+            check
+        };
+        std::iter::once(check).chain(dispatch).collect()
     }
 
     /// A `file_pattern` (contract pattern, `[[coverage.candidates]]`, `[[coverage.ignore_rule]]`)
@@ -129,7 +132,68 @@ impl DoctorCommand {
         (!unmatched.is_empty()).then(|| DoctorCheck::warn("File patterns", unmatched.join("; ")))
     }
 
-    fn index_health_inner(config_path: Option<&Path>) -> DoctorCheck {
+    /// `[[engines.calls.dispatch]]` (9.0 T93): the rule count, rules the engine ignores (same
+    /// parser as the engine) and rules that matched nothing in the graph just built (same matcher).
+    /// `None` without rules.
+    fn dispatch_check(config: &Config, graph: &mesh_core::ContractGraph) -> Option<DoctorCheck> {
+        let rules = config.engines.calls.as_ref().map(|c| c.dispatch.as_slice())?;
+        if rules.is_empty() {
+            return None;
+        }
+        let mut problems: Vec<String> = Vec::new();
+        if rules.len() > mesh_core::MAX_DISPATCH_RULES {
+            problems.push(format!(
+                "{} rules, only the first {} are read",
+                rules.len(),
+                mesh_core::MAX_DISPATCH_RULES
+            ));
+        }
+        for (i, r) in rules.iter().enumerate().take(mesh_core::MAX_DISPATCH_RULES) {
+            if let Err(why) = mesh_core::check_dispatch_rule(r) {
+                problems.push(format!("rule #{}: {why}; the rule is skipped", i + 1));
+            }
+        }
+        let hits = graph.dispatch_rule_hits();
+        if hits.is_empty() {
+            problems.push(
+                "not evaluated: no indexed file holds both an entry and a producer, so no call path exists to connect"
+                    .to_string(),
+            );
+        } else {
+            for (i, n) in hits {
+                if *n == 0 {
+                    problems.push(format!(
+                        "rule #{} matched nothing (no call site, callable or class of that shape in the workspace): {:?}",
+                        i + 1,
+                        rules[*i].reason
+                    ));
+                }
+            }
+        }
+        let capped = graph.call_stats().dispatch_capped;
+        if capped > 0 {
+            problems.push(format!(
+                "{capped} rule(s) cut at {} declared edges each",
+                mesh_core::MAX_DECLARED_EDGES_PER_RULE
+            ));
+        }
+        Some(if problems.is_empty() {
+            DoctorCheck::ok(
+                "Call dispatch",
+                format!(
+                    "{} declared rule(s), each matched at least once; their hops are labelled declared, never exact",
+                    rules.len()
+                ),
+            )
+        } else {
+            DoctorCheck::warn("Call dispatch", problems.join("; "))
+        })
+    }
+
+    fn index_health_inner(
+        config_path: Option<&Path>,
+        dispatch: &mut Option<DoctorCheck>,
+    ) -> DoctorCheck {
         let Ok((config, base_dir)) = WorkspaceIndexer::discover_config(config_path) else {
             return DoctorCheck::info("Index health", "skipped (no config to scan)");
         };
@@ -142,6 +206,7 @@ impl DoctorCommand {
         }
         let roots = WorkspaceIndexer::resolve_roots(&config, &base_dir);
         let snapshot = WorkspaceIndexer::build_snapshot(&config, &roots, None, None, None);
+        *dispatch = Self::dispatch_check(&config, &snapshot.contract_graph);
         let health = &snapshot.health;
         let summary = health.render_summary(10);
         let summary = summary.trim_end();
@@ -846,7 +911,7 @@ impl DoctorCommand {
 
         // 7. Index health: the files a search can never
         // return, with the same reasons and sizes the tools' notes give.
-        checks.push(Self::index_health_check(config_path));
+        checks.extend(Self::index_health_check(config_path));
         checks.extend(Self::file_pattern_check(config_path));
 
         // 8. Repairable health: socket permissions, daemon

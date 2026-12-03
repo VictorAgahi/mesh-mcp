@@ -164,6 +164,10 @@ pub struct IndexHealth {
     /// resolved. Set after every reconcile.
     #[serde(default)]
     pub call_files_missing_sites: usize,
+    /// `[[engines.calls.dispatch]]` rules cut at their edge cap by the last derive: some declared
+    /// calls are missing. Set after every reconcile.
+    #[serde(default)]
+    pub call_dispatch_capped: usize,
     /// Java, Go and Python files indexed without call facts because of their path (test
     /// code, generated code, `testing/`, `fixtures/`, `gen/` directories). Counted like
     /// `files_scanned`: by what each scan pass saw.
@@ -362,6 +366,7 @@ impl IndexHealth {
         self.call_hops_capped = stats.hops_capped;
         self.call_interfaces_unmatched = stats.pairs_capped;
         self.call_files_missing_sites = stats.missing_sites;
+        self.call_dispatch_capped = stats.dispatch_capped;
     }
 
     /// Takes the number of wildcard hubs the last topic pass cut at the producer cap.
@@ -583,6 +588,7 @@ impl IndexHealth {
             || self.call_hops_capped > 0
             || self.call_interfaces_unmatched > 0
             || self.call_files_missing_sites > 0
+            || self.call_dispatch_capped > 0
     }
 
     #[inline]
@@ -801,6 +807,15 @@ impl IndexHealth {
                 "    {} file(s) on a call path without call sites (calls layer: their calls are \
                  not resolved; the file no longer reads or parses)",
                 self.call_files_missing_sites
+            );
+        }
+        if self.call_dispatch_capped > 0 {
+            let _ = writeln!(
+                out,
+                "    {} `[[engines.calls.dispatch]]` rule(s) cut at {} declared edges each (calls layer: \
+                 the declared calls past the cap are missing; narrow the rule)",
+                self.call_dispatch_capped,
+                crate::contracts::MAX_DECLARED_EDGES_PER_RULE
             );
         }
         if self.files_call_facts_skipped_path > 0 {

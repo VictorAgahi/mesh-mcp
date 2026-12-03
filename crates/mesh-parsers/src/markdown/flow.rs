@@ -220,7 +220,21 @@ impl MarkdownFormatter {
             return Self::flow_with_table(out, &files, &head_used, "");
         }
         const FOOTER_UPPER_BOUND: usize = 160;
-        let fixed = out.len() + notes.len() + 96 + FOOTER_UPPER_BOUND + tail;
+        let declared_steps = |hops: &[FlowHop]| {
+            hops.iter()
+                .flat_map(|h| &h.steps)
+                .filter(|s| s.declared_reason().is_some())
+                .count()
+        };
+        let declared_footer = |n: usize| {
+            format!("\n*{n} hop(s) through config-declared dispatch (`[[engines.calls.dispatch]]`): the project's config asserts these calls, nothing in the code resolves them.*\n")
+        };
+        let footer_room = if declared_steps(&trace.hops) > 0 {
+            declared_footer(trace.hops.len()).len()
+        } else {
+            0
+        };
+        let fixed = out.len() + notes.len() + 96 + FOOTER_UPPER_BOUND + tail + footer_room;
         let mut body = String::new();
         let mut end = offset;
         let mut used = head_used.clone();
@@ -297,7 +311,13 @@ impl MarkdownFormatter {
                 "\n*More hops: repeat the same call with `offset: {end}` for the next page.*\n"
             ));
         }
-        let body = format!("{body}{tail}");
+        let shown = declared_steps(&trace.hops[offset..end]);
+        let footer = if shown > 0 {
+            declared_footer(shown)
+        } else {
+            String::new()
+        };
+        let body = format!("{body}{tail}{footer}");
         Self::flow_with_table(out, &files, &used, &body)
     }
 
@@ -460,16 +480,26 @@ impl MarkdownFormatter {
                     (Some(f), Some(l)) => format!(" at {}", files.at(step.node.repo_id, f, l)),
                     _ => String::new(),
                 };
-                let via = step
-                    .via
-                    .as_deref()
-                    .map(|v| format!("{v}, "))
-                    .unwrap_or_default();
+                // A declared hop says so and why; it is never `exact` and its rule's reason is
+                // the project's, so the label is the only thing said about its strength.
+                let strength = match step.declared_reason() {
+                    Some(reason) if step.confidence == EdgeConfidence::Ambiguous => {
+                        format!("declared: {reason}, ambiguous")
+                    }
+                    Some(reason) => format!("declared: {reason}"),
+                    None => {
+                        let via = step
+                            .via
+                            .as_deref()
+                            .map(|v| format!("{v}, "))
+                            .unwrap_or_default();
+                        format!("{via}{}", step.confidence.label())
+                    }
+                };
                 format!(
-                    "{} {} ({at}){site} [{via}{}]",
+                    "{} {} ({at}){site} [{strength}]",
                     if forward { "call" } else { "called by" },
                     Self::flow_name(&step.node.name),
-                    step.confidence.label()
                 )
             }
             kind => {

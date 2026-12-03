@@ -38,8 +38,8 @@ pub use audit::{
 };
 pub use celery_apps::{CeleryFile, CelerySite, CelerySource, CeleryTable};
 pub use config::{
-    expand_roots, strip_workspace_root_prefix, AsyncApiConfig, Config, ConfigError,
-    ContractsConfig, CustomPatternConfig, GrpcConfig, OpenApiConfig, PatternConfidence,
+    expand_roots, strip_workspace_root_prefix, AsyncApiConfig, CallsConfig, Config, ConfigError,
+    ContractsConfig, DispatchRule, MAX_DISPATCH_RULES, CustomPatternConfig, GrpcConfig, OpenApiConfig, PatternConfidence,
     PatternKind, PlaceholderDefaults, ProducerCallConfig, ReadGovernanceMode, WorkspaceConfig,
     MAX_PRODUCER_CALLS,
 };
@@ -47,7 +47,8 @@ pub use config_values::{ConfigEntry, ConfigFile, ConfigValues};
 pub use contracts::{
     fold_rpc_name, hub_topic, is_member_ref, is_subject_pattern, normalize_topic_key,
     payload_json_family, qualified_topic_key, service_from_client_field_name,
-    split_qualified_topic_key, subject_matches, topic_spelling, AnomalySite, Broker, CallFact,
+    check_dispatch_rule, dispatch_receivers, split_qualified_topic_key, subject_matches,
+    topic_spelling, AnomalySite, Broker, CallFact,
     CallFacts, CallReceiver, CallStats, CallableFact, Channel, ChannelSite, ContractGraph,
     CycleEdge, CycleEntry, DeclaredPayloadTypes, DependentsMatch, EventAnomalies, EventChannel,
     EventHop, EventHops, EventSite, FanOutProducer, FieldClash, FieldGap, FlowBounds, FlowCentres,
@@ -61,7 +62,7 @@ pub use contracts::{
     ANOMALY_FAN_OUT_CONSUMERS, ANOMALY_FAN_OUT_TOPICS, ANOMALY_MAX_CYCLE_SITES, ASYNCAPI_PACKAGE,
     CALLABLE_ID_BASE, CLIENT_FIELD_BINDING_PREFIX, CONST_VALUE_PREFIX, DEFAULT_CALL_DEPTH,
     DEFAULT_EVENT_DEPTH, DEFAULT_FAN_OUT, HANDLER_REF_PREFIX, MAX_CALL_DEPTH,
-    MAX_DERIVED_CALL_SITES, MAX_EVENT_DEPTH, MAX_FAN_OUT, MAX_FLOW_HOPS,
+    MAX_DECLARED_EDGES_PER_RULE, MAX_DERIVED_CALL_SITES, MAX_EVENT_DEPTH, MAX_FAN_OUT, MAX_FLOW_HOPS,
     MAX_PAYLOAD_FIELDS_PER_TYPE, MAX_PAYLOAD_SHAPES_PER_TOPIC, MAX_PAYLOAD_SITES_PER_FILE,
     MAX_PAYLOAD_TYPES_PER_FILE, MAX_PAYLOAD_TYPE_NAMES_PER_FILE, MAX_STRUCTURAL_IMPLS,
     MAX_STRUCTURAL_PAIRS, MAX_TYPE_HOPS, MAX_WILDCARD_PRODUCERS, RPC_EXACT_METHOD_PREFIX,

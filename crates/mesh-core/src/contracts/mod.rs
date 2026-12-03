@@ -13,6 +13,7 @@ mod broker;
 mod calls;
 mod channels;
 mod delta;
+mod dispatch;
 mod event_diff;
 mod flow;
 mod flow_view;
@@ -33,10 +34,11 @@ pub use broker::{qualified_topic_key, split_qualified_topic_key, Broker};
 pub use calls::{
     CallFact, CallFacts, CallReceiver, CallStats, CallableFact, ImportFact, InjectionFact,
     TypeFact, TypeFactKind, CALLABLE_ID_BASE, MAX_DERIVED_CALL_SITES, MAX_STRUCTURAL_IMPLS,
-    MAX_STRUCTURAL_PAIRS, MAX_TYPE_HOPS,
+    MAX_DECLARED_EDGES_PER_RULE, MAX_STRUCTURAL_PAIRS, MAX_TYPE_HOPS,
 };
 pub use channels::{Channel, ChannelSite};
 pub use delta::ReconcileMode;
+pub use dispatch::{check_dispatch_rule, dispatch_receivers};
 pub use event_diff::{EventChannel, EventHop, EventHops, EventSite, HopEnd};
 pub use flow::{
     FlowBounds, FlowDirection, FlowEnd, FlowEntry, FlowHop, FlowLimit, FlowNext, FlowOutcome,
@@ -556,6 +558,9 @@ pub struct ContractGraph {
     /// Set by every change the calls layer reads (`call_facts`, a producer or consumer
     /// registered on a node of a file with call facts); cleared by `derive_calls`.
     calls_dirty: bool,
+    /// `[[engines.calls.dispatch]]`, compiled (see `dispatch`): set once by the indexer before
+    /// the first derive, carried by every clone of the graph.
+    dispatch: std::sync::Arc<Vec<dispatch::CompiledRule>>,
     /// Test override of [`MAX_DERIVED_CALL_SITES`] (0: the constant).
     call_site_budget: usize,
     /// Test override of [`MAX_STRUCTURAL_PAIRS`] (0: the constant).
