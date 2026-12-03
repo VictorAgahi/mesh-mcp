@@ -484,6 +484,9 @@ consumer_group = 1             # the class consuming it
 confidence = "heuristic"       # optional: exact | heuristic (default heuristic)
 ```
 
+`topic = "report-jobs"` replaces `target_group` when the matched text carries no name (a call
+through a queue handle, `reportQueue.add(`): every match of `regex` is that topic.
+
 `confidence` (topic patterns only) is the confidence `analyze_impact` reports for the Produces /
 Consumes edges the pattern creates. It defaults to `heuristic`: a regex cannot tell a literal
 topic from an emission that goes through a mapping table (`EVENTS[kind]`, a constant looked up
@@ -735,7 +738,7 @@ Every key below changes behaviour.
 | `[workspace.http_prefixes]` | **wired** — per-root override of `http_prefix`, keyed by root directory name, path relative to the workspace root, or a glob on either (7.1.9) |
 | `[workspace.mount_aliases]` | **wired** — translates container bind-mount paths (e.g. `/workspace`) to local host roots |
 | `[engines.docs]` `enabled`, `paths`, `aliases`, `stop_words`, `exact_phrase_boost`, `fuzzy_fallback`, `sanitize_prompt_injections` | **wired** — `enabled` toggles doc indexing, `paths` restricts doc scope (`"docs/**"` or `"${workspace_root}/docs/**"`), `fuzzy_fallback` controls full-text fallback |
-| `[[engines.contracts.patterns]]` `name`, `kind`, `file_pattern`, `regex`, `target_group`, `consumer_group`, `confidence` | **wired** — `confidence` (`exact` or `heuristic`, topic patterns only, default `heuristic` since 7.1.8) is the confidence of the edges the pattern creates; editing a pattern re-extracts only the files it applies to |
+| `[[engines.contracts.patterns]]` `name`, `kind`, `file_pattern`, `regex`, `target_group`, `topic`, `consumer_group`, `confidence` | **wired** — `topic` (a fixed topic for every match, instead of a captured `target_group`; not empty, not combined with a `target_group` other than 1) binds a call through a handle such as `reportQueue.add(`; `confidence` (`exact` or `heuristic`, topic patterns only, default `heuristic` since 7.1.8) is the confidence of the edges the pattern creates; editing a pattern re-extracts only the files it applies to |
 | `[engines.contracts.grpc]` `proto_dirs`, `controller_annotations`, `canonical_fqcn_projection` | **wired** — scopes `.proto` dirs, configures controller annotations (e.g. `@GrpcMethod`), and controls canonical FQCN projection |
 | `[engines.contracts.spring]` `enabled`, `property_files`, `resolve_placeholders`, `auto_redact_secrets` | **wired** — scopes property files, resolves `${...}` placeholders, and masks sensitive secrets |
 | `[engines.contracts.openapi]` `enabled`, `spec_files` | **wired** — scopes OpenAPI spec detection |

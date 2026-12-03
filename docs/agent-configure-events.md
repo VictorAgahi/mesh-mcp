@@ -51,6 +51,27 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
      `regex` that captures the topic value in `target_group`, and a `file_pattern`. Producers and
      consumers of one event must yield the same key. Test every regex against real lines with
      `rg -n '<regex>' <root>` before adding it.
+   - a queue reached through a handle, where the call site carries no name
+     (`this.reportQueue = createQueue({ name: 'report-jobs' })`, later `this.reportQueue.add(...)`):
+     the regex cannot capture the topic, so give the pattern a fixed `topic` instead of a
+     `target_group`. Every match of the regex is then that topic; `topic` cannot be empty and
+     cannot be combined with a `target_group` other than 1. Write the consumer the same way, or
+     capture the same name.
+     ```toml
+     [[engines.contracts.patterns]]
+     name = "report-queue-add"
+     kind = "topic_producer"
+     file_pattern = "*.ts"
+     regex = '\breportQueue\.add\('
+     topic = "report-jobs"
+
+     [[engines.contracts.patterns]]
+     name = "report-worker"
+     kind = "topic_consumer"
+     file_pattern = "*.ts"
+     regex = 'new ReportWorker\('
+     topic = "report-jobs"
+     ```
    - a candidate you have read and judged not to be a message site:
      ```toml
      [[coverage.ignore]]

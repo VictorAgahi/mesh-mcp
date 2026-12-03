@@ -22,6 +22,9 @@ pub enum ConfigError {
     #[error("Invalid file_pattern in [[{0}]] `{1}`: {2}")]
     InvalidFilePattern(&'static str, String, &'static str),
 
+    #[error("Invalid topic in [[engines.contracts.patterns]] `{0}`: {1}")]
+    InvalidPatternTopic(String, &'static str),
+
     #[error("Invalid glob pattern '{0}': {1}")]
     GlobPatternError(String, String),
 
@@ -456,6 +459,11 @@ pub struct CustomPatternConfig {
     pub regex: String,
     #[serde(default = "default_group_1")]
     pub target_group: usize,
+    /// A fixed topic: every match of `regex` names this topic, whatever the matched text
+    /// holds (a call through a handle such as `reportQueue.add(` that carries no name).
+    /// Replaces `target_group`, which must then stay at its default.
+    #[serde(default)]
+    pub topic: Option<String>,
     #[serde(default)]
     pub consumer_group: Option<usize>,
     /// Confidence of the topic edges this pattern produces (`topic_producer` /
@@ -593,6 +601,19 @@ impl CustomPatternConfig {
         self.file_pattern
             .as_deref()
             .is_none_or(|fp| file_pattern_matches(fp, path))
+    }
+
+    /// Why this pattern's `topic` is unusable, if it is: blank, or combined with a
+    /// `target_group` other than the default.
+    pub fn topic_error(&self) -> Option<&'static str> {
+        let topic = self.topic.as_deref()?;
+        if topic.trim().is_empty() {
+            Some("topic is empty")
+        } else if self.target_group != default_group_1() {
+            Some("topic and target_group are exclusive: topic replaces the captured group")
+        } else {
+            None
+        }
     }
 
     /// Whether the topic edges of this pattern are reported as `exact`.
@@ -874,6 +895,11 @@ impl Config {
                     .iter()
                     .map(|r| ("coverage.ignore_rule", &r.file_pattern)),
             );
+        for p in cfg.engines.contracts.iter().flat_map(|c| &c.patterns) {
+            if let Some(why) = p.topic_error() {
+                return Err(ConfigError::InvalidPatternTopic(p.name.clone(), why));
+            }
+        }
         for (table, fp) in patterns {
             if let Some(why) = fp
                 .as_deref()
@@ -1139,5 +1165,34 @@ roots = ["."]
             skills.get("absent").map(String::as_str),
             Some("skills/nope.md")
         );
+    }
+
+    fn load_with(extra: &str) -> Result<Config, ConfigError> {
+        Config::load_from_str(&format!(
+            "[workspace]\nname = \"w\"\nroots = [\".\"]\n[[engines.contracts.patterns]]\nname = \"p\"\nkind = \"topic_producer\"\nregex = 'x'\n{extra}"
+        ))
+    }
+
+    #[test]
+    fn pattern_topic_must_be_non_blank_and_exclusive_with_target_group() {
+        let topic = |c: Config| c.engines.contracts.unwrap().patterns[0].topic.clone();
+        assert_eq!(
+            topic(load_with("topic = \"report-jobs\"\n").unwrap()).as_deref(),
+            Some("report-jobs")
+        );
+        // The default group spelled out is no conflict.
+        assert!(load_with("topic = \"q\"\ntarget_group = 1\n").is_ok());
+        assert!(load_with("").is_ok());
+        for bad in [
+            "topic = \"\"\n",
+            "topic = \"  \\t\"\n",
+            "topic = \"q\"\ntarget_group = 2\n",
+        ] {
+            let err = load_with(bad).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::InvalidPatternTopic(..)),
+                "{bad}: {err}"
+            );
+        }
     }
 }

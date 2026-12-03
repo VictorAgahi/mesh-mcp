@@ -176,7 +176,8 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// v46: a Python name the calling function binds itself no longer reads the module's value (its lone name-shaped, non-credential string literal where a topic is named, else no topic); a triple-quoted string keeps no stray quotes; a credential-named Python constant is no topic (ticket 79). Two-argument sends read a local as the topic only when its own name says topic; a credential word in a constant's name no longer drops a name ending in a topic word.
 /// v47: a C# class named `*Projector` consumes the event of each of its `When(E)` methods, gated like the `AddDomainEvent` convention (ticket 83).
 /// v48: a contract pattern's `file_pattern` accepts brace and comma lists (`*.{ts,tsx}`), which matched no file before (ticket 90).
-const SCHEMA_VERSION: u8 = 48;
+/// v49: a contract pattern with a fixed `topic` binds every match to that topic (ticket 92).
+const SCHEMA_VERSION: u8 = 49;
 
 /// How long a cache statement waits for another connection's lock (other processes of the
 /// same workspace share the database) before failing with `SQLITE_BUSY`.
