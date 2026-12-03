@@ -136,6 +136,13 @@ TASKS = [
                "`k8s.io/apimachinery/pkg/util/wait`. List every package, in `kubernetes` and in the 33 libraries, "
                "that imports `k8s.io/apimachinery/pkg/util/wait` directly, in an import statement of its own files "
                "(a package that only reaches it through another package is not listed)."},
+    {"id": "S1", "mode": "f1", "kind": "callers of one function (symbol-level usage)",
+     "prompt": INTRO + SCOPE + STYLE + "Someone plans to change the signature of the generic function `New` of the "
+               "package `k8s.io/apimachinery/pkg/util/sets` (the constructor `sets.New[T](items...)`). List every "
+               "package, in `kubernetes` and in the 33 libraries, that calls that function in one of its files, with or "
+               "without explicit type arguments and under whatever name the package is imported. A package that only "
+               "calls other functions or methods of `sets`, that only mentions `New` without calling it, or that calls "
+               "some other function named `New`, is not listed; the package `sets` itself is not listed."},
     {"id": "M1", "mode": "f1", "kind": "module-level blast radius",
      "prompt": module_prompt("api", "`k8s.io/api`, the Kubernetes API object types")},
     {"id": "M2", "mode": "f1", "kind": "module-level blast radius",
@@ -275,7 +282,7 @@ BANNED_WORDS = ("mesh", "mcp", "find_dependents", "analyze_impact", "smart_searc
 
 
 def selftest():
-    assert [t["id"] for t in TASKS] == ["T1", "T2", "T3", "M1", "M2"]
+    assert [t["id"] for t in TASKS] == ["T1", "T2", "T3", "S1", "M1", "M2"]
     assert len(REPOS) == 34 and len(set(REPOS)) == 34
     for t in TASKS:
         exp = expected(t["id"])
@@ -286,7 +293,7 @@ def selftest():
         assert not verdict(t["id"], "")[0], t["id"]
         assert not [w for w in BANNED_WORDS if w in t["prompt"].lower()], (t["id"], t["prompt"])
         assert "ANSWER.txt" not in t["prompt"]
-        if t["id"][0] == "T":  # Amendment 1: answer >= 200 items
+        if t["id"][0] in "TS":  # Amendment 1: answer >= 200 items
             assert len(exp) >= 200, t["id"]
             assert all(re.fullmatch(r"k8s\.io/[\w.\-]+(/[\w.\-]+)*", x) for x in exp), t["id"]
         else:  # or >= 3 hops: the module lines form a chain of depth >= 3 down to the target

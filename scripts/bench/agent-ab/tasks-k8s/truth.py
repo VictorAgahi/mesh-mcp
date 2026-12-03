@@ -2,7 +2,8 @@
 """First-pass truth of tasks-k8s, from `go list` only (no mesh-mcp, no regex over sources).
 
     python3 -I truth.py UNSPLIT sizes            # answer size of every pre-registered candidate (PREREGISTRATION.md)
-    python3 -I truth.py UNSPLIT derive OUTDIR    # write the expected answer files of the chosen tasks
+    python3 -I truth.py UNSPLIT derive OUTDIR    # write the expected answer files of T1-T3, M1, M2
+    python3 -I truth.py UNSPLIT symbols OUTDIR   # S1: callers of one function, go/types (symuse/main.go), minutes
 
 UNSPLIT is `git archive 16b319ff` of kubernetes extracted in a scratch directory (outside the task workspace): `go list`
 needs the module graph (go.work plus vendor/), which the split workspace does not carry.
@@ -149,6 +150,32 @@ def derive(pk, uni, out):
     return log
 
 
+S1 = [("k8s.io/apimachinery/pkg/util/wait", "Until"), ("k8s.io/apimachinery/pkg/util/wait", "PollUntilContextTimeout"),
+      ("k8s.io/apimachinery/pkg/util/runtime", "HandleError"), ("k8s.io/apimachinery/pkg/api/errors", "IsNotFound"),
+      ("k8s.io/apimachinery/pkg/util/sets", "New")]  # Extension 2 of PREREGISTRATION.md
+S_MIN = 200
+
+
+def callers(pk, uni, unsplit):
+    """{(package, function): sorted calling packages} for every S1 candidate, by go/types (symuse/main.go built inside the
+    unsplit tree: it needs the vendored x/tools). The packages are loaded once, as the union of the direct importers."""
+    root = os.path.realpath(unsplit)
+    os.makedirs(f"{root}/hack/zz-symuse", exist_ok=True)
+    subprocess.run(["cp", os.path.join(os.path.dirname(os.path.abspath(__file__)), "symuse", "main.go"),
+                    f"{root}/hack/zz-symuse/main.go"], check=True)
+    exe = f"{root}/hack/zz-symuse/symuse.bin"
+    subprocess.run(["go", "-C", root, "build", "-o", exe, "./hack/zz-symuse"], check=True,
+                   env={**os.environ, "GOFLAGS": "-mod=vendor"})  # host GOOS: the tool itself must run here
+    imp = sorted({i for p, _ in S1 for i in direct(pk, uni, p)})
+    out = subprocess.run([exe, ",".join(f"{p}:{f}" for p, f in S1), *imp], cwd=root, capture_output=True, text=True,
+                         env={**os.environ, **ENV}, check=True).stdout
+    res = collections.defaultdict(set)
+    for line in out.splitlines():
+        key, pkg = line.split()
+        res[tuple(key.split(":"))].add(pkg)
+    return {k: sorted(v) for k, v in res.items()}
+
+
 def main():
     unsplit, cmd = sys.argv[1], sys.argv[2]
     pk, uni = load(unsplit)
@@ -156,6 +183,13 @@ def main():
     if cmd == "sizes":
         for k, v in sizes(pk, uni).items():
             print(k, *v, sep="\n  ")
+    elif cmd == "symbols":  # S1: needs the Go tool and minutes; writes expected/S1.txt
+        res = callers(pk, uni, unsplit)
+        sz = [((f"{p}.{f}"), len(res.get((p, f), []))) for p, f in S1]
+        pick_ = next(((p, f) for p, f in S1 if len(res.get((p, f), [])) >= S_MIN), None)
+        print(json.dumps({"sizes": sz, "chosen": pick_}, indent=1))
+        if pick_:
+            open(f"{sys.argv[3]}/S1.txt", "w").write("\n".join(res[pick_]) + "\n")
     else:
         print(json.dumps(derive(pk, uni, sys.argv[3]), indent=1))
 

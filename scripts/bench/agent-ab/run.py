@@ -141,6 +141,9 @@ def mcp_config(arm, args, task, workdir):
         # A per-run HOME keeps the run away from the user's ~/.cache/mesh-mcp index cache and meshd.
         home = Path(workdir) / "home"
         home.mkdir(exist_ok=True)
+        warm = getattr(args, "warm_home", None)
+        if warm:  # a pre-warmed index cache (`mesh-mcp ... graph` once under a scratch HOME), copied so no run can change it
+            shutil.copytree(Path(warm) / ".cache" / "mesh-mcp", home / ".cache" / "mesh-mcp", dirs_exist_ok=True)
         env = {"HOME": str(home), "MESH_AUDIT_DB": str(Path(args.results).resolve().with_suffix(".audit.db")),
                "MESH_SOCKET_PATH": str(Path(workdir) / "mesh.sock")}
         cfg = {"mcpServers": {"mesh-mcp": {
@@ -493,6 +496,8 @@ def main():
     ap.add_argument("--reps", type=int, default=3)
     ap.add_argument("--mesh-binary")
     ap.add_argument("--mesh-config")
+    ap.add_argument("--warm-home", help="a scratch HOME whose .cache/mesh-mcp holds the pre-warmed index (tasks-k8s/README.md); "
+                    "copied into each arm B/C/F/T run's own HOME, so those runs start warm instead of cold")
     ap.add_argument("--model")
     ap.add_argument("--claude", default="claude")
     ap.add_argument("--output-format", choices=["stream-json", "json"], default="stream-json")
