@@ -447,11 +447,14 @@ the placeholder as written by the extractor under `keep`; under `strip` read `${
 | TypeScript / JavaScript `process.env.X`, `process.env['X']`, `<config>.get('X')`, `<config>.getOrThrow('X')` (receiver named `*config*`), with `?? 'd'` / `\|\| 'd'`, through local and module `const`s | `${X}` / `${X:d}` |
 | Go `os.Getenv("X")`, `viper.GetString("a.b")` / `viper.Get(...)`, directly or through `v := os.Getenv("X")` | `${X}` |
 | Python `os.environ["X"]`, `os.environ.get("X"[, "d"])`, `os.getenv("X"[, "d"])`, directly or through a module-level assignment | `${X}` / `${X:d}` |
+| Python `CFG["section"]["key"]` where `CFG` is a module-level name assigned only from calls of a configuration loader (a callee name with a word `conf`, `cfg`, `settings`, `dynaconf` or starting with `config`: `get_system_config`, `load_conf`, `ConfigParser`; not `dict`, `json.loads`, `find_conflicts`), directly, through a module constant or through a `subscribe(LIST)` module-level list. The option part is lowercased, as `configparser` does (a camelCase yaml key read this way stays unresolved) | `${section.key}` |
 | Java `"${a.b}"` / `"${a.b:d}"` in `@KafkaListener`, or a field / parameter annotated `@Value("${a.b}")` passed to `kafkaTemplate.send` | as written |
 
 Values come from: Spring `application*.yml` / `*.properties` (dotted keys; honours
 `[engines.contracts.spring] property_files`), the four dotenv templates `.env.example`,
-`.env.sample`, `.env.template` and `.env.dist` (exact names; no other dotenv file is read), a compose
+`.env.sample`, `.env.template` and `.env.dist` (exact names; no other dotenv file is read), INI files
+(`[section]` / `key = value`, read as `section.key`, option names lowercased; a value holding a `${..}`
+interpolation is not kept), a compose
 `environment:` block (map or list form) and a Kubernetes `env:` list (`name` / `value`). Resolution:
 
 - one value for a key: the link is `exact`; a value that only a template (`.env.example`), a
@@ -490,7 +493,7 @@ Values come from: Spring `application*.yml` / `*.properties` (dotted keys; honou
 Not resolved: Spring relaxed binding, `@ConfigurationProperties`, Helm / Kustomize templating,
 `env_file:` indirection, `docker-compose` `${VAR}` interpolation, a config object
 (`settings.KAFKA_TOPIC`, `config.kafka.topic`), NestJS `registerAs` factories, and any config file
-format other than the above (JSON, TOML, `.ini`).
+format other than the above (JSON, TOML).
 
 ### 3.7 JVM brokers in Java
 

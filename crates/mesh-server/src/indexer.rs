@@ -1463,14 +1463,14 @@ impl WorkspaceIndexer {
         }
     }
 
-    /// Whether `path` can hold the value of a `${key}` topic: a yaml / properties file or a
+    /// Whether `path` can hold the value of a `${key}` topic: a yaml / properties / ini file or a
     /// dotenv file.
     fn is_config_source(path: &Path) -> bool {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         config_values::is_env_template_name(name)
             || matches!(
                 path.extension().and_then(|e| e.to_str()),
-                Some("yml" | "yaml" | "properties")
+                Some("yml" | "yaml" | "properties" | "ini")
             )
     }
 
@@ -1876,6 +1876,7 @@ impl WorkspaceIndexer {
                     frag.props = Some(reg);
                 }
             }
+            "ini" => frag.config = Some(config_values::from_ini(content, template)),
             "yml" | "yaml" => {
                 let mut props = None;
                 let mut yaml_failed = false;

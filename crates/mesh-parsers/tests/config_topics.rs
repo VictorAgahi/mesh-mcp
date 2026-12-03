@@ -149,6 +149,82 @@ fn python_environ_reads_become_placeholders() {
 }
 
 #[test]
+fn python_config_mapping_reads_become_section_key_placeholders() {
+    let fi = index(
+        "svc/app.py",
+        "from confluent_kafka import Producer, Consumer\n\
+         CFG = load_config('x.ini')\n\
+         OUT = CFG['kafka-topics']['orders_out']\n\
+         IN_A = CFG['kafka-topics']['in_a']\n\
+         IN_B = CFG['kafka-topics']['in_b']\n\
+         TOPICS = [IN_A, IN_B]\n\
+         DECOY = {'t': {'k': 'x'}}\n\
+         def run(cfg):\n\
+         \x20   p = Producer({})\n\
+         \x20   p.produce(OUT, b'x')\n\
+         \x20   p.produce(CFG['kafka-topics']['inline'], b'x')\n\
+         \x20   p.produce(DECOY['t']['k'], b'x')\n\
+         \x20   p.produce(cfg['t']['k'], b'x')\n\
+         \x20   p.produce(CFG.get('t', 'dflt'), b'x')\n\
+         \x20   c = Consumer({})\n\
+         \x20   c.subscribe(TOPICS)\n",
+    );
+    assert_eq!(
+        recorded(&fi),
+        vec![
+            c("${kafka-topics.in_a}"),
+            c("${kafka-topics.in_b}"),
+            p("${kafka-topics.inline}"),
+            p("${kafka-topics.orders_out}"),
+        ]
+    );
+}
+
+#[test]
+fn python_config_mapping_gate_lowercases_options_and_rejects_data_constructors() {
+    let fi = index(
+        "svc/app.py",
+        "import json\n\
+         from collections import OrderedDict, defaultdict\n\
+         from confluent_kafka import Producer, Consumer\n\
+         CFG = ConfigParser()\n\
+         MAP = dict(a=1)\n\
+         DATA = json.loads('{}')\n\
+         OD = OrderedDict()\n\
+         DD = defaultdict(dict)\n\
+         CONFLICTS = find_conflicts()\n\
+         CONFIRMED = confirm_all()\n\
+         DYN = Dynaconf(a=1)\n\
+         RAW = RawConfigParser()\n\
+         MIXED: str\n\
+         MIXED = CFG['Topics']['MixedKey']\n\
+         LITERALS = ['lit-a', 'lit-b']\n\
+         def run():\n\
+         \x20   p = Producer({})\n\
+         \x20   p.produce(MIXED, b'x')\n\
+         \x20   p.produce(MAP['t']['k'], b'x')\n\
+         \x20   p.produce(DATA['t']['k'], b'x')\n\
+         \x20   p.produce(OD['t']['k'], b'x')\n\
+         \x20   p.produce(DD['t']['k'], b'x')\n\
+         \x20   p.produce(CONFLICTS['t']['k'], b'x')\n\
+         \x20   p.produce(CONFIRMED['t']['k'], b'x')\n\
+         \x20   p.produce(DYN['t']['dyn'], b'x')\n\
+         \x20   p.produce(RAW['t']['raw'], b'x')\n\
+         \x20   Consumer({}).subscribe(LITERALS)\n",
+    );
+    assert_eq!(
+        recorded(&fi),
+        vec![
+            c("lit-a"),
+            c("lit-b"),
+            p("${Topics.mixedkey}"),
+            p("${t.dyn}"),
+            p("${t.raw}")
+        ]
+    );
+}
+
+#[test]
 fn java_value_injected_fields_and_listener_placeholders_are_recorded() {
     let fi = index(
         "src/Svc.java",

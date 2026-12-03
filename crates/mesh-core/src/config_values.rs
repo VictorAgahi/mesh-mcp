@@ -1000,13 +1000,13 @@ pub fn is_multi_document(content: &str) -> bool {
     false
 }
 
-/// Whether `path` is a file configuration is read from (yaml, properties, a dotenv template).
+/// Whether `path` is a file configuration is read from (yaml, properties, ini, a dotenv template).
 pub fn is_config_path(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     is_env_template_name(name)
         || matches!(
             path.extension().and_then(|e| e.to_str()),
-            Some("yml" | "yaml" | "properties")
+            Some("yml" | "yaml" | "properties" | "ini")
         )
 }
 
@@ -1054,6 +1054,47 @@ pub fn from_dotenv(content: &str, weak: bool) -> ConfigFile {
             value.to_string()
         };
         push_entry(&mut file, &secrets, key.trim(), &value, weak);
+    }
+    file
+}
+
+/// The `section.key = value` lines of an INI file (Python `configparser`), kept under the dotted
+/// key `section.key`. Read as `configparser` reads it: a UTF-8 BOM is dropped, `=` or `:`
+/// delimiters, `#` / `;` comment lines, a header is `[name]` up to the first `]` (a trailing
+/// comment is allowed, an indented header too when no value is open), an indented line inside an
+/// open value is a continuation, option names are lowercased, a key before any header is ignored
+/// (`configparser` rejects the file). A value holding `${` is an interpolation (`${section:option}`)
+/// that is not this module's `${key:default}`: it is never kept, so no name is made up from it.
+pub fn from_ini(content: &str, weak: bool) -> ConfigFile {
+    let secrets = PropertyRegistry::new();
+    let mut file = ConfigFile::default();
+    let mut section = "";
+    let mut in_value = false;
+    for line in content.strip_prefix('\u{feff}').unwrap_or(content).lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with(['#', ';']) {
+            continue;
+        }
+        if line.starts_with([' ', '\t']) && in_value {
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix('[') {
+            if let Some((name, _)) = rest.split_once(']') {
+                section = name.trim();
+                in_value = false;
+                continue;
+            }
+        }
+        let Some((key, value)) = t.split_once(['=', ':']) else {
+            continue;
+        };
+        in_value = true;
+        let value = value.trim();
+        if section.is_empty() || value.contains("${") {
+            continue;
+        }
+        let dotted = format!("{section}.{}", key.trim().to_ascii_lowercase());
+        push_entry(&mut file, &secrets, &dotted, value, weak);
     }
     file
 }
@@ -1126,6 +1167,42 @@ fn unquote(s: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// An INI file (Python `configparser`) is read as `section.key`: comments, continuation
+    /// lines, `:` delimiters, a BOM, a header with a trailing comment or indented, lowercased
+    /// option names; a key before any header, an interpolation and a secret-named key are not kept.
+    #[test]
+    fn ini_files_are_read_as_section_dot_key() {
+        let pw = ["pass", "word"].concat();
+        let bom = '\u{feff}';
+        let text = format!(
+            "{bom}[kafka-topics]\nin_a = alpha\nin_b: beta\n; skip = no\nlist =\n    cont = nope\n\
+             MixedKey = mixed\ninterp = ${{common:prefix}}-orders\n\n[hdr] ; trailing comment\nafter = hdr-value\n\
+             [spaced]\n  [indented]\nunder = indented-value\n\n[db]\n{pw} = zz9\nname = orders\n"
+        );
+        let got: Vec<(String, String)> = from_ini(&text, false)
+            .entries
+            .iter()
+            .map(|e| (e.key.to_string(), e.value.to_string()))
+            .collect();
+        let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+        assert_eq!(
+            got,
+            vec![
+                pair("kafka-topics.in_a", "alpha"),
+                pair("kafka-topics.in_b", "beta"),
+                pair("kafka-topics.mixedkey", "mixed"),
+                pair("hdr.after", "hdr-value"),
+                pair("indented.under", "indented-value"),
+                pair("db.name", "orders"),
+            ]
+        );
+        // A key before any header is dropped (`configparser` rejects such a file).
+        let orphan = from_ini("# c\norphan = zz\n[s]\nk = v\n", false);
+        assert_eq!(orphan.entries.len(), 1);
+        assert_eq!(orphan.entries[0].key.as_str(), "s.k");
+    }
 
     /// 9.0 T8d: a connection string is masked wherever it sits (a literal, a continuation line of
     /// a verbatim literal, spaced pairs); placeholders, code and plain names are not.
@@ -1195,7 +1272,6 @@ mod tests {
             );
         }
     }
-    use super::*;
 
     fn values(files: &[(&str, ConfigFile)]) -> ConfigValues {
         let mut v = ConfigValues::default();

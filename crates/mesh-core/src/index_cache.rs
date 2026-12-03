@@ -169,7 +169,8 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// v39: Celery tasks on an app imported from another file (9.0 T33): `FileIndex` gained `celery`.
 /// v40: no topic for an email address, a generic Python `send` / `publish` without a broker import, or a Spring lifecycle event (L18, L19).
 /// v41: the legacy Spring Cloud Stream `source.output().send(..)` producer on a `Source` / `Processor` (ticket 73); the same ticket changed `is_test_path` (a directory under `src/main/<jvm source root>/` is production).
-const SCHEMA_VERSION: u8 = 41;
+/// v42: Python `CFG["section"]["key"]` topics read from a `configparser` mapping are the placeholder `${section.key}` (ticket 71); `.ini` files are read as configuration values.
+const SCHEMA_VERSION: u8 = 42;
 
 /// How long a cache statement waits for another connection's lock (other processes of the
 /// same workspace share the database) before failing with `SQLITE_BUSY`.
