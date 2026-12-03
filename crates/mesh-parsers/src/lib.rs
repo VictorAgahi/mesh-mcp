@@ -30,7 +30,7 @@ pub use languages::{
     PolyglotIndexer, RootRelativeIndex, TsAliasIndex,
 };
 pub use markdown::{
-    declaration_label, MarkdownFormatter, RouteImpactEntry, SearchPage, SearchResult,
-    MAX_OUTPUT_BYTES, NON_RESULT_RESERVE_BYTES,
+    declaration_label, DependentsTarget, MarkdownFormatter, RouteImpactEntry, SearchPage,
+    SearchResult, MAX_OUTPUT_BYTES, NON_RESULT_RESERVE_BYTES,
 };
 pub use topology::{Aggregate, Topology, TopologyOptions};

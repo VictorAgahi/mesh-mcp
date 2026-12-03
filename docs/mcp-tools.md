@@ -217,7 +217,7 @@ are left out and counted unless `include_tests: true`. Results are paged (`limit
 `offset` from the footer). When nothing matches exactly, the last-resort fallback lists import
 strings that merely contain `target` (3 characters at least), under an explicit heuristic warning.
 
-**Negative Constraints**: If 0 dependents are reported, no indexed import or call resolves to it; only dynamic or string-built references can be missing, so a targeted check of those beats a broad grep. DO NOT USE to search freeform text or method signatures (use smart_search). It answers import and symbol-usage questions; "who calls this gRPC method" and RPC client call sites go to `analyze_grpc`.
+**Negative Constraints**: If 0 dependents are reported for a package, no indexed import of it exists; for a symbol, usages are only found through imports of its declaring package (dot imports, re-exports, reflection and generated code are not checked), so grep the name to confirm. DO NOT USE to search freeform text or method signatures (use smart_search). It answers import and symbol-usage questions; "who calls this gRPC method" and RPC client call sites go to `analyze_grpc`.
 
 #### JSON Schema
 ```json

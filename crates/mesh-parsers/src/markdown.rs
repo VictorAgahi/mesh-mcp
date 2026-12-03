@@ -218,6 +218,17 @@ fn declaration_tokens(signature: &str) -> Vec<&str> {
     tokens
 }
 
+/// What a `find_dependents` target resolved to, so a zero result says what was checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DependentsTarget {
+    /// A package or module the graph knows (declared by an indexed file).
+    Package,
+    /// A declared symbol name.
+    Symbol,
+    /// Neither: no indexed file declares it and nothing imports it.
+    Unmatched,
+}
+
 pub struct MarkdownFormatter;
 
 impl MarkdownFormatter {
@@ -305,6 +316,11 @@ impl MarkdownFormatter {
         };
         let mut header =
             format!("## Search Results for `{query}` (Scope: `{scope}`)\n{summary}\n\n");
+        if results.is_empty() && page.offset == 0 && page.total == 0 {
+            header.push_str(&format!(
+                "*No indexed declaration in this scope has a name containing `{query}`. Only declarations are searched, not call sites, strings or comments: grep `{query}` to look for usages.*\n\n"
+            ));
+        }
 
         let mut body = String::new();
         let mut scope_counts: HashMap<String, usize> = HashMap::new();
@@ -420,19 +436,32 @@ impl MarkdownFormatter {
         target: &str,
         dependents: &[(&ContractNode, String)],
         files_scanned: usize,
+        roots: usize,
+        kind: DependentsTarget,
     ) -> String {
         // Totals (all pages) are the caller's to print: this renders one page.
         let mut out = format!("## Reverse dependencies of `{target}`\n\n");
 
         if dependents.is_empty() {
-            let files_note = if files_scanned > 0 {
-                format!("({files_scanned} indexed source files scanned across all workspace roots)")
+            let scanned = if files_scanned > 0 {
+                format!(", {files_scanned} indexed source files scanned")
             } else {
-                "across any indexed workspace root".to_string()
+                String::new()
             };
-            out.push_str(&format!(
-                "No dependents found importing this symbol or package {files_note} (0 dependents).\n*Exhaustive index check: verified by AST import graph. Do NOT perform redundant fallback text/grep searches.*\n"
-            ));
+            let grep_hint = format!(
+                "*Scope: symbol usages are only found through imports of the package that declares them; call sites reached through other paths (dot imports, re-exports, reflection, generated code) are not checked: grep `{target}` to confirm.*\n"
+            );
+            match kind {
+                DependentsTarget::Package => out.push_str(&format!(
+                    "No import of package `{target}` in the {roots} indexed roots{scanned} (0 dependents).\n*Scope: import graph only; an import built at runtime or in generated code is not checked.*\n"
+                )),
+                DependentsTarget::Symbol => out.push_str(&format!(
+                    "No dependents of symbol `{target}` found in the {roots} indexed roots{scanned} (0 dependents).\n{grep_hint}"
+                )),
+                DependentsTarget::Unmatched => out.push_str(&format!(
+                    "Neither an import of `{target}` nor a declared symbol of that name in the {roots} indexed roots{scanned} (0 dependents).\n{grep_hint}"
+                )),
+            }
             return out;
         }
 
@@ -1175,14 +1204,20 @@ impl MarkdownFormatter {
         format!("{fence}{pad}{flat}{pad}{fence}")
     }
 
-    pub fn format_doc_sections(query: &str, sections: &[&DocSection]) -> String {
+    pub fn format_doc_sections(
+        query: &str,
+        sections: &[&DocSection],
+        indexed_sections: usize,
+    ) -> String {
         let mut out = format!(
             "## Architecture Documentation Search for `{query}`\n*Matched {} conceptual section(s)*\n\n",
             sections.len()
         );
 
         if sections.is_empty() {
-            out.push_str("No relevant architecture sections found matching your query.\n");
+            out.push_str(&format!(
+                "No section matched among the {indexed_sections} indexed Markdown documentation sections. Only the indexed Markdown files are searched: a concept written in another format, or in a file that is not indexed, is not seen; try another keyword, or `smart_search` for code.\n"
+            ));
             return out;
         }
 
@@ -1582,12 +1617,46 @@ mod tests {
 
     #[test]
     fn test_format_dependents_authoritative_negative_assertions() {
-        let out = MarkdownFormatter::format_dependents("NonExistentService", &[], 1248);
-        assert!(
-            out.contains("1248 indexed source files scanned across all workspace roots"),
-            "{out}"
+        let symbol = MarkdownFormatter::format_dependents(
+            "sets.New",
+            &[],
+            1248,
+            3,
+            DependentsTarget::Symbol,
         );
-        assert!(out.contains("Exhaustive index check: verified by AST import graph. Do NOT perform redundant fallback text/grep searches."), "{out}");
+        assert!(
+            symbol.contains("No dependents of symbol `sets.New` found in the 3 indexed roots, 1248 indexed source files scanned (0 dependents)."),
+            "{symbol}"
+        );
+        assert!(
+            symbol.contains("call sites reached through other paths (dot imports, re-exports, reflection, generated code) are not checked: grep `sets.New` to confirm."),
+            "{symbol}"
+        );
+        let package = MarkdownFormatter::format_dependents(
+            "example.com/pkg",
+            &[],
+            0,
+            2,
+            DependentsTarget::Package,
+        );
+        assert!(
+            package.contains(
+                "No import of package `example.com/pkg` in the 2 indexed roots (0 dependents)."
+            ),
+            "{package}"
+        );
+        // A package answer makes no symbol claim, so it carries no grep hint.
+        assert!(!package.contains("grep"), "{package}");
+        let unmatched =
+            MarkdownFormatter::format_dependents("Ghost", &[], 10, 1, DependentsTarget::Unmatched);
+        assert!(
+            unmatched.contains("Neither an import of `Ghost` nor a declared symbol of that name in the 1 indexed roots"),
+            "{unmatched}"
+        );
+        assert!(
+            unmatched.contains("grep `Ghost` to confirm."),
+            "{unmatched}"
+        );
     }
 
     #[test]

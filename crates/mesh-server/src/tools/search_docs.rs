@@ -51,6 +51,7 @@ impl McpTool for SearchDocsTool {
         Ok(ToolOutput::text(MarkdownFormatter::format_doc_sections(
             args.query.as_str(),
             &sections,
+            snapshot.doc_index.section_count(),
         )))
     }
 }
