@@ -911,3 +911,113 @@ fn delta_keeps_wildcard_subscriptions_apart_across_brokers() {
         ],
     );
 }
+
+/// How the plain hub of `key` is shown after a reconcile.
+fn shown_hub(g: &ContractGraph, key: &str) -> String {
+    let hub = g
+        .all_nodes()
+        .find(|n| ContractGraph::is_hub_like(n) && n.name.as_str() == key)
+        .expect("hub");
+    g.hub_display(hub).to_string()
+}
+
+#[test]
+fn a_hub_follows_the_spelling_of_its_file_across_a_reload() {
+    let producer = |topic: &'static str| {
+        file(
+            "/ws/a/pub.ts",
+            0,
+            vec![node("Publisher", NodeKind::ServiceClass, "").produces(&[topic])],
+        )
+    };
+    let mut g = ContractGraph::new();
+    fold(&mut g, &producer("Orders"));
+    g.reconcile_edges();
+    assert_eq!(shown_hub(&g, "orders"), "Orders");
+    // The name of the hub, its key and its edges never changed with the spelling.
+    let before = edge_rows(&g);
+
+    reload(&mut g, "/ws/a/pub.ts", Some(&producer("ORDERS")));
+    let (g, mode) = delta_vs_full(&g);
+    assert_eq!(mode, DELTA);
+    assert_eq!(shown_hub(&g, "orders"), "ORDERS");
+    assert_eq!(g.topic_display("orders"), "ORDERS");
+    assert_eq!(edge_rows(&g).len(), before.len());
+}
+
+#[test]
+fn disagreeing_spellings_show_the_key_until_one_file_is_gone() {
+    let a = file(
+        "/ws/a/pub.ts",
+        0,
+        vec![node("Publisher", NodeKind::ServiceClass, "").produces(&["Orders"])],
+    );
+    let b = file(
+        "/ws/b/sub.ts",
+        1,
+        vec![node("Subscriber", NodeKind::ServiceClass, "").consumes(&["ORDERS"])],
+    );
+    let mut g = ContractGraph::new();
+    fold(&mut g, &a);
+    fold(&mut g, &b);
+    g.reconcile_edges();
+    // Negative decoy: two spellings, so neither wins and the key stays lower case.
+    assert_eq!(shown_hub(&g, "orders"), "orders");
+
+    reload(&mut g, "/ws/a/pub.ts", None);
+    let (g, mode) = delta_vs_full(&g);
+    assert_eq!(mode, DELTA);
+    assert_eq!(shown_hub(&g, "orders"), "ORDERS");
+
+    // And back: a producer spelled otherwise returns the key.
+    let mut g = g;
+    reload(&mut g, "/ws/a/pub.ts", Some(&a));
+    let (g, _) = delta_vs_full(&g);
+    assert_eq!(shown_hub(&g, "orders"), "orders");
+}
+
+#[test]
+fn a_broker_hub_keeps_its_qualifier_and_the_spelling() {
+    let mut g = ContractGraph::new();
+    let k = g.add_node(ContractNode {
+        id: 0,
+        name: CompactStr::new("KafkaPub"),
+        kind: NodeKind::ServiceClass,
+        file_path: Path::new("/ws/k.ts").into(),
+        line_start: 1,
+        line_end: 1,
+        package: CompactStr::new(""),
+        repo_id: 0,
+        signature: None,
+        docstring: None,
+    });
+    let r = g.add_node(ContractNode {
+        id: 0,
+        name: CompactStr::new("RabbitPub"),
+        kind: NodeKind::ServiceClass,
+        file_path: Path::new("/ws/r.ts").into(),
+        line_start: 1,
+        line_end: 1,
+        package: CompactStr::new(""),
+        repo_id: 0,
+        signature: None,
+        docstring: None,
+    });
+    g.add_producer_on(k, "Orders", Some(Broker::Kafka));
+    g.add_producer_on(r, "Orders", Some(Broker::RabbitMq));
+    g.reconcile_edges();
+    let mut shown: Vec<String> = g
+        .all_nodes()
+        .filter(|n| ContractGraph::is_hub_like(n))
+        .map(|n| g.hub_display(n).to_string())
+        .collect();
+    shown.sort();
+    assert_eq!(shown, ["kafka:Orders", "rabbitmq:Orders"]);
+    let mut names: Vec<&str> = g
+        .all_nodes()
+        .filter(|n| ContractGraph::is_hub_like(n))
+        .map(|n| n.name.as_str())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["kafka:orders", "rabbitmq:orders"]);
+}

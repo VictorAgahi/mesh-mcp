@@ -724,6 +724,7 @@ impl MarkdownFormatter {
     /// `roots` are the workspace roots indexed by `repo_id`: each row shows its
     /// root (relative to the roots' common parent) and its root-relative path.
     pub fn format_impact_matrix(
+        graph: &mesh_core::ContractGraph,
         matrix: &ImpactMatrix,
         roots: &[PathBuf],
         offset: usize,
@@ -887,11 +888,13 @@ impl MarkdownFormatter {
             let via = match (&row.via_key, row.via) {
                 (Some(k), _) => Self::code_cell(&format!(
                     "wildcard {}",
-                    crate::flow_graph::shown_topic_text(k)
+                    crate::flow_graph::shown_topic_text(&graph.topic_display(k))
                 )),
                 (None, Some(v)) => Self::code_cell(&v.name),
                 (None, None) => "—".to_string(),
             };
+            // The hub's spelling as written goes through the topic gate (a token-shaped name is masked).
+            let shown_name = crate::flow_graph::shown_label(&graph.hub_display(row.node));
             let line = format!(
                 "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
                 idx + 1,
@@ -899,10 +902,10 @@ impl MarkdownFormatter {
                 row.role.label(),
                 Self::code_cell(&match row.broker {
                     Some(b) if row.channel_named => {
-                        mesh_core::qualified_topic_key(b, &row.node.name)
+                        mesh_core::qualified_topic_key(b, &shown_name)
                     }
-                    Some(b) => format!("{} ({})", row.node.name, b.slug()),
-                    None => row.node.name.to_string(),
+                    Some(b) => format!("{} ({})", shown_name, b.slug()),
+                    None => shown_name.to_string(),
                 }),
                 Self::code_cell(label_of(row.node.repo_id)),
                 Self::code_cell(&Self::location(row.node, roots)),
@@ -1285,7 +1288,13 @@ mod tests {
         ];
         let nodes = impact_nodes(5, 4);
         let m = impact_matrix_of(&nodes);
-        let page = MarkdownFormatter::format_impact_matrix(&m, &roots, 1, 2);
+        let page = MarkdownFormatter::format_impact_matrix(
+            &mesh_core::ContractGraph::new(),
+            &m,
+            &roots,
+            1,
+            2,
+        );
         assert!(
             page.contains("*Rows: 5 (2 EXTERNAL, 3 INTERNAL) — showing 2-3*"),
             "{page}"
@@ -1309,7 +1318,13 @@ mod tests {
         // budget, stays under it, and resumes where it stopped.
         let nodes = impact_nodes(2000, 200);
         let m = impact_matrix_of(&nodes);
-        let page = MarkdownFormatter::format_impact_matrix(&m, &roots, 0, usize::MAX);
+        let page = MarkdownFormatter::format_impact_matrix(
+            &mesh_core::ContractGraph::new(),
+            &m,
+            &roots,
+            0,
+            usize::MAX,
+        );
         assert!(
             page.len() <= MAX_OUTPUT_BYTES - NON_RESULT_RESERVE_BYTES,
             "{}",

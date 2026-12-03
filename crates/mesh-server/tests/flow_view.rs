@@ -401,7 +401,7 @@ async fn cycle_is_drawn_once_and_marked_and_unresolved_topics_are_hexagons() {
     assert!(
         has_line(
             &text,
-            r#"n10(["?:$#123;invoice_dead_topic#125;"]):::mm_unres"#
+            r#"n10(["?:$#123;INVOICE_DEAD_TOPIC#125;"]):::mm_unres"#
         ),
         "{text}"
     );
