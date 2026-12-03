@@ -29,3 +29,13 @@ What the tool sees (outputs kept in `~/bench-results/eda/tool-check/E*.md`):
 Reading for the run: on these systems the event tools give arm T almost nothing; T can still walk the code with `smart_search`
 and `find_dependents` (symbol usages) without a shell, so the pilot measures that. This is a result, not a reason to change
 the tool before the run (anti-overfit rule).
+
+## Erratum 2026-12-03: E5 is 0, not 0.348
+
+All 8 E5 mentions above came from the tool repeating the queried name: E5's row names end in the queue name
+(`trigger-handler`, `standard`, `ws_socket_queue`, ...), and the check queried those names, so they appear in the tool's own
+`## Impact Matrix for` / `## Flow trace for` headings and `No entry matched` lines (outputs kept in
+`~/bench-results/eda/tool-check/E5.md`). `tool_check.py` now drops those lines before matching. Re-scored with
+`tool_check.py --rescore ~/bench-results/eda/tool-check` (same outputs, no new run): E1 0.027, E2 0.059, E3 0.083, E4 0.056
+unchanged, **E5 0.0**, E6 0.0. One remaining mention is borderline: E4 `event order_fully_paid` is found as the handler the
+second-wave query `order_fully_paid` named.

@@ -9,6 +9,10 @@ route or function, largest depth and limit the schemas allow, both directions wh
 questions are not printed by the tool in the answer's format, so the measure is a generous upper bound: MENTION RECALL, the
 share of expected rows whose identifying name (the last word; for E6 both the class and the method) appears anywhere in the
 tool output. A mention is not an answer: a name can appear for an unrelated reason. Information only, nothing changed after it.
+
+Echo rule (2026-12-03): lines where the tool only repeats the queried name (its `## Impact Matrix for` / `## Flow trace for`
+headings and its `No entry matched` lines) are removed before matching. Without it, every E5 "mention" of the first run came
+from querying the queue name itself. `--rescore DIR` re-scores the saved E*.md of an earlier `--out DIR` without the binary.
 """
 import argparse
 import json
@@ -54,6 +58,22 @@ for _t, _names in ALT.items():
                       ("trace_flow", {"target": _n, **(DOWN if _t in ("E4", "E5") else UP)})]
 
 
+ECHO = re.compile(r"^\s*## (?:impact matrix|flow trace) for `|no entry matched `", re.IGNORECASE)
+
+
+def strip_echo(text):
+    """The tool's output without the lines that only repeat the queried name."""
+    return "\n".join(line for line in text.splitlines() if not ECHO.search(line))
+
+
+def score(tid, text):
+    text = strip_echo(text).lower()
+    rows = sorted(tasks.normalise(tasks.expected(tid)))
+    hit = [r for r in rows if all(re.search(r"\b" + re.escape(n.lower()) + r"\b", text) for n in names(tid, r))]
+    return {"expected": len(rows), "mentioned": len(hit), "mention_recall": round(len(hit) / len(rows), 3),
+            "output_chars": len(text), "not_mentioned": [r for r in rows if r not in hit]}
+
+
 def names(task, row):
     if task == "E6":
         cls_method = row.split()[0]
@@ -63,13 +83,22 @@ def names(task, row):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--binary", required=True, type=Path)
-    ap.add_argument("--workspace", required=True, type=Path)
-    ap.add_argument("--warm-home", required=True, type=Path)
+    ap.add_argument("--binary", type=Path)
+    ap.add_argument("--workspace", type=Path)
+    ap.add_argument("--warm-home", type=Path)
     ap.add_argument("--out", type=Path)
+    ap.add_argument("--rescore", type=Path, help="re-score the E*.md saved by an earlier --out DIR (no binary run)")
     a = ap.parse_args()
-    se.CALL_TIMEOUT_S = 600.0
     report = {}
+    if a.rescore:
+        for tid in CALLS:
+            report[tid] = score(tid, (a.rescore / f"{tid}.md").read_text())
+            print(tid, json.dumps({k: v for k, v in report[tid].items() if k != "not_mentioned"}), flush=True)
+        (a.rescore / "tool_check.rescored.json").write_text(json.dumps(report, indent=2) + "\n")
+        return
+    if not (a.binary and a.workspace and a.warm_home):
+        ap.error("--binary, --workspace and --warm-home are required unless --rescore")
+    se.CALL_TIMEOUT_S = 600.0
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp) / "h"
         shutil.copytree(a.warm_home, home)  # the shared warm cache is never written to
@@ -85,12 +114,7 @@ def main():
                         texts.append(s.call(name, args))
                     except se.ScorerError as e:
                         errors.append(f"{name}: {str(e)[:160]}")
-                text = "\n".join(texts).lower()
-                rows = sorted(tasks.normalise(tasks.expected(tid)))
-                hit = [r for r in rows if all(re.search(r"\b" + re.escape(n.lower()) + r"\b", text) for n in names(tid, r))]
-                report[tid] = {"expected": len(rows), "mentioned": len(hit), "mention_recall": round(len(hit) / len(rows), 3),
-                               "output_chars": len(text), "errors": errors,
-                               "not_mentioned": [r for r in rows if r not in hit]}
+                report[tid] = {**score(tid, "\n".join(texts)), "errors": errors}
                 print(tid, json.dumps({k: v for k, v in report[tid].items() if k != "not_mentioned"}), flush=True)
                 if a.out:
                     a.out.mkdir(parents=True, exist_ok=True)
