@@ -7,7 +7,8 @@ use mesh_core::config::{Config, CoverageIgnore};
 use mesh_core::config_values::mask_placeholder_defaults;
 use mesh_core::member_consts::name_is_printable;
 use mesh_core::{
-    is_generated_path, is_test_path, AppState, ContractGraph, EdgeConfidence, EdgeKind, MeshSnapshot,
+    is_generated_path, is_test_path, AppState, ContractGraph, EdgeConfidence, EdgeKind,
+    MeshSnapshot,
 };
 use mesh_parsers::AstGuard;
 use rayon::prelude::*;
@@ -325,7 +326,12 @@ pub(crate) enum Scanned {
     Found(Vec<Candidate>),
 }
 
-pub(crate) fn scan_one(repo: mesh_core::types::RepoId, file: &Path, root: &Path, base: &Path) -> Scanned {
+pub(crate) fn scan_one(
+    repo: mesh_core::types::RepoId,
+    file: &Path,
+    root: &Path,
+    base: &Path,
+) -> Scanned {
     let Some(lang) = Lang::of(file) else {
         return Scanned::Other;
     };
@@ -558,7 +564,11 @@ pub fn scan_workspace(config: &Config, roots: &[PathBuf], graph: &ContractGraph)
 pub fn cached_scan(state: &AppState, snapshot: &MeshSnapshot) -> Arc<WorkspaceScan> {
     state.derived.get_or_compute(snapshot.generation, || {
         let started = std::time::Instant::now();
-        let scan = scan_workspace(&state.config, &state.allowed_roots, &snapshot.contract_graph);
+        let scan = scan_workspace(
+            &state.config,
+            &state.allowed_roots,
+            &snapshot.contract_graph,
+        );
         tracing::info!(
             target: "mesh::coverage",
             "unbound message-like call scan: {} candidates in {:?}",
@@ -585,14 +595,27 @@ fn squash(text: &str) -> String {
         .collect()
 }
 
-/// A source line as an answer may print it: placeholder defaults masked, nothing credential-shaped.
+/// A source line as an answer may print it: placeholder defaults masked, and every word of it
+/// that is not a name (a token, a credential-shaped value) replaced.
 fn printable_text(text: &str) -> String {
     let masked = mask_placeholder_defaults(text);
-    if name_is_printable(&masked) {
-        masked.into_owned()
-    } else {
-        "[REDACTED_SECRET: USE_ENV_OR_LOCAL_FALLBACK]".to_string()
+    let word = |c: char| c.is_ascii_alphanumeric() || "_-.:/=?&+%@".contains(c);
+    let mut out = String::with_capacity(masked.len());
+    let mut rest: &str = &masked;
+    while !rest.is_empty() {
+        let end = rest
+            .find(|c: char| word(c) != word(rest.chars().next().unwrap_or(' ')))
+            .unwrap_or(rest.len());
+        let (piece, tail) = rest.split_at(end);
+        let is_word = piece.chars().next().is_some_and(word);
+        if is_word && !name_is_printable(piece) {
+            out.push_str("[REDACTED_SECRET: USE_ENV_OR_LOCAL_FALLBACK]");
+        } else {
+            out.push_str(piece);
+        }
+        rest = tail;
     }
+    out
 }
 
 /// The "message-like calls the graph did not bind" section of an event answer, or `None` when
@@ -607,8 +630,14 @@ pub(crate) fn unbound_section(
     max_bytes: usize,
 ) -> Option<String> {
     let (ignored, _) = resolve_ignores(&scan.candidates, ignores);
-    let counted: Vec<usize> = (0..scan.candidates.len()).filter(|&i| !ignored[i]).collect();
-    let unbound: Vec<usize> = counted.iter().copied().filter(|&i| !scan.bound[i]).collect();
+    let counted: Vec<usize> = (0..scan.candidates.len())
+        .filter(|&i| !ignored[i])
+        .collect();
+    let unbound: Vec<usize> = counted
+        .iter()
+        .copied()
+        .filter(|&i| !scan.bound[i])
+        .collect();
     if unbound.is_empty() {
         return None;
     }
@@ -692,4 +721,62 @@ pub(crate) fn unbound_section_for(
 ) -> Option<String> {
     let scan = cached_scan(state, snapshot);
     unbound_section(&scan, &state.config.coverage.ignore, files, name, max_bytes)
+}
+
+#[cfg(test)]
+mod section_tests {
+    use super::*;
+
+    fn scan_of(n: usize, text: &str) -> WorkspaceScan {
+        let candidates = (0..n)
+            .map(|i| Candidate {
+                root: 0,
+                path: "svc/a.ts".to_string(),
+                file: PathBuf::from("/w/svc/a.ts"),
+                line: i + 1,
+                text: text.to_string(),
+            })
+            .collect();
+        WorkspaceScan {
+            candidates,
+            bound: vec![false; n],
+        }
+    }
+
+    #[test]
+    fn at_most_ten_lines_and_never_more_than_the_byte_budget() {
+        let scan = scan_of(300, &format!("bus.publish({})", "x".repeat(60)));
+        let files = [PathBuf::from("/w/svc/a.ts")];
+        let full = unbound_section(&scan, &[], &files, "", 10_000).expect("section");
+        assert_eq!(full.matches("\n- svc/a.ts:").count(), 10, "{full}");
+        assert!(full.contains("(300 in the files of this answer, 300 in the workspace"));
+        let tight = unbound_section(&scan, &[], &files, "", 400).expect("section");
+        assert!(tight.len() <= 400, "{}", tight.len());
+        assert!(tight.matches("\n- svc/a.ts:").count() < 10, "{tight}");
+        // Too small for one line: the totals line stands in, never an overlong section.
+        let tiny = unbound_section(&scan, &[], &files, "", 100).expect("section");
+        assert_eq!(
+            tiny,
+            "\n*coverage 0.0 %: 300 unbound message-like calls in the workspace*\n"
+        );
+    }
+
+    #[test]
+    fn a_short_queried_name_selects_nothing_by_name() {
+        let scan = scan_of(3, "bus.publish(ab)");
+        let section = unbound_section(&scan, &[], &[], "ab", 3000).expect("section");
+        assert!(!section.contains("svc/a.ts"), "{section}");
+        let named = unbound_section(&scan, &[], &[], "bus_publish", 3000).expect("section");
+        assert!(named.contains("3 match the queried name"), "{named}");
+    }
+
+    #[test]
+    fn words_that_are_not_names_are_masked_and_the_rest_is_kept() {
+        let token = ["abcd1234", "efgh5678", "ijkl9012"].concat();
+        let shown = printable_text(&format!("bus.publish(name, '{token}')"));
+        assert_eq!(
+            shown,
+            "bus.publish(name, '[REDACTED_SECRET: USE_ENV_OR_LOCAL_FALLBACK]')"
+        );
+    }
 }

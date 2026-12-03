@@ -247,11 +247,12 @@ fn unbound_note(
     snapshot: &mesh_core::MeshSnapshot,
 ) -> Option<String> {
     let mut files: Vec<std::path::PathBuf> = Vec::new();
-    let nodes = trace
-        .entries
-        .iter()
-        .copied()
-        .chain(trace.hops.iter().flat_map(|h| h.steps.iter().map(|s| s.node)));
+    let nodes = trace.entries.iter().copied().chain(
+        trace
+            .hops
+            .iter()
+            .flat_map(|h| h.steps.iter().map(|s| s.node)),
+    );
     for node in nodes {
         let f = node.file_path.to_path_buf();
         if !files.contains(&f) {

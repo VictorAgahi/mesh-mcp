@@ -14,9 +14,9 @@ use crate::search_cache::SearchCache;
 use crate::types::RepoId;
 use crate::vfs::DifferentialVfs;
 use arc_swap::{ArcSwap, Guard};
+use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::any::Any;
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// One immutable, internally consistent view of the indexed workspace.
@@ -585,5 +585,19 @@ roots = ["."]
         assert_eq!(with_doc.graph, before.graph);
         assert_eq!(with_doc.properties, before.properties);
         assert_ne!(with_doc.combined, before.combined);
+    }
+
+    #[test]
+    fn derived_cache_computes_once_per_generation_and_again_for_the_next() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = AtomicUsize::new(0);
+        let cache = DerivedCache::default();
+        let compute = || calls.fetch_add(1, Ordering::SeqCst) + 100;
+        assert_eq!(*cache.get_or_compute(1, compute), 100);
+        assert_eq!(*cache.get_or_compute(1, compute), 100);
+        assert_eq!(*cache.get_or_compute(2, compute), 101);
+        // Another type in the slot is never served as the first one.
+        assert_eq!(*cache.get_or_compute(2, || "other"), "other");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

@@ -20,7 +20,6 @@ const EXIT_BELOW_MIN: i32 = 2;
 /// The exit code of a run that measured nothing: no candidate, or roots that do not expand.
 const EXIT_NOTHING_MEASURED: i32 = 3;
 
-
 /// A topic key as a report may print it: placeholder defaults masked, and nothing that is not
 /// a name (a token, a credential-shaped value) shown at all.
 fn printable_topic(key: &str) -> String {
@@ -109,7 +108,6 @@ impl Report {
         }
     }
 }
-
 
 /// Compares candidates with graph sites. Pure: no filesystem, no index.
 fn build_report(
