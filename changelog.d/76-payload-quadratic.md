@@ -1,0 +1,1 @@
+- Payload extraction: a parameter, local or field type is looked up in a per-scope index built once, instead of a walk of the whole method or function per send. One method with 3,000 sends went from 88 s (Java) and 45 s (TypeScript) to under a second in a debug build. Output unchanged.

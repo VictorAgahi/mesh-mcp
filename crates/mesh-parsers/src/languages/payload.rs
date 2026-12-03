@@ -26,7 +26,40 @@ use mesh_core::{
     CompactStr, PayloadFacts, PayloadField, PayloadImport, PayloadShape, PayloadSite, PayloadType,
     MAX_PAYLOAD_FIELDS_PER_TYPE,
 };
+use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Tree};
+
+/// The first declaration of each name in a scope (a function or class), indexed once per scope:
+/// walking the scope on every lookup is quadratic in the sites of one function (commandment 2).
+#[derive(Default)]
+struct ScopeDecls<'t, 's> {
+    built: HashSet<usize>,
+    first: HashMap<(usize, &'s str), (usize, Node<'t>)>,
+}
+
+impl<'t, 's> ScopeDecls<'t, 's> {
+    /// The node declaring `name` in `scope`, if that declaration starts at or before byte `at`.
+    /// `index` lists every `(name, start byte, node)` of the scope in source order.
+    fn get(
+        &mut self,
+        scope: Node<'t>,
+        name: &'s str,
+        at: usize,
+        index: impl FnOnce(Node<'t>, &mut dyn FnMut(&'s str, usize, Node<'t>)),
+    ) -> Option<Node<'t>> {
+        let id = scope.id();
+        if self.built.insert(id) {
+            let first = &mut self.first;
+            index(scope, &mut |k, start, n| {
+                first.entry((id, k)).or_insert((start, n));
+            });
+        }
+        self.first
+            .get(&(id, name))
+            .filter(|(start, _)| *start <= at)
+            .map(|(_, n)| *n)
+    }
+}
 
 const TS_CONSUMER_DECORATORS: &[&str] = &[
     "EventPattern",
@@ -416,7 +449,12 @@ const TS_FN_KINDS: &[&str] = &[
 ];
 
 /// The payload shape of an expression passed as a payload.
-fn ts_expr_shape(e: Node, src: &[u8], depth: u8) -> PayloadShape {
+fn ts_expr_shape<'t, 's>(
+    e: Node<'t>,
+    src: &'s [u8],
+    depth: u8,
+    decls: &mut ScopeDecls<'t, 's>,
+) -> PayloadShape {
     match e.kind() {
         "new_expression" => e
             .child_by_field_name("constructor")
@@ -434,58 +472,62 @@ fn ts_expr_shape(e: Node, src: &[u8], depth: u8) -> PayloadShape {
             .and_then(|a| a.named_child(0))
             .map_or(PayloadShape::Untyped, |t| ts_type_shape(t, src)),
         "object" => ts_object_literal(e, src),
-        "parenthesized_expression" => e
-            .named_child(0)
-            .map_or(PayloadShape::Untyped, |i| ts_expr_shape(i, src, depth)),
-        "identifier" if depth > 0 => ts_identifier_shape(e, src, depth - 1),
+        "parenthesized_expression" => e.named_child(0).map_or(PayloadShape::Untyped, |i| {
+            ts_expr_shape(i, src, depth, decls)
+        }),
+        "identifier" if depth > 0 => ts_identifier_shape(e, src, depth - 1, decls),
         _ => PayloadShape::Untyped,
     }
 }
 
 /// What the enclosing function says about identifier `id`: a typed parameter, or a local
 /// declaration with a type or a value, the first one in source order.
-fn ts_identifier_shape(id: Node, src: &[u8], depth: u8) -> PayloadShape {
+fn ts_identifier_shape<'t, 's>(
+    id: Node<'t>,
+    src: &'s [u8],
+    depth: u8,
+    decls: &mut ScopeDecls<'t, 's>,
+) -> PayloadShape {
     let name = text(id, src);
     let mut f = enclosing_fn(id, TS_FN_KINDS);
     while let Some(func) = f {
-        if let Some(params) = func.child_by_field_name("parameters") {
-            for p in named_children(params) {
-                let is_it = p
-                    .child_by_field_name("pattern")
-                    .is_some_and(|pat| pat.kind() == "identifier" && text(pat, src) == name);
-                if is_it {
-                    return p
-                        .child_by_field_name("type")
-                        .map_or(PayloadShape::Untyped, |t| ts_type_shape(t, src));
+        // Parameters at byte 0 (they precede every use), then `variable_declarator`s.
+        let hit = decls.get(func, name, id.start_byte(), |func, add| {
+            if let Some(params) = func.child_by_field_name("parameters") {
+                for p in named_children(params) {
+                    if let Some(pat) = p
+                        .child_by_field_name("pattern")
+                        .filter(|pat| pat.kind() == "identifier")
+                    {
+                        add(text(pat, src), 0, p);
+                    }
                 }
             }
-        }
-        if let Some(body) = func.child_by_field_name("body") {
-            let mut found: Option<PayloadShape> = None;
-            walk(body, &mut |n| {
-                if found.is_some()
-                    || n.kind() != "variable_declarator"
-                    || n.start_byte() > id.start_byte()
-                {
-                    return;
-                }
-                let is_it = n
-                    .child_by_field_name("name")
-                    .is_some_and(|v| v.kind() == "identifier" && text(v, src) == name);
-                if !is_it {
-                    return;
-                }
-                found = Some(if let Some(t) = n.child_by_field_name("type") {
-                    ts_type_shape(t, src)
-                } else if let Some(v) = n.child_by_field_name("value") {
-                    ts_expr_shape(v, src, depth)
-                } else {
-                    PayloadShape::Untyped
+            if let Some(body) = func.child_by_field_name("body") {
+                walk(body, &mut |n| {
+                    if n.kind() != "variable_declarator" {
+                        return;
+                    }
+                    if let Some(v) = n
+                        .child_by_field_name("name")
+                        .filter(|v| v.kind() == "identifier")
+                    {
+                        add(text(v, src), n.start_byte(), n);
+                    }
                 });
-            });
-            if let Some(s) = found {
-                return s;
             }
+        });
+        if let Some(d) = hit {
+            return if let Some(t) = d.child_by_field_name("type") {
+                ts_type_shape(t, src)
+            } else if let Some(v) = d
+                .child_by_field_name("value")
+                .filter(|_| d.kind() == "variable_declarator")
+            {
+                ts_expr_shape(v, src, depth, decls)
+            } else {
+                PayloadShape::Untyped
+            };
         }
         f = enclosing_fn(func, TS_FN_KINDS);
     }
@@ -599,7 +641,12 @@ fn ts_new_expression(n: Node, src: &[u8], out: &mut PayloadFacts) {
     });
 }
 
-fn ts_producer_call(n: Node, src: &[u8], out: &mut PayloadFacts) {
+fn ts_producer_call<'t, 's>(
+    n: Node<'t>,
+    src: &'s [u8],
+    decls: &mut ScopeDecls<'t, 's>,
+    out: &mut PayloadFacts,
+) {
     let Some(prop) = n
         .child_by_field_name("function")
         .filter(|f| f.kind() == "member_expression")
@@ -620,7 +667,7 @@ fn ts_producer_call(n: Node, src: &[u8], out: &mut PayloadFacts) {
         end: end_line(n),
         line: line(*payload),
         topic: string_literal(*first, src),
-        shape: ts_expr_shape(*payload, src, LOOKUP_DEPTH),
+        shape: ts_expr_shape(*payload, src, LOOKUP_DEPTH, decls),
     });
 }
 
@@ -671,6 +718,7 @@ fn ts_inject_queue(n: Node, src: &[u8], out: &mut PayloadFacts) {
 /// The payload facts of a TypeScript / JavaScript tree.
 pub(crate) fn scan_ts(tree: &Tree, src: &[u8]) -> PayloadFacts {
     let mut out = PayloadFacts::default();
+    let mut decls = ScopeDecls::default();
     let mut imports: Vec<PayloadImport> = Vec::new();
     walk(tree.root_node(), &mut |n| match n.kind() {
         "interface_declaration" => {
@@ -736,7 +784,7 @@ pub(crate) fn scan_ts(tree: &Tree, src: &[u8]) -> PayloadFacts {
         "import_statement" => ts_import(n, src, &mut imports),
         "method_definition" => ts_consumer_method(n, src, &mut out),
         "new_expression" => ts_new_expression(n, src, &mut out),
-        "call_expression" => ts_producer_call(n, src, &mut out),
+        "call_expression" => ts_producer_call(n, src, &mut decls, &mut out),
         "public_field_definition" | "required_parameter" => ts_inject_queue(n, src, &mut out),
         _ => {}
     });
@@ -900,38 +948,42 @@ const JAVA_DECL_KINDS: &[&str] = &[
 
 /// The declared type of identifier `name` seen from `at`: a parameter or local of the enclosing
 /// method, else a field of the enclosing class.
-fn java_declared_type<'t>(at: Node<'t>, name: &str, src: &[u8]) -> Option<Node<'t>> {
+fn java_declared_type<'t, 's>(
+    at: Node<'t>,
+    name: &'s str,
+    src: &'s [u8],
+    decls: &mut ScopeDecls<'t, 's>,
+) -> Option<Node<'t>> {
     if let Some(m) = enclosing_fn(at, JAVA_DECL_KINDS) {
-        if let Some(params) = m.child_by_field_name("parameters") {
-            for p in named_children(params) {
-                if p.child_by_field_name("name")
-                    .is_some_and(|n| text(n, src) == name)
-                {
-                    return p.child_by_field_name("type");
+        let hit = decls.get(m, name, at.start_byte(), |m, add| {
+            if let Some(params) = m.child_by_field_name("parameters") {
+                for p in named_children(params) {
+                    if let (Some(n), Some(t)) =
+                        (p.child_by_field_name("name"), p.child_by_field_name("type"))
+                    {
+                        add(text(n, src), 0, t);
+                    }
                 }
             }
-        }
-        if let Some(body) = m.child_by_field_name("body") {
-            let mut found = None;
-            walk(body, &mut |n| {
-                if found.is_some()
-                    || n.kind() != "local_variable_declaration"
-                    || n.start_byte() > at.start_byte()
-                {
-                    return;
-                }
-                let mut c = n.walk();
-                let hit = n.children_by_field_name("declarator", &mut c).any(|d| {
-                    d.child_by_field_name("name")
-                        .is_some_and(|x| text(x, src) == name)
+            if let Some(body) = m.child_by_field_name("body") {
+                walk(body, &mut |n| {
+                    if n.kind() != "local_variable_declaration" {
+                        return;
+                    }
+                    let Some(t) = n.child_by_field_name("type") else {
+                        return;
+                    };
+                    let mut c = n.walk();
+                    for d in n.children_by_field_name("declarator", &mut c) {
+                        if let Some(x) = d.child_by_field_name("name") {
+                            add(text(x, src), n.start_byte(), t);
+                        }
+                    }
                 });
-                if hit {
-                    found = n.child_by_field_name("type");
-                }
-            });
-            if found.is_some() {
-                return found;
             }
+        });
+        if hit.is_some() {
+            return hit;
         }
     }
     let class = enclosing_fn(
@@ -942,24 +994,32 @@ fn java_declared_type<'t>(at: Node<'t>, name: &str, src: &[u8]) -> Option<Node<'
             "enum_declaration",
         ],
     )?;
-    let body = class.child_by_field_name("body")?;
-    for m in named_children(body) {
-        if m.kind() != "field_declaration" {
-            continue;
+    decls.get(class, name, at.start_byte(), |class, add| {
+        let Some(body) = class.child_by_field_name("body") else {
+            return;
+        };
+        for m in named_children(body) {
+            if m.kind() != "field_declaration" {
+                continue;
+            }
+            let Some(t) = m.child_by_field_name("type") else {
+                continue;
+            };
+            let mut c = m.walk();
+            for d in m.children_by_field_name("declarator", &mut c) {
+                if let Some(x) = d.child_by_field_name("name") {
+                    add(text(x, src), 0, t);
+                }
+            }
         }
-        let mut c = m.walk();
-        let hit = m.children_by_field_name("declarator", &mut c).any(|d| {
-            d.child_by_field_name("name")
-                .is_some_and(|x| text(x, src) == name)
-        });
-        if hit {
-            return m.child_by_field_name("type");
-        }
-    }
-    None
+    })
 }
 
-fn java_expr_shape(e: Node, src: &[u8]) -> PayloadShape {
+fn java_expr_shape<'t, 's>(
+    e: Node<'t>,
+    src: &'s [u8],
+    decls: &mut ScopeDecls<'t, 's>,
+) -> PayloadShape {
     match e.kind() {
         "object_creation_expression" => e
             .child_by_field_name("type")
@@ -967,11 +1027,11 @@ fn java_expr_shape(e: Node, src: &[u8]) -> PayloadShape {
         "cast_expression" => e
             .child_by_field_name("type")
             .map_or(PayloadShape::Untyped, |t| java_type_shape(t, src)),
-        "identifier" => java_declared_type(e, text(e, src), src)
+        "identifier" => java_declared_type(e, text(e, src), src, decls)
             .map_or(PayloadShape::Untyped, |t| java_type_shape(t, src)),
         "parenthesized_expression" => e
             .named_child(0)
-            .map_or(PayloadShape::Untyped, |i| java_expr_shape(i, src)),
+            .map_or(PayloadShape::Untyped, |i| java_expr_shape(i, src, decls)),
         _ => PayloadShape::Untyped,
     }
 }
@@ -1036,7 +1096,12 @@ fn java_listener(m: Node, src: &[u8], out: &mut PayloadFacts) {
     });
 }
 
-fn java_producer_call(n: Node, src: &[u8], out: &mut PayloadFacts) {
+fn java_producer_call<'t, 's>(
+    n: Node<'t>,
+    src: &'s [u8],
+    decls: &mut ScopeDecls<'t, 's>,
+    out: &mut PayloadFacts,
+) {
     let Some(name) = n.child_by_field_name("name") else {
         return;
     };
@@ -1056,7 +1121,7 @@ fn java_producer_call(n: Node, src: &[u8], out: &mut PayloadFacts) {
     if args.len() < 2 {
         return;
     }
-    let mut shape = java_expr_shape(*payload, src);
+    let mut shape = java_expr_shape(*payload, src, decls);
     if shape == PayloadShape::Untyped {
         // `kafkaTemplate.send(topic, x)` with `KafkaTemplate<K, V> kafkaTemplate`: the `V`.
         let receiver = n.child_by_field_name("object").map(|o| {
@@ -1067,8 +1132,8 @@ fn java_producer_call(n: Node, src: &[u8], out: &mut PayloadFacts) {
             }
         });
         if let Some(r) = receiver.filter(|r| r.kind() == "identifier") {
-            if let Some(t) =
-                java_declared_type(n, text(r, src), src).filter(|t| t.kind() == "generic_type")
+            if let Some(t) = java_declared_type(n, text(r, src), src, decls)
+                .filter(|t| t.kind() == "generic_type")
             {
                 let kids = named_children(t);
                 let is_template = kids
@@ -1099,6 +1164,7 @@ fn java_producer_call(n: Node, src: &[u8], out: &mut PayloadFacts) {
 /// The payload facts of a Java tree.
 pub(crate) fn scan_java(tree: &Tree, src: &[u8]) -> PayloadFacts {
     let mut out = PayloadFacts::default();
+    let mut decls = ScopeDecls::default();
     walk(tree.root_node(), &mut |n| match n.kind() {
         "class_declaration" => {
             let (Some(name), Some(body)) =
@@ -1149,7 +1215,7 @@ pub(crate) fn scan_java(tree: &Tree, src: &[u8]) -> PayloadFacts {
             });
         }
         "method_declaration" => java_listener(n, src, &mut out),
-        "method_invocation" => java_producer_call(n, src, &mut out),
+        "method_invocation" => java_producer_call(n, src, &mut decls, &mut out),
         _ => {}
     });
     out
@@ -1445,5 +1511,27 @@ mod tests {
         let f = ts(&format!("interface Big {{ {fields} }}\n"));
         assert_eq!(f.types[0].fields.len(), 64);
         assert!(f.types[0].incomplete);
+    }
+
+    /// One method with thousands of sends of undeclared locals: each lookup used to walk the
+    /// whole method body (quadratic, minutes for a 384 KB file).
+    #[test]
+    fn thousands_of_sends_in_one_function_stay_linear() {
+        let n = 3000;
+        let mut j = String::from("class C { KafkaTemplate<String, Order> t; void m() {\n");
+        let mut s = String::from("function m() {\n");
+        for i in 0..n {
+            j.push_str(&format!("  t.send(\"a\", v{i});\n"));
+            s.push_str(&format!("  t.emit('a', v{i});\n"));
+        }
+        j.push_str("} }\n");
+        s.push_str("}\n");
+        let t0 = std::time::Instant::now();
+        let (fj, fs) = (java(&j), ts(&s));
+        let took = t0.elapsed();
+        // The receiver's declared `V` still resolves through the class index.
+        assert_eq!(fj.sites[0].shape, named("Order"));
+        assert!(!fs.sites.is_empty());
+        assert!(took < std::time::Duration::from_secs(10), "took {took:?}");
     }
 }
