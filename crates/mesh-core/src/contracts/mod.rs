@@ -563,6 +563,8 @@ pub struct ContractGraph {
     /// `[[engines.calls.dispatch]]`, compiled (see `dispatch`): set once by the indexer before
     /// the first derive, carried by every clone of the graph.
     dispatch: std::sync::Arc<Vec<dispatch::CompiledRule>>,
+    /// Configured dispatch rules the engine does not read (invalid, or past the cap).
+    dispatch_ignored: usize,
     /// Test override of [`MAX_DERIVED_CALL_SITES`] (0: the constant).
     call_site_budget: usize,
     /// Test override of [`MAX_STRUCTURAL_PAIRS`] (0: the constant).

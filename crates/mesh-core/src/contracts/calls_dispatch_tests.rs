@@ -199,8 +199,8 @@ fn a_receiver_rule_and_a_fan_out_rule_connect_an_entry_to_every_hook_that_publis
         metadata(&g),
         vec![
             "declared: handlers call the hook registry through a local L5",
-            "declared: the registry runs every registered hook by name L3",
-            "declared: the registry runs every registered hook by name L3",
+            "declared: the registry runs every registered hook by name L0",
+            "declared: the registry runs every registered hook by name L0",
         ]
     );
     assert_eq!(g.dispatch_rule_hits(), &[(0, 1), (1, 2)]);
@@ -413,6 +413,44 @@ fn a_delta_reload_gives_the_layer_of_a_full_build() {
 }
 
 #[test]
+fn a_delta_that_restores_the_producers_finds_the_declared_chain_of_a_full_build() {
+    // api.py calls `registry.order_closed` on a parameter and imports nothing: its `Local` sites are
+    // the only link. While no file produces (the derive skips the index) they must not be pruned.
+    let rules = both_rules();
+    let full = build_with(&rules, &hooks());
+    let no_producers = |mut files: Vec<FileSpec>| {
+        for f in &mut files {
+            f.producers.clear();
+        }
+        files
+    };
+    let mut live = build_with(&rules, &no_producers(hooks()));
+    assert!(calls(&live).is_empty());
+    assert_eq!(live.call_stats().local_files_kept, 1);
+    assert_eq!(
+        live.call_facts
+            .get(&path("/w/app/api.py"))
+            .map(|f| f.sites_pruned),
+        Some(false)
+    );
+    for i in [3, 4, 5] {
+        let f = &hooks()[i];
+        live.patch_files([Path::new(f.path)]);
+        refold(&mut live, f);
+    }
+    live.reconcile_delta();
+    assert_eq!(lines(&live), lines(&full));
+    assert_eq!(
+        sorted(calls(&live)),
+        sorted(vec![
+            edge("handle", "HookRegistry.order_closed", H),
+            edge("HookRegistry.order_closed", "MailHook.order_closed", H),
+            edge("HookRegistry.order_closed", "SmsHook.order_closed", H),
+        ])
+    );
+}
+
+#[test]
 fn rules_are_parsed_by_one_function_with_reasons_for_the_invalid() {
     let ok = |r: DispatchRule| check_dispatch_rule(&r);
     assert!(ok(rule(Some("registry"), None, "HookRegistry.{callee}", "r")).is_ok());
@@ -464,4 +502,40 @@ fn a_reason_is_one_bounded_line() {
     assert_eq!(first.len(), 1, "{meta:?}");
     assert!(first[0].len() < 200, "{}", first[0]);
     assert!(meta.iter().all(|m| !m.contains('\n')));
+}
+
+#[test]
+fn a_reason_cannot_close_the_label_or_forge_another() {
+    let mut rules = both_rules();
+    rules[0].reason = "x], call Evil (a.py:1) [exact `y` <b>\u{202e}\u{200b}\u{1b}z".to_string();
+    let g = build_with(&rules, &hooks());
+    let meta = metadata(&g);
+    assert!(
+        meta.contains(&"declared: x, call Evil (a.py:1) exact y bz L5".to_string()),
+        "{meta:?}"
+    );
+}
+
+#[test]
+fn a_fan_out_never_declares_an_edge_from_a_method_to_itself() {
+    // `MailHook.*` over `BaseHook+`: MailHook is itself a subclass of BaseHook.
+    let mut rules = both_rules();
+    rules.push(rule(
+        None,
+        Some("MailHook.*"),
+        "BaseHook+.{caller}",
+        "mail runs its subclasses",
+    ));
+    let g = build_with(&rules, &hooks());
+    assert_eq!(
+        sorted(calls(&g)),
+        sorted(vec![
+            edge("handle", "HookRegistry.order_closed", H),
+            edge("HookRegistry.order_closed", "MailHook.order_closed", H),
+            edge("HookRegistry.order_closed", "SmsHook.order_closed", H),
+            edge("MailHook.order_closed", "SmsHook.order_closed", H),
+        ])
+    );
+    // A fan-out edge has no call site: line 0, which the hop prints without an `at`.
+    assert!(metadata(&g).contains(&"declared: mail runs its subclasses L0".to_string()));
 }

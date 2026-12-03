@@ -15,7 +15,7 @@ pub const MAX_DECLARED_EDGES_PER_RULE: usize = 20_000;
 pub(super) struct Declared {
     pub(super) caller: usize,
     pub(super) target: usize,
-    /// The call site's line, else the caller's first line.
+    /// The call site's line; 0 for a fan-out or table edge, which has no call site.
     pub(super) line: u32,
     pub(super) confidence: EdgeConfidence,
     /// Position in `ContractGraph::dispatch`.
@@ -54,8 +54,11 @@ impl<'g> Deriver<'g> {
                     class,
                     method,
                 } => {
-                    for (i, (_, f)) in self.files.iter().enumerate() {
+                    'sites: for (i, (_, f)) in self.files.iter().enumerate() {
                         for site in &f.facts.call_sites {
+                            if edges.len() > MAX_DECLARED_EDGES_PER_RULE {
+                                break 'sites;
+                            }
                             if !matches!(&site.receiver, CallReceiver::Local(n) if n == receiver) {
                                 continue;
                             }
@@ -98,7 +101,7 @@ impl<'g> Deriver<'g> {
                             }
                         }
                     }
-                    for (i, (_, f)) in self.files.iter().enumerate() {
+                    'files: for (i, (_, f)) in self.files.iter().enumerate() {
                         for (k, c) in f.facts.callables.iter().enumerate() {
                             if c.owner.as_deref() != Some(class.as_str())
                                 || !method.is_match(c.name.as_str())
@@ -106,19 +109,25 @@ impl<'g> Deriver<'g> {
                                 continue;
                             }
                             for &(sf, sname) in &subs {
+                                if edges.len() > MAX_DECLARED_EDGES_PER_RULE {
+                                    break 'files;
+                                }
                                 if self.lang[sf] != self.lang[i] {
                                     continue;
                                 }
+                                let caller = self.offsets[i] + k;
                                 if let Some(&target) =
                                     self.methods.get(&(sf, sname, c.name.as_str()))
                                 {
-                                    edges.push(Declared {
-                                        caller: self.offsets[i] + k,
-                                        target,
-                                        line: c.line_start,
-                                        confidence: EdgeConfidence::Heuristic,
-                                        rule: ri,
-                                    });
+                                    if target != caller {
+                                        edges.push(Declared {
+                                            caller,
+                                            target,
+                                            line: 0,
+                                            confidence: EdgeConfidence::Heuristic,
+                                            rule: ri,
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -143,16 +152,20 @@ impl<'g> Deriver<'g> {
                     }
                     targets.sort_unstable();
                     targets.dedup();
+                    let qualified_glob = caller.glob().glob().contains('.');
                     for (i, (_, f)) in self.files.iter().enumerate() {
                         for (k, c) in f.facts.callables.iter().enumerate() {
                             if edges.len() > MAX_DECLARED_EDGES_PER_RULE {
                                 break;
                             }
-                            let qualified = match &c.owner {
-                                Some(o) => format!("{o}.{}", c.name),
-                                None => c.name.to_string(),
+                            // `Owner.name` is matched only by a glob that names an owner (has a dot).
+                            let hit = match &c.owner {
+                                Some(o) if qualified_glob => {
+                                    caller.is_match(format!("{o}.{}", c.name))
+                                }
+                                _ => caller.is_match(c.name.as_str()),
                             };
-                            if !caller.is_match(&qualified) && !caller.is_match(c.name.as_str()) {
+                            if !hit {
                                 continue;
                             }
                             let from = self.offsets[i] + k;
@@ -161,7 +174,7 @@ impl<'g> Deriver<'g> {
                                     edges.push(Declared {
                                         caller: from,
                                         target,
-                                        line: c.line_start,
+                                        line: 0,
                                         confidence: EdgeConfidence::Heuristic,
                                         rule: ri,
                                     });

@@ -167,6 +167,57 @@ async fn smart_search_zero_says_only_declarations_were_searched() {
 /// its reason, counted in the footer, never `exact`, and the answer holds no banned wording.
 #[tokio::test]
 async fn a_declared_hop_is_labelled_and_the_answer_stays_truthful() {
+    let (_dir, state) = declared_state("");
+    let out = call(&state, "trace_flow", json!({"target": "handle"})).await;
+    assert!(
+        out.contains("[declared: handlers reach the hook registry through a local]"),
+        "{out}"
+    );
+    assert!(
+        out.contains("[declared: the registry runs every registered hook by name]"),
+        "{out}"
+    );
+    assert!(
+        out.contains("2 hop(s) through config-declared dispatch"),
+        "{out}"
+    );
+    assert!(out.contains("produce `mail.order_closed`"), "{out}");
+    // No cap hit, no ignored rule: no gap note. The fan-out hop has no call site to name.
+    assert!(!out.contains("declared hops are missing"), "{out}");
+    let fan_out = out
+        .lines()
+        .find(|l| l.contains("[declared: the registry runs every registered hook by name]"))
+        .expect("fan-out hop");
+    assert!(!fan_out.contains(" at "), "{fan_out}");
+    let receiver = out
+        .lines()
+        .find(|l| l.contains("[declared: handlers reach the hook registry through a local]"))
+        .expect("receiver hop");
+    assert!(receiver.contains(" at "), "{receiver}");
+    for line in out.lines().filter(|l| l.contains("[declared:")) {
+        assert!(!line.contains("exact"), "{line}");
+    }
+    for banned in BANNED {
+        assert!(!out.contains(banned), "says {banned}\n{out}");
+    }
+}
+
+/// A rule the engine does not read leaves declared hops out: the trace says so.
+#[tokio::test]
+async fn an_ignored_dispatch_rule_is_a_gap_note_in_the_trace() {
+    let (_dir, state) = declared_state(
+        "[[engines.calls.dispatch]]\nreceiver = \"x\"\ncaller = \"Y.*\"\nto = \"Z.w\"\nreason = \"both keys\"\n",
+    );
+    let out = call(&state, "trace_flow", json!({"target": "handle"})).await;
+    assert!(
+        out.contains("1 `[[engines.calls.dispatch]]` rule(s) are not read"),
+        "{out}"
+    );
+    assert!(out.contains("their declared hops are missing"), "{out}");
+}
+
+/// The workspace of the declared-dispatch tests, indexed; `extra` is appended to the config.
+fn declared_state(extra: &str) -> (tempfile::TempDir, Arc<AppState>) {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dunce::canonicalize(dir.path()).expect("canonical");
     let files = [
@@ -191,11 +242,13 @@ async fn a_declared_hop_is_labelled_and_the_answer_stays_truthful() {
         std::fs::write(path, text).expect("write");
     }
     let config = Config::load_from_str(
-        "[workspace]\nname = \"tmp\"\nroots = [\".\"]\n\
+        &(String::from(
+            "[workspace]\nname = \"tmp\"\nroots = [\".\"]\n\
          [[engines.calls.dispatch]]\nreceiver = \"registry\"\nto = \"HookRegistry.{callee}\"\n\
          reason = \"handlers reach the hook registry through a local\"\n\
          [[engines.calls.dispatch]]\ncaller = \"HookRegistry.*\"\nto = \"BaseHook+.{caller}\"\n\
          reason = \"the registry runs every registered hook by name\"\n",
+        ) + extra),
     )
     .expect("config");
     let roots = expand_roots(
@@ -215,24 +268,5 @@ async fn a_declared_hop_is_labelled_and_the_answer_stays_truthful() {
         None,
     );
     state.install_snapshot(snapshot);
-    let out = call(&state, "trace_flow", json!({"target": "handle"})).await;
-    assert!(
-        out.contains("[declared: handlers reach the hook registry through a local]"),
-        "{out}"
-    );
-    assert!(
-        out.contains("[declared: the registry runs every registered hook by name]"),
-        "{out}"
-    );
-    assert!(
-        out.contains("2 hop(s) through config-declared dispatch"),
-        "{out}"
-    );
-    assert!(out.contains("produce `mail.order_closed`"), "{out}");
-    for line in out.lines().filter(|l| l.contains("[declared:")) {
-        assert!(!line.contains("exact"), "{line}");
-    }
-    for banned in BANNED {
-        assert!(!out.contains(banned), "says {banned}\n{out}");
-    }
+    (dir, state)
 }

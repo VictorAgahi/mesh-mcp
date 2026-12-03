@@ -291,7 +291,11 @@ fn parse_call_meta(meta: Option<&CompactStr>) -> (Option<CompactStr>, Option<usi
         return (None, None);
     };
     match m.rsplit_once(" L") {
-        Some((via, line)) => (Some(CompactStr::new(via)), line.parse().ok()),
+        // `L0` marks an edge with no call site (a declared fan-out or table edge): no line to show.
+        Some((via, line)) => (
+            Some(CompactStr::new(via)),
+            line.parse().ok().filter(|&l| l != 0),
+        ),
         None => (Some(m.clone()), None),
     }
 }

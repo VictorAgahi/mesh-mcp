@@ -407,10 +407,14 @@ pub fn extract(tree: &Tree, source: &[u8], receivers: &[String]) -> CallFacts {
                         let name = text(object, source)?;
                         if owner.is_some() && matches!(name, "self" | "cls") {
                             Some((callee, CallReceiver::This))
-                        } else if modules.contains(name) && !shadows.has(caller, name) {
+                        } else if modules.contains(name)
+                            && !shadows.has(caller, name)
+                            // A from-imported object a rule names is a receiver, not a module.
+                            && !(functions.contains(name) && receivers.iter().any(|r| r == name))
+                        {
                             Some((callee, CallReceiver::Namespace(CompactStr::new(name))))
                         } else if receivers.iter().any(|r| r == name) {
-                            // A local or parameter an `[[engines.calls.dispatch]]` rule names.
+                            // A local, parameter or from-imported object a dispatch rule names.
                             Some((callee, CallReceiver::Local(CompactStr::new(name))))
                         } else {
                             None

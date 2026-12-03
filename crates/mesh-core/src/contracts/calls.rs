@@ -159,8 +159,9 @@ pub enum CallReceiver {
     /// `ns.f()` where `ns` is an imported module or package (a Go package alias, a
     /// Python module): the callee is `f`, a free function of that module.
     Namespace(CompactStr),
-    /// `name.m()` on a local or a parameter (Python): recorded only when `name` is the receiver
-    /// of an `[[engines.calls.dispatch]]` rule, and resolved only through those rules.
+    /// `name.m()` on a local, a parameter or a from-imported object (Python): recorded only when
+    /// `name` is the receiver of an `[[engines.calls.dispatch]]` rule, and resolved through those
+    /// rules (and as a module function when `name` binds a workspace module).
     Local(CompactStr),
 }
 
@@ -408,6 +409,11 @@ pub struct CallStats {
     /// `[[engines.calls.dispatch]]` rules cut at `MAX_DECLARED_EDGES_PER_RULE` (counted in
     /// `IndexHealth`).
     pub dispatch_capped: usize,
+    /// Configured `[[engines.calls.dispatch]]` rules the engine does not read (invalid, or past
+    /// `MAX_DISPATCH_RULES`): their declared hops are missing (counted in `IndexHealth`).
+    pub dispatch_ignored: usize,
+    /// Files off every path kept whole because they hold `Local` call sites of a dispatch rule.
+    pub local_files_kept: usize,
 }
 
 /// The derived layer.
@@ -459,6 +465,7 @@ impl ContractGraph {
     /// rebuild, so a graph never changes its rules afterwards.
     pub fn set_dispatch_rules(&mut self, rules: &[crate::config::DispatchRule]) {
         self.dispatch = Arc::new(super::dispatch::compile_all(rules));
+        self.dispatch_ignored = rules.len() - self.dispatch.len();
         self.calls_dirty = true;
     }
 
@@ -575,6 +582,17 @@ impl ContractGraph {
         }
     }
 
+    /// A file holding `Local` call sites while dispatch rules exist keeps them whole: they are the
+    /// only link from a parameter or local receiver (no import) to its dispatch targets, and only a
+    /// candidate file's sites are re-extracted. Used by both branches of the derive.
+    fn holds_local_sites(&self, f: &FileCallFacts) -> bool {
+        !self.dispatch.is_empty()
+            && f.facts
+                .call_sites
+                .iter()
+                .any(|s| matches!(s.receiver, CallReceiver::Local(_)))
+    }
+
     /// Whether some file with call facts holds an entry (consumer, route, gRPC
     /// handler) and some file holds a producer.
     fn has_entry_and_producer(&self) -> bool {
@@ -655,17 +673,27 @@ impl ContractGraph {
         } else {
             indexed = started.elapsed();
             self.derived_calls.stats.files_with_facts = self.call_facts.len();
-            self.call_facts
-                .keys()
-                .filter(|p| lang_of(&p.to_string_lossy()) != Lang::Script)
-                .cloned()
-                .collect()
+            let mut kept = 0;
+            let prune = self
+                .call_facts
+                .iter()
+                .filter(|(p, _)| lang_of(&p.to_string_lossy()) != Lang::Script)
+                .filter(|(_, f)| {
+                    let keep = self.holds_local_sites(f);
+                    kept += usize::from(keep);
+                    !keep
+                })
+                .map(|(p, _)| p.clone())
+                .collect();
+            self.derived_calls.stats.local_files_kept = kept;
+            prune
         };
         self.prune_call_sites(&prune);
         let (files_capped, facts_bytes, files_pruned) = self.raw_fact_totals();
         self.derived_calls.stats.files_capped = files_capped;
         self.derived_calls.stats.facts_bytes = facts_bytes;
         self.derived_calls.stats.files_pruned = files_pruned;
+        self.derived_calls.stats.dispatch_ignored = self.dispatch_ignored;
         let s = self.derived_calls.stats;
         if tracing::enabled!(target: "mesh::calls", tracing::Level::DEBUG) {
             let mut n = [0usize; 5];
@@ -1806,7 +1834,9 @@ impl<'g> Deriver<'g> {
                 }
                 "same_module"
             }
-            CallReceiver::Namespace(ns) => {
+            // A `Local` site on a name that binds a workspace module (the rule named a module the
+            // file imports) still resolves as that module's function; the rules add to it.
+            CallReceiver::Namespace(ns) | CallReceiver::Local(ns) => {
                 for ((f2, name), c) in self.resolve_qualified(file, ns.as_str(), callee, false) {
                     if let Some(&t) = self.methods.get(&(f2, "", name)) {
                         keep_strongest(&mut found, t, c);
@@ -1814,8 +1844,6 @@ impl<'g> Deriver<'g> {
                 }
                 "namespace"
             }
-            // Resolved by `[[engines.calls.dispatch]]` rules only (see `dispatch`).
-            CallReceiver::Local(_) => "local",
         };
         (finish(found), via)
     }
@@ -2025,12 +2053,9 @@ impl<'g> Deriver<'g> {
             if !candidate[i] {
                 // A file with `Local` sites is never pruned: they are what links it to its
                 // dispatch targets, and only the sites of a candidate file are re-extracted.
-                let local = !self.graph.dispatch.is_empty()
-                    && f.facts
-                        .call_sites
-                        .iter()
-                        .any(|s| matches!(s.receiver, CallReceiver::Local(_)));
-                if !f.sites_pruned && !f.facts.call_sites.is_empty() && !local {
+                if self.graph.holds_local_sites(f) {
+                    stats.local_files_kept += 1;
+                } else if !f.sites_pruned && !f.facts.call_sites.is_empty() {
                     off_path.push((*path).clone());
                 }
             } else if f.sites_pruned {
@@ -2051,10 +2076,6 @@ impl<'g> Deriver<'g> {
                 continue;
             }
             for site in &f.facts.call_sites {
-                // Resolved by the declared rules below, never by a name.
-                if matches!(site.receiver, CallReceiver::Local(_)) {
-                    continue;
-                }
                 if budget == 0 {
                     stats.sites_skipped += 1;
                     continue;

@@ -21,6 +21,9 @@ Code: `crates/mesh-parsers/src/languages/**` plus `decapitate.rs`, `markdown.rs`
 - No unwrap, no stdout, deterministic (sorted) output, iterative walks (2 MB stack), per-file site caps.
 - Secrets: placeholder defaults and credential-shaped names never reach a name, topic or payload field.
 
+## Declared dispatch receivers (T93)
+Python records `CallReceiver::Local(name)` (`py_calls.rs`) only for a name that is the `receiver` of an `[[engines.calls.dispatch]]` rule (`ExtractConfig::call_receivers`); with no rule the facts are unchanged. A from-imported object a rule names is `Local` (the rule wins over the module reading); `import name` stays `Namespace`. Other languages record no local receivers: extending the gate means one extractor at a time, with the same names-from-config input.
+
 ## Traps seen here
 - Decorator-only matches (`@task`) need an import or scope gate; a same-name local shadows the client.
 - Dynamic or placeholder topics go to the unresolved class: null name, never a guess.

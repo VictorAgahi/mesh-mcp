@@ -147,7 +147,13 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    ```
    The third form is an over-approximation: it links every pair, so use the narrowest globs you can
    and read the extra hops it adds. A class name is looked up by name among the workspace classes of
-   the same language; several classes of that name are all kept and marked `ambiguous`. Re-run
+   the same language. Only a receiver rule marks homonym classes `ambiguous` (all kept); the fan-out
+   and table forms match classes by name and keep every class of that name without marking it. The
+   fan-out and table forms have no call site, so their hops print without an `at <line>`. A receiver
+   rule also reads a name imported out of a module (`from app.hooks import registry`), not only a
+   local or a parameter. Limits: 64 rules are read (the rest are ignored) and a rule declares at most
+   20,000 edges (the rest are dropped); both are said in `trace_flow` ("some declared hops are
+   missing") and in `mesh-mcp doctor`. Re-run
    `trace_flow` after each rule and keep the rule only if the new hops are real (read them).
    `mesh-mcp doctor` lists the rules, the ones it cannot read and the ones that matched nothing.
    Invented names above: write the names of the codebase you are reading, and only what you saw in

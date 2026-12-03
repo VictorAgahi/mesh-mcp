@@ -69,7 +69,8 @@ impl ReloadPlan {
 /// patterns, handled by [`changed_patterns`] (a change is partial).
 fn index_inputs(config: &Config) -> Option<Value> {
     use crate::config::{
-        CacheConfig, ContractsConfig, DocsConfig, EnginesConfig, PolicyConfig, WorkspaceConfig,
+        CacheConfig, CallsConfig, ContractsConfig, DocsConfig, EnginesConfig, PolicyConfig,
+        WorkspaceConfig,
     };
     let Config {
         workspace,
@@ -113,6 +114,8 @@ fn index_inputs(config: &Config) -> Option<Value> {
         Some(d) => d.clone(),
         None => serde_json::from_value(serde_json::json!({})).ok()?,
     };
+    // `[engines.calls]` with no rule is the same as no section.
+    let calls: CallsConfig = calls.clone().unwrap_or_default();
     let contracts: ContractsConfig = match contracts {
         Some(c) => c.clone(),
         None => serde_json::from_value(serde_json::json!({})).ok()?,
@@ -286,6 +289,11 @@ mod tests {
             let p = plan(BASE, &new);
             assert_eq!(p.kind, ReloadKind::DisplayOnly, "{new}");
         }
+        // An empty `[engines.calls]` is the absent section.
+        assert_eq!(
+            plan(BASE, &format!("{BASE}[engines.calls]\n")).kind,
+            ReloadKind::DisplayOnly
+        );
         let with_skills = format!("{BASE}[engines.policy.skills]\n\"k\" = \"s.md\"\n");
         assert_eq!(plan(BASE, &with_skills).kind, ReloadKind::DisplayOnly);
         let stop = with_skills.replace("[engines.policy.skills]", "[engines.policy.stop_rules]");

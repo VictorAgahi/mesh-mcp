@@ -157,8 +157,15 @@ impl DoctorCommand {
                 problems.push(format!("rule #{}: {why}; the rule is skipped", i + 1));
             }
         }
+        let valid = rules
+            .iter()
+            .take(mesh_core::MAX_DISPATCH_RULES)
+            .filter(|r| mesh_core::check_dispatch_rule(r).is_ok())
+            .count();
         let hits = graph.dispatch_rule_hits();
-        if hits.is_empty() {
+        if valid == 0 {
+            problems.push("not evaluated: no rule is valid".to_string());
+        } else if hits.is_empty() {
             problems.push(
                 "not evaluated: no indexed file holds both an entry and a producer, so no call path exists to connect"
                     .to_string(),
@@ -166,8 +173,14 @@ impl DoctorCommand {
         } else {
             for (i, n) in hits {
                 if *n == 0 {
+                    let what = match &rules[*i].receiver {
+                        Some(r) => format!(
+                            "no call on a local, parameter or imported object named `{r}`, or no such target class"
+                        ),
+                        None => "no callable or class of that shape in the workspace".to_string(),
+                    };
                     problems.push(format!(
-                        "rule #{} matched nothing (no call site, callable or class of that shape in the workspace): {:?}",
+                        "rule #{} matched nothing ({what}): {:?}",
                         i + 1,
                         rules[*i].reason
                     ));
@@ -181,16 +194,22 @@ impl DoctorCommand {
                 mesh_core::MAX_DECLARED_EDGES_PER_RULE
             ));
         }
+        let kept = graph.call_stats().local_files_kept;
+        let kept = if kept > 0 {
+            format!("; {kept} file(s) off every call path kept whole for their local call sites")
+        } else {
+            String::new()
+        };
         Some(if problems.is_empty() {
             DoctorCheck::ok(
                 "Call dispatch",
                 format!(
-                    "{} declared rule(s), each matched at least once; their hops are labelled declared, never exact",
+                    "{} declared rule(s), each matched at least once; their hops are labelled declared, never exact{kept}",
                     rules.len()
                 ),
             )
         } else {
-            DoctorCheck::warn("Call dispatch", problems.join("; "))
+            DoctorCheck::warn("Call dispatch", format!("{}{kept}", problems.join("; ")))
         })
     }
 

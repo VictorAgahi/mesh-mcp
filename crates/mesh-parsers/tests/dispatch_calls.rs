@@ -204,3 +204,48 @@ fn extraction_without_rules_is_the_extraction_of_before_and_a_rule_only_adds_its
     assert_eq!(named.calls.callables, plain.calls.callables);
     assert_eq!(named.calls.imports, plain.calls.imports);
 }
+
+fn receivers_of(text: &str) -> Vec<CallReceiver> {
+    let cfg = ExtractConfig {
+        call_receivers: vec!["registry".to_string()],
+        ..ExtractConfig::default()
+    };
+    PolyglotIndexer::extract_with_config(Path::new("/w/app/h.py"), text, 0, &cfg)
+        .calls
+        .call_sites
+        .iter()
+        .map(|s| s.receiver.clone())
+        .collect()
+}
+
+#[test]
+fn a_from_imported_object_a_rule_names_is_a_local_a_real_module_stays_a_namespace() {
+    // `registry` is an object imported out of a module: the rule wins.
+    assert_eq!(
+        receivers_of(
+            "from app.hooks import registry\n\n\ndef handle(e):\n    registry.order_closed(e)\n"
+        ),
+        vec![CallReceiver::Local("registry".into())]
+    );
+    // `import registry` binds a module: `registry.f()` is still a function of that module.
+    assert_eq!(
+        receivers_of("import registry\n\n\ndef handle(e):\n    registry.f(e)\n"),
+        vec![CallReceiver::Namespace("registry".into())]
+    );
+    // The same from-import with no rule naming it keeps its namespace reading.
+    let plain = PolyglotIndexer::extract_with_config(
+        Path::new("/w/app/h.py"),
+        "from app.hooks import registry\n\n\ndef handle(e):\n    registry.order_closed(e)\n",
+        0,
+        &ExtractConfig::default(),
+    );
+    assert_eq!(
+        plain
+            .calls
+            .call_sites
+            .iter()
+            .map(|s| s.receiver.clone())
+            .collect::<Vec<_>>(),
+        vec![CallReceiver::Namespace("registry".into())]
+    );
+}

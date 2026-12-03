@@ -41,6 +41,33 @@ pub(in crate::contracts) struct CompiledRule {
     pub(in crate::contracts) reason: CompactStr,
 }
 
+/// A character a reason may not carry into an answer: the label brackets and markup that could
+/// close `[declared: ...]` or forge another label, control characters (Cc, but whitespace is
+/// collapsed afterwards) and the invisible format characters (Cf) that reorder or hide text.
+// shortcut: Cf is the common ranges (soft hyphen, Arabic marks, zero-width, bidi, joiners,
+// invisible operators, BOM, tags), not the whole table; add a general-category crate if one is wanted.
+fn is_markup(c: char) -> bool {
+    matches!(c, '[' | ']' | '`' | '<' | '>')
+        || (c.is_control() && !c.is_whitespace())
+        || matches!(
+            c as u32,
+            0xAD | 0x600..=0x605
+                | 0x61C
+                | 0x6DD
+                | 0x70F
+                | 0x8E2
+                | 0x180E
+                | 0x200B..=0x200F
+                | 0x202A..=0x202E
+                | 0x2060..=0x2064
+                | 0x2066..=0x206F
+                | 0xFEFF
+                | 0xFFF9..=0xFFFB
+                | 0xE0001
+                | 0xE0020..=0xE007F
+        )
+}
+
 fn ident(s: &str) -> Result<CompactStr, String> {
     let ok = !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
     ok.then(|| CompactStr::new(s))
@@ -68,7 +95,14 @@ pub(in crate::contracts) fn compile(
     index: usize,
     rule: &DispatchRule,
 ) -> Result<CompiledRule, String> {
-    let reason = rule.reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    let reason = rule
+        .reason
+        .chars()
+        .filter(|&c| !is_markup(c))
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if reason.is_empty() {
         return Err("`reason` is required".to_string());
     }
