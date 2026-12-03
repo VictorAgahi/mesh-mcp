@@ -59,7 +59,7 @@ The cap bounds a single run, not the campaign: the lead stops after the pilot sl
 that spent + remaining expected <= 100 USD (full A/F/T needs a mean of at most 1.5 USD per run to fit with M and the probe).
 
 ## Second pass (independent) and reconciliation
-`~/bench-big/second-pass-eda/prompts.json` holds the six prompts as the agents see them (answer format included) and nothing else. Give it to an
+`~/bench-truth-eda/second-pass-eda/prompts.json` holds the six prompts as the agents see them (answer format included) and nothing else. Give it to an
 agent that has the workspace but not `expected/`, `truth/`, `DERIVATION.md` or the scouts; compare its sets with `expected/` row by row, read the source for
 every difference, and move rows that stay in dispute to `expected/<ID>.ignored.txt` before any paid run.
 

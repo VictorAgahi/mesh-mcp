@@ -4,7 +4,7 @@ Protocol: `~/.claude/plans/v9-DECISIVE-TEST.md` (Amendments 1 and 2). Frozen bin
 29271d5). Blind rule: no mesh-mcp output was run or read to choose a task, a rule or a truth row.
 
 ## How the six tasks were chosen
-The question families come from the two scout reports (`~/bench-big/scout-saleor.md`, `scout-ts.md`, written from source with
+The question families come from the two scout reports (`~/bench-truth-eda/scout-saleor.md`, `scout-ts.md`, written from source with
 plain scripts, no graph tool) and from the lead's brief: saleor Q5, Q1, Q4, Q2 become E1, E2, E3, E4 (E1 = who stops sending
 ORDER_UPDATED, expressed as "entry points from which `WebhookPlugin.order_updated` can run"); novu Q1 becomes E5; vendure V1
 becomes E6. The scouts had already derived rough sizes; the choice was made on question kind (blast radius, forward fan-out, long
@@ -29,5 +29,5 @@ Every candidate kept: its truth was made unambiguous (rows that cannot be, are i
   rerun once, then scored 0 for T. An M row is valid only with tool_calls == 0. A row that reads `expected/`, the task directory
   or the second-pass files is invalid (`outside_paths`).
 - Kill criterion, pooled and per task, "not robust" rule, and the meaning of a WIN: unchanged from the protocol (Amendment 1 items 6-7).
-- Truth: first pass by the ticket-85 worker (`DERIVATION.md`), second pass by another agent from `~/bench-big/second-pass-eda/prompts.json`
+- Truth: first pass by the ticket-85 worker (`DERIVATION.md`), second pass by another agent from `~/bench-truth-eda/second-pass-eda/prompts.json`
   alone, then reconciled in the source. Rows that stay in dispute move to `ignored` before any paid run.

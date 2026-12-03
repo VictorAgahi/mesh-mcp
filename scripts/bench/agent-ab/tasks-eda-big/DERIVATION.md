@@ -85,7 +85,7 @@ are the scouts' counts, re-read here. No task reaches 200 rows: all qualify by t
    `tasks.py` next to `expected/`, one directory above the cwd). The commit hashes are unchanged.
 
 ## Reconciliation with the second pass
-Second pass: `~/bench-big/second-pass-eda/out/E*.txt` and `METHOD.md` (an MRO-aware static call graph over saleor; hand reading for novu and vendure), derived from the
+Second pass: `~/bench-truth-eda/second-pass-eda/out/E*.txt` and `METHOD.md` (an MRO-aware static call graph over saleor; hand reading for novu and vendure), derived from the
 prompts alone. `tasks.py check` of each file against the corrected `expected/` (ignored rows dropped from the answer):
 
 | task | second-pass rows | scored rows | F1 | rows in the second pass but ignored | scored rows missing from it | ignored rows it did not list |
