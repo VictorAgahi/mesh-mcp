@@ -4,7 +4,9 @@ Paths are relative to the workspace made by `tasks.py prepare` (`<system>/<repos
 the line numbers are those of the upstream files at the pinned commits (a split repository is the upstream directory
 unchanged). Method: the regex truth sites (`scripts/bench/eda/truth/modular-monolith-with-ddd.json`,
 `.../digital-restaurant.json`) were read one by one with the code around each line (the event class at the site, the
-handler class, the repository), then re-derived by `second_pass.py` (README.md, "Second pass"). mesh-mcp was not used.
+handler class, the repository) for MM2, DR1 and DR2. MM1 is not in the regex truth (its 11 `publish` sites are `_mediator.Publish`
+in the inbox, outbox and dispatcher; `_eventsBus.Publish(new X(..))` and `SubscribeToIntegrationEvent<X>` are not truth sites) and was
+derived from my own `grep` of those two calls and of `INotificationHandler<...IntegrationEvent>`. Everything was then re-derived by `second_pass.py` (README.md, "Second pass"). mesh-mcp was not used.
 
 Rules that decide the edge cases: a "handler" is a class implementing `INotificationHandler<T>` (MM) or a method annotated
 `@EventHandler` or `@SagaEventHandler` whose first parameter is the event class (DR; `@EventSourcingHandler` is excluded:

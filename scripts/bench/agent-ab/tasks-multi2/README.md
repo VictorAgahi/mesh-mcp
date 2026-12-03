@@ -20,8 +20,8 @@ An MM task runs in `WS/mmddd` and a DR task in `WS/drestaurant` (`repo` of the t
 per-task mesh config `cfg/<task>.toml` lists that system's repositories as roots. Not split (not in any repository): the
 upstream `src/API`, `src/Database`, `src/Tests`, solution and `Directory.*` files (MM), the other six application
 variants, `drestaurant-documentation` and the root `pom.xml` (DR). `drestaurant-accounting` holds a `pom.xml` and no
-code (a decoy: a context that exists and does nothing); `drestaurant-core-api` declares every event class and publishes
-and handles none (a second decoy). `BuildingBlocks` carries the bus and publishes nothing of its own.
+code (a decoy: a context that exists and does nothing); `drestaurant-core-api` declares all the shared event classes (the four courier `...InternalEvent` classes are declared in `drestaurant-courier`)
+and publishes and handles none (a second decoy). `BuildingBlocks` carries the bus and publishes nothing of its own.
 
 ## Tasks (prompts in `tasks.py`, no tool named, `ANSWER.txt` one item per line)
 
@@ -68,14 +68,24 @@ the grep-friendly pair** (the information is spread over 7 repositories but is o
 
 `tool_check.py` runs `analyze_impact` (depth 1, one call per event class named in an answer, `run --standalone`, isolated HOME)
 on the split workspace and scores what a reader copying the rows would answer, with the task's own `verdict`. Binary
-`mesh-mcp 8.0.1` built from `origin/p9/base` aa3b497528, 2026-12-03:
+`mesh-mcp 8.0.1` built from `origin/p9/base` aa3b497528, 2026-12-03 (**without** the then-open #200, #201 and #202; re-measure on the
+branch binary the paid run will use):
 
 | task | expected | found by the tool alone | tool lines not expected | F1 | note |
 | :-- | --: | --: | --: | --: | :-- |
-| MM1 | 8 | 0 (consumer side: 8 of 8) | 0 | n/a | no producer edge on the MM workspace: `_eventsBus.Publish(new X(...))` is not read (0 `Produces` edges in the graph, 30 `Consumes`), so every row says "No producer statically resolved"; the 3 `NewUserRegistered` consumers are listed with their repository |
-| MM2 | 82 | 26 | 0 | 0.481 | all 26 handle lines; none of the 56 raise lines (`AddDomainEvent` is not a producer) |
+| MM1 | 8 | 0 (consumer side: 8 of 8) | 0 | n/a | no producer edge on the MM workspace (0 `Produces`, 30 `Consumes`), so every row says "No producer statically resolved"; see the split effect below |
+| MM2 | 82 | 26 | 0 | 0.481 | all 26 handle lines; none of the 56 raise lines (no `Produces` edge, same cause) |
 | DR1 | 21 | 21 | 0 | exact set reached | 17 queries; every publisher (`apply`) and handler is listed with its repository |
 | DR2 | 52 | 52 | 15 | 0.874 | recall 1.0, precision 0.776: the 15 extra lines are `@EventSourcingHandler` rows (an aggregate replaying its own events) that the tool lists as consumers in the publisher's repository |
+
+**Split effect on MM (measured, cause confirmed on one repository).** The same binary on the unsplit monorepo has 58 `Produces` and
+30 `Consumes` edges; on the split workspace 0 and 30. The `AddDomainEvent(new E(..))` convention is read only when the project
+shows MediatR through a package manifest, and the manifest (`src/Directory.Packages.props`) is not in any split repository (it is
+not under `src/Modules/<X>`): copying that one file into a scratch copy of `Meetings` brings 32 `Produces` back, with no other
+change. Not a defect of the tasks and left as is (a real polyrepo would carry its own manifest; the split here keeps the upstream
+directories unchanged); it is why MM1 and MM2 read as a loss for the tool on this workspace. The loss is not cross-repository class
+matching: `Meetings` alone also gives 0 `Produces`. Separately, MM1's publish side is not read even on the monorepo: none of its 58 `Produces` edges names an integration event
+(`_eventsBus.Publish(new X(..))` goes through `IEventsBus`, not MediatR), so MM1 would stay at 0 of 8 for the tool alone with the manifest present.
 
 These figures give the event class names as queries; finding which classes exist is a first step the tool does not do for
 the reader (the DR graph has 96 event-stream nodes, commands included). The tasks were not changed after this run and the
@@ -85,7 +95,7 @@ expected answers were frozen before it (`git log` of this directory): the check 
 
 `second_pass.py` re-derives all four answers from the split workspace without the regex truth files or the first-pass lists
 (own regexes over every non-test file, class-centered) and compares them with `tasks.py`: 0 missing and 0 extra on all four tasks
-(MM1 8/8, MM2 82/82, DR1 21/21, DR2 52/52). On top of that, 25 items drawn at random (seed 80: 4 MM1, 8 MM2, 5 DR1, 8 DR2)
+(MM1 8/8, MM2 82/82, DR1 21/21, DR2 52/52). On top of that, 25 items drawn at random (seed 80: 4 MM1, 8 MM2, 5 DR1, 8 DR2, covering 18 distinct event classes)
 were read by hand in the source with `grep -n` and the code around each hit: 25 agree, 0 disagreement. Both passes share
 the same definitions (handler, publish, test exclusion), so a wrong definition would be wrong in both; the README of
 `tasks-multi` has the same limit.
