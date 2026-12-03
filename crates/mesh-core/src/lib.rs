@@ -84,7 +84,7 @@ pub use security::{SecurityError, ValidatedScope};
 pub use socket::{cleanup_stale_socket, socket_path, socket_path_for, workspace_id};
 #[cfg(windows)]
 pub use socket::{pipe_name, pipe_name_for};
-pub use state::{AppState, DerivedCache, MeshSnapshot, SnapshotFingerprint};
+pub use state::{AppState, DerivedCell, MeshSnapshot, SnapshotFingerprint};
 pub use test_paths::{is_generated_path, is_test_node, is_test_path};
 pub use types::{
     detect_service_package, to_pascal_case, CanonicalMethodId, CompactStr, ContractEdge,

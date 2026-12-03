@@ -98,7 +98,12 @@ impl McpTool for AnalyzeImpactTool {
                     !include_tests && mesh_core::is_test_node(n, &state.allowed_roots)
                 });
         let hidden_tests = matrix.hidden_rows;
-        let unbound = unbound_note(&matrix, args.target.as_str(), state, &snapshot);
+        // The first page only: a later page would repeat it.
+        let unbound = if offset == 0 {
+            unbound_note(&matrix, args.target.as_str(), state, &snapshot)
+        } else {
+            None
+        };
         let mut text = MarkdownFormatter::format_impact_matrix(
             &snapshot.contract_graph,
             &matrix,
@@ -144,13 +149,13 @@ fn unbound_note(
 ) -> Option<String> {
     use mesh_core::ImpactRole;
     let mut files: Vec<std::path::PathBuf> = Vec::new();
+    let mut seen: std::collections::HashSet<&std::path::Path> = std::collections::HashSet::new();
     for row in &matrix.rows {
         if matches!(row.role, ImpactRole::Handler | ImpactRole::Client) {
             continue;
         }
-        let f = row.node.file_path.to_path_buf();
-        if !files.contains(&f) {
-            files.push(f);
+        if seen.insert(&row.node.file_path) {
+            files.push(row.node.file_path.to_path_buf());
         }
     }
     if files.is_empty() && !matrix.rows.is_empty() {

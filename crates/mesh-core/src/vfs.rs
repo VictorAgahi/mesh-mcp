@@ -110,6 +110,14 @@ impl DifferentialVfs {
         changed
     }
 
+    /// `(mtime_nanos, size)` of every tracked file: what the last index read.
+    pub fn stats(&self) -> HashMap<PathBuf, (u128, u64)> {
+        self.signatures
+            .iter()
+            .map(|(p, s)| (p.clone(), (s.mtime_nanos, s.file_size)))
+            .collect()
+    }
+
     /// Paths currently tracked, for detecting deletions against a fresh crawl.
     pub fn tracked_paths(&self) -> impl Iterator<Item = &Path> {
         self.signatures.keys().map(PathBuf::as_path)

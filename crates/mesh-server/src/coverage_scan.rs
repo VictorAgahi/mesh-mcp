@@ -5,7 +5,8 @@
 use crate::indexer::WorkspaceIndexer;
 use mesh_core::config::{Config, CoverageIgnore};
 use mesh_core::config_values::mask_placeholder_defaults;
-use mesh_core::member_consts::name_is_printable;
+use mesh_core::member_consts::{literal_is_credential, name_is_printable};
+use mesh_core::vfs::DifferentialVfs;
 use mesh_core::{
     is_generated_path, is_test_path, AppState, ContractGraph, EdgeConfidence, EdgeKind,
     MeshSnapshot,
@@ -245,8 +246,17 @@ pub(crate) struct Candidate {
     pub(crate) text: String,
 }
 
+/// How a source line becomes the text of a candidate: [`clip`] for the CLI, [`shown_line`] for
+/// an answer to an agent.
+pub(crate) type Shape = fn(&str) -> String;
+
 /// Candidate lines of one file: line number to its trimmed text.
+#[cfg(test)]
 pub(crate) fn scan_source(src: &[u8], lang: Lang) -> BTreeMap<usize, String> {
+    scan_source_with(src, lang, clip)
+}
+
+pub(crate) fn scan_source_with(src: &[u8], lang: Lang, shape: Shape) -> BTreeMap<usize, String> {
     let masked_bytes = mask(src, lang);
     let masked = String::from_utf8_lossy(&masked_bytes);
     let mut starts = vec![0usize];
@@ -272,7 +282,7 @@ pub(crate) fn scan_source(src: &[u8], lang: Lang) -> BTreeMap<usize, String> {
             }
             let line = starts.partition_point(|&s| s <= m.start());
             let shown = lines.get(line - 1).map_or("", |l| l.trim());
-            out.entry(line).or_insert_with(|| clip(shown));
+            out.entry(line).or_insert_with(|| shape(shown));
         }
     }
     out
@@ -316,6 +326,8 @@ pub(crate) struct ScanTally {
     pub(crate) generated_files: usize,
     /// Over the indexer's size, line-length or binary caps: the graph cannot hold them either.
     pub(crate) not_scanned: usize,
+    /// Edited since the index read them: their lines no longer match the graph's.
+    pub(crate) changed: usize,
 }
 
 pub(crate) enum Scanned {
@@ -323,14 +335,20 @@ pub(crate) enum Scanned {
     Test,
     Generated,
     Capped,
+    Changed,
     Found(Vec<Candidate>),
 }
+
+/// `(mtime_nanos, size)` of the files the last index read (`DifferentialVfs::stats`).
+pub(crate) type IndexedStats = HashMap<PathBuf, (u128, u64)>;
 
 pub(crate) fn scan_one(
     repo: mesh_core::types::RepoId,
     file: &Path,
     root: &Path,
     base: &Path,
+    shape: Shape,
+    indexed: Option<&IndexedStats>,
 ) -> Scanned {
     let Some(lang) = Lang::of(file) else {
         return Scanned::Other;
@@ -344,7 +362,12 @@ pub(crate) fn scan_one(
     }
     // The size is read from the metadata first: a file over the cap is never loaded.
     match std::fs::metadata(file) {
-        Ok(meta) if meta.len() <= AstGuard::MAX_FILE_SIZE_BYTES => {}
+        Ok(meta) if meta.len() <= AstGuard::MAX_FILE_SIZE_BYTES => {
+            // A file edited since the index read it would report shifted lines as unbound.
+            if indexed.is_some_and(|i| i.get(file) != Some(&DifferentialVfs::stat_of(&meta))) {
+                return Scanned::Changed;
+            }
+        }
         _ => return Scanned::Capped,
     }
     let Ok(src) = std::fs::read(file) else {
@@ -359,7 +382,7 @@ pub(crate) fn scan_one(
     }
     let path = display_path(base, file);
     Scanned::Found(
-        scan_source(&src, lang)
+        scan_source_with(&src, lang, shape)
             .into_iter()
             .map(|(line, text)| Candidate {
                 root: repo as usize,
@@ -377,11 +400,21 @@ pub(crate) fn scan_files(
     roots: &[PathBuf],
     base: &Path,
 ) -> (Vec<Candidate>, ScanTally) {
+    scan_files_with(files, roots, base, clip, None)
+}
+
+pub(crate) fn scan_files_with(
+    files: &[(mesh_core::types::RepoId, PathBuf)],
+    roots: &[PathBuf],
+    base: &Path,
+    shape: Shape,
+    indexed: Option<&IndexedStats>,
+) -> (Vec<Candidate>, ScanTally) {
     let results: Vec<Scanned> = files
         .par_iter()
         .filter_map(|(repo, file)| {
             let root = roots.get(*repo as usize)?;
-            Some(scan_one(*repo, file, root, base))
+            Some(scan_one(*repo, file, root, base, shape, indexed))
         })
         .collect();
     let mut tally = ScanTally::default();
@@ -392,6 +425,7 @@ pub(crate) fn scan_files(
             Scanned::Test => tally.test_files += 1,
             Scanned::Generated => tally.generated_files += 1,
             Scanned::Capped => tally.not_scanned += 1,
+            Scanned::Changed => tally.changed += 1,
             Scanned::Found(found) => out.extend(found),
         }
     }
@@ -484,6 +518,15 @@ pub(crate) fn resolve_ignores(
     candidates: &[Candidate],
     ignores: &[CoverageIgnore],
 ) -> (Vec<bool>, Vec<IgnoredOut>) {
+    resolve_ignores_with(candidates, ignores, clip)
+}
+
+/// [`resolve_ignores`] for candidates whose text was made by `shape`.
+pub(crate) fn resolve_ignores_with(
+    candidates: &[Candidate],
+    ignores: &[CoverageIgnore],
+    shape: Shape,
+) -> (Vec<bool>, Vec<IgnoredOut>) {
     let mut ignored = vec![false; candidates.len()];
     let mut out = Vec::new();
     for i in ignores {
@@ -494,7 +537,7 @@ pub(crate) fn resolve_ignores(
         let stale = match at {
             None => Some("no candidate at this path:line".to_string()),
             Some(ci) => match &i.text {
-                Some(t) if clip(t.trim()) != candidates[ci].text => Some(format!(
+                Some(t) if shape(t.trim()) != candidates[ci].text => Some(format!(
                     "the line is now `{}`: not the text this entry was written for",
                     candidates[ci].text
                 )),
@@ -528,51 +571,69 @@ pub(crate) fn percent(c: Option<f64>) -> String {
 pub struct WorkspaceScan {
     pub(crate) candidates: Vec<Candidate>,
     pub(crate) bound: Vec<bool>,
+    /// Files edited since the index read them, left out: their lines no longer match the graph.
+    pub(crate) changed_files: usize,
 }
 
-/// The directory candidate paths print relative to: `workspace_root` when it resolved, else
-/// the deepest directory holding every root (the config directory in the standard layout).
-fn display_base(config: &Config, roots: &[PathBuf]) -> PathBuf {
-    if let Some(base) = &config.workspace.resolved_workspace_root {
-        return base.clone();
-    }
-    let Some((first, rest)) = roots.split_first() else {
-        return PathBuf::new();
-    };
-    let mut base = first.clone();
-    for r in rest {
-        while !r.starts_with(&base) && base.pop() {}
-    }
-    base
+/// The directory candidate paths print relative to, the CLI's: `workspace_root` when it
+/// resolved, else the working directory (where the CLI anchors a config it did not find).
+fn display_base(config: &Config) -> PathBuf {
+    config
+        .workspace
+        .resolved_workspace_root
+        .clone()
+        .or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .and_then(|d| dunce::canonicalize(d).ok())
+        })
+        .unwrap_or_default()
 }
 
 /// Scans the crawled files of `roots` for message-like calls and pairs them with the sites of
-/// `graph`. The one entry point of the scan: the tools reach it through [`cached_scan`].
-pub fn scan_workspace(config: &Config, roots: &[PathBuf], graph: &ContractGraph) -> WorkspaceScan {
+/// `graph`. With `indexed` (the stats of the files the index read), a file whose stat moved
+/// since is counted and left out. The one entry point of the scan; the tools reach it through
+/// [`cached_scan`].
+pub fn scan_workspace(
+    config: &Config,
+    roots: &[PathBuf],
+    graph: &ContractGraph,
+    indexed: Option<&IndexedStats>,
+) -> WorkspaceScan {
     let (files, _crawl) = WorkspaceIndexer::crawl_all_counted(config, roots);
-    let base = display_base(config, roots);
-    let (candidates, _tally) = scan_files(&files, roots, &base);
+    let base = display_base(config);
+    let (candidates, tally) = scan_files_with(&files, roots, &base, shown_line, indexed);
     let bound = match_sites(&candidates, &graph_sites(graph))
         .iter()
         .map(Option::is_some)
         .collect();
-    WorkspaceScan { candidates, bound }
+    WorkspaceScan {
+        candidates,
+        bound,
+        changed_files: tally.changed,
+    }
 }
 
-/// The scan of `snapshot`, computed by the first event query after an (re)index and kept until
-/// the next snapshot generation: indexing itself never runs it.
+/// The scan of `snapshot`, computed by the first event query of that snapshot and kept in it:
+/// indexing never runs it, a rescan's new snapshot starts empty, and a reader of a settled
+/// snapshot takes no lock.
 pub fn cached_scan(state: &AppState, snapshot: &MeshSnapshot) -> Arc<WorkspaceScan> {
-    state.derived.get_or_compute(snapshot.generation, || {
+    snapshot.derived.get_or_compute(|| {
         let started = std::time::Instant::now();
+        // An empty VFS (nothing indexed through it) says nothing about which files changed.
+        let stats = state.vfs.lock().unwrap_or_else(|e| e.into_inner()).stats();
+        let indexed = (!stats.is_empty()).then_some(&stats);
         let scan = scan_workspace(
             &state.config,
             &state.allowed_roots,
             &snapshot.contract_graph,
+            indexed,
         );
         tracing::info!(
             target: "mesh::coverage",
-            "unbound message-like call scan: {} candidates in {:?}",
+            "unbound message-like call scan: {} candidates, {} changed files left out, in {:?}",
             scan.candidates.len(),
+            scan.changed_files,
             started.elapsed()
         );
         scan
@@ -581,47 +642,132 @@ pub fn cached_scan(state: &AppState, snapshot: &MeshSnapshot) -> Arc<WorkspaceSc
 
 /// Workspace coverage from which an answer lists nothing unless its own files hold unbound calls.
 const QUIET_COVERAGE: f64 = 0.90;
-/// Most unbound calls an answer lists.
+/// Most unbound calls of the answer's files listed.
 const LISTED_MAX: usize = 10;
+/// Most unbound calls elsewhere that match the queried name listed next to an answer's rows.
+const ELSEWHERE_MAX: usize = 5;
 /// Shortest queried name (separators removed) that selects unbound calls by name.
-const NAME_MIN_CHARS: usize = 3;
+const NAME_MIN_CHARS: usize = 4;
+const REDACTED: &str = "[REDACTED_SECRET: USE_ENV_OR_LOCAL_FALLBACK]";
 
-/// Lowercase with the separators of an event name removed, so `invoice.paid`, `invoice_paid` and
-/// `publishInvoicePaid` meet.
-fn squash(text: &str) -> String {
-    text.chars()
-        .filter(|c| !matches!(c, '_' | '-' | '.' | ' '))
-        .flat_map(char::to_lowercase)
-        .collect()
+/// The identifier words of `text`, lowercase: split at anything but a letter or digit and at
+/// camelCase joints, so `invoice.paid`, `invoice_paid` and `billing.invoicePaidPublish` share
+/// the words `invoice`, `paid`.
+fn tokens(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if !c.is_alphanumeric() {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        let prev = i.checked_sub(1).map(|j| chars[j]);
+        let next = chars.get(i + 1).copied();
+        let joint = c.is_uppercase()
+            && prev.is_some_and(|p| {
+                p.is_lowercase()
+                    || p.is_ascii_digit()
+                    || (p.is_uppercase() && next.is_some_and(char::is_lowercase))
+            });
+        if joint && !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+        cur.extend(c.to_lowercase());
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
 }
 
-/// A source line as an answer may print it: placeholder defaults masked, and every word of it
-/// that is not a name (a token, a credential-shaped value) replaced.
-fn printable_text(text: &str) -> String {
-    let masked = mask_placeholder_defaults(text);
-    let word = |c: char| c.is_ascii_alphanumeric() || "_-.:/=?&+%@".contains(c);
-    let mut out = String::with_capacity(masked.len());
-    let mut rest: &str = &masked;
-    while !rest.is_empty() {
+/// Whether the words `wanted` appear in `text` one after the other, on word boundaries.
+fn has_words(wanted: &[String], text: &str) -> bool {
+    !wanted.is_empty() && tokens(text).windows(wanted.len()).any(|w| w == wanted)
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "_-.:/=?&+%@".contains(c)
+}
+
+/// `text` with every word that is not a name, or is a credential, replaced.
+fn redact_words(text: &str, out: &mut String) {
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
         let end = rest
-            .find(|c: char| word(c) != word(rest.chars().next().unwrap_or(' ')))
+            .find(|c: char| is_word_char(c) != is_word_char(first))
             .unwrap_or(rest.len());
         let (piece, tail) = rest.split_at(end);
-        let is_word = piece.chars().next().is_some_and(word);
-        if is_word && !name_is_printable(piece) {
-            out.push_str("[REDACTED_SECRET: USE_ENV_OR_LOCAL_FALLBACK]");
+        if is_word_char(first) && (!name_is_printable(piece) || literal_is_credential(piece)) {
+            out.push_str(REDACTED);
         } else {
             out.push_str(piece);
         }
         rest = tail;
     }
+}
+
+/// A source line with its secrets taken out: placeholder defaults masked, a string literal that
+/// is a credential replaced whole, and every word that is not a name replaced.
+/// shortcut: a quote escaped inside a literal ends it early; the pieces are still tested as words.
+fn redact(line: &str) -> String {
+    let masked = mask_placeholder_defaults(line);
+    let mut out = String::with_capacity(masked.len());
+    let mut rest: &str = &masked;
+    while let Some(at) = rest.find(['\'', '"', '`']) {
+        redact_words(&rest[..at], &mut out);
+        let quote = rest[at..].chars().next().unwrap_or('"');
+        let after = &rest[at + 1..];
+        let end = after.find(quote);
+        let content = end.map_or(after, |e| &after[..e]);
+        out.push(quote);
+        if literal_is_credential(content) {
+            out.push_str(REDACTED);
+        } else {
+            redact_words(content, &mut out);
+        }
+        match end {
+            Some(e) => {
+                out.push(quote);
+                rest = &after[e + 1..];
+            }
+            None => rest = "",
+        }
+    }
+    redact_words(rest, &mut out);
     out
+}
+
+/// A source line as an answer may print it: secrets taken out BEFORE the clip, so the clip
+/// never shows half of one, and a word the clip would cut dropped whole.
+pub(crate) fn shown_line(line: &str) -> String {
+    let text = redact(line.trim());
+    let Some((cut, _)) = text.char_indices().nth(TEXT_CHARS) else {
+        return text;
+    };
+    let head = &text[..cut];
+    let cuts_a_word = head.chars().last().is_some_and(is_word_char)
+        && text[cut..].chars().next().is_some_and(is_word_char);
+    let head = if cuts_a_word {
+        head.trim_end_matches(is_word_char)
+    } else {
+        head
+    };
+    format!("{head}...")
+}
+
+/// What an answer says about the files the scan left out because they changed after the index.
+fn changed_note(changed: usize) -> String {
+    format!("\n*{changed} files changed since the last index were not scanned.*\n")
 }
 
 /// The "message-like calls the graph did not bind" section of an event answer, or `None` when
 /// the workspace has nothing unbound to say. `files` are the files the answer shows, in answer
-/// order; with none (a zero-result answer) the unbound calls whose text holds `name` are listed
-/// instead. At most `max_bytes` long, whatever the number of candidates.
+/// order; with none (a zero-result answer) the unbound calls whose words hold the queried `name`
+/// are listed instead, and next to rows up to [`ELSEWHERE_MAX`] of them from other files. At
+/// most `max_bytes` long, whatever the number of candidates.
 pub(crate) fn unbound_section(
     scan: &WorkspaceScan,
     ignores: &[CoverageIgnore],
@@ -629,7 +775,12 @@ pub(crate) fn unbound_section(
     name: &str,
     max_bytes: usize,
 ) -> Option<String> {
-    let (ignored, _) = resolve_ignores(&scan.candidates, ignores);
+    let changed = if scan.changed_files > 0 {
+        changed_note(scan.changed_files)
+    } else {
+        String::new()
+    };
+    let (ignored, _) = resolve_ignores_with(&scan.candidates, ignores, shown_line);
     let counted: Vec<usize> = (0..scan.candidates.len())
         .filter(|&i| !ignored[i])
         .collect();
@@ -638,76 +789,102 @@ pub(crate) fn unbound_section(
         .copied()
         .filter(|&i| !scan.bound[i])
         .collect();
-    if unbound.is_empty() {
-        return None;
-    }
     let total = unbound.len();
-    let coverage = ratio(counted.len() - total, counted.len())?;
-    let pct = percent(Some(coverage));
-    let totals_line =
-        format!("\n*coverage {pct}: {total} unbound message-like calls in the workspace*\n");
-
-    let (mut listed, in_answer): (Vec<usize>, usize) = if files.is_empty() {
-        let wanted = squash(name);
-        let hits = if wanted.chars().count() < NAME_MIN_CHARS {
-            Vec::new()
-        } else {
-            unbound
-                .iter()
-                .copied()
-                .filter(|&i| squash(&scan.candidates[i].text).contains(&wanted))
-                .collect()
-        };
-        (hits, 0)
-    } else {
-        let order: HashMap<&Path, usize> = files
-            .iter()
-            .enumerate()
-            .rev()
-            .map(|(i, f)| (f.as_path(), i))
-            .collect();
-        let mut hits: Vec<usize> = unbound
-            .iter()
-            .copied()
-            .filter(|&i| order.contains_key(scan.candidates[i].file.as_path()))
-            .collect();
-        hits.sort_by_key(|&i| {
-            let c = &scan.candidates[i];
-            (order[c.file.as_path()], c.line)
-        });
-        let n = hits.len();
-        (hits, n)
+    let coverage = ratio(counted.len() - total, counted.len());
+    let (Some(coverage), true) = (coverage, total > 0) else {
+        return (!changed.is_empty()).then_some(changed);
     };
+    let pct = percent(Some(coverage));
+    let totals_line = format!(
+        "\n*coverage {pct}: {total} unbound message-like calls in the workspace (scan reads JS, TS, Python, C#, Go, Rust, Java source; tests and generated files excluded); read the unbound calls with `mesh-mcp coverage`, or grep the event name.*\n{changed}"
+    );
+
+    let wanted = tokens(name);
+    let name_ok = wanted.concat().chars().count() >= NAME_MIN_CHARS;
+    let by_name = |i: usize| name_ok && has_words(&wanted, &scan.candidates[i].text);
+    let order: HashMap<&Path, usize> = files
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(i, f)| (f.as_path(), i))
+        .collect();
+    let mut in_files: Vec<usize> = unbound
+        .iter()
+        .copied()
+        .filter(|&i| order.contains_key(scan.candidates[i].file.as_path()))
+        .collect();
+    in_files.sort_by_key(|&i| {
+        let c = &scan.candidates[i];
+        (order[c.file.as_path()], c.line)
+    });
+    let named: Vec<usize> = unbound
+        .iter()
+        .copied()
+        .filter(|&i| !order.contains_key(scan.candidates[i].file.as_path()) && by_name(i))
+        .collect();
+    let zero_result = files.is_empty();
     // A well covered workspace says so in one line; only the answer's own files get a list.
-    if listed.is_empty() || (coverage >= QUIET_COVERAGE && files.is_empty()) {
+    let nothing_to_list = if zero_result {
+        named.is_empty() || coverage >= QUIET_COVERAGE
+    } else {
+        in_files.is_empty() && (named.is_empty() || coverage >= QUIET_COVERAGE)
+    };
+    if nothing_to_list {
         return Some(totals_line);
     }
-    let by_name = listed.len();
-    listed.truncate(LISTED_MAX);
+
+    let n = in_files.len();
     let mut header = format!(
-        "\nMessage-like calls the graph did not bind ({in_answer} in the files of this answer, {total} in the workspace; coverage {pct}"
+        "\nMessage-like calls the graph did not bind ({n} in the files of this answer, {total} in the workspace; coverage {pct}"
     );
-    if files.is_empty() {
-        header.push_str(&format!("; {by_name} match the queried name"));
+    if zero_result {
+        header.push_str(&format!("; {} match the queried name", named.len()));
     }
     header.push_str("):\n");
     const CLOSING: &str = "These may publish or consume events this answer does not show: read them, or grep the event name.\n";
+    let room = max_bytes.saturating_sub(CLOSING.len() + changed.len());
     let mut out = header;
-    let room = max_bytes.saturating_sub(CLOSING.len());
     let mut shown = 0;
-    for &i in &listed {
+    let mut full = false;
+    let line_of = |i: usize| {
         let c = &scan.candidates[i];
-        let line = format!("- {}:{}  {}\n", c.path, c.line, printable_text(&c.text));
+        format!("- {}:{}  {}\n", c.path, c.line, c.text)
+    };
+    let first: Vec<usize> = if zero_result {
+        named.iter().copied().take(LISTED_MAX).collect()
+    } else {
+        in_files.iter().copied().take(LISTED_MAX).collect()
+    };
+    for i in first {
+        let line = line_of(i);
         if out.len() + line.len() > room {
+            full = true;
             break;
         }
         out.push_str(&line);
         shown += 1;
     }
+    if !zero_result && !named.is_empty() && !full {
+        let marker = "elsewhere, matching the queried name:\n";
+        let mut block = String::new();
+        for &i in named.iter().take(ELSEWHERE_MAX) {
+            let line = line_of(i);
+            if out.len() + marker.len() + block.len() + line.len() > room {
+                break;
+            }
+            block.push_str(&line);
+        }
+        if !block.is_empty() {
+            out.push_str(marker);
+            out.push_str(&block);
+            shown += block.matches('\n').count();
+        }
+    }
     if shown == 0 {
         return Some(totals_line);
     }
     out.push_str(CLOSING);
+    out.push_str(&changed);
     Some(out)
 }
 
@@ -740,8 +917,11 @@ mod section_tests {
         WorkspaceScan {
             candidates,
             bound: vec![false; n],
+            changed_files: 0,
         }
     }
+
+    const SCOPE: &str = "(scan reads JS, TS, Python, C#, Go, Rust, Java source; tests and generated files excluded)";
 
     #[test]
     fn at_most_ten_lines_and_never_more_than_the_byte_budget() {
@@ -753,30 +933,114 @@ mod section_tests {
         let tight = unbound_section(&scan, &[], &files, "", 400).expect("section");
         assert!(tight.len() <= 400, "{}", tight.len());
         assert!(tight.matches("\n- svc/a.ts:").count() < 10, "{tight}");
-        // Too small for one line: the totals line stands in, never an overlong section.
+        // Too small for one line: the totals line stands in.
         let tiny = unbound_section(&scan, &[], &files, "", 100).expect("section");
-        assert_eq!(
-            tiny,
-            "\n*coverage 0.0 %: 300 unbound message-like calls in the workspace*\n"
+        assert!(
+            tiny.starts_with("\n*coverage 0.0 %: 300 unbound message-like calls in the workspace"),
+            "{tiny}"
+        );
+        assert!(
+            tiny.contains(SCOPE) && tiny.contains("`mesh-mcp coverage`"),
+            "{tiny}"
         );
     }
 
     #[test]
-    fn a_short_queried_name_selects_nothing_by_name() {
+    fn names_match_on_word_boundaries_and_a_short_name_matches_nothing() {
         let scan = scan_of(3, "bus.publish(ab)");
-        let section = unbound_section(&scan, &[], &[], "ab", 3000).expect("section");
-        assert!(!section.contains("svc/a.ts"), "{section}");
+        let none = unbound_section(&scan, &[], &[], "ab", 3000).expect("section");
+        assert!(!none.contains("svc/a.ts:"), "{none}");
         let named = unbound_section(&scan, &[], &[], "bus_publish", 3000).expect("section");
         assert!(named.contains("3 match the queried name"), "{named}");
+        assert!(has_words(
+            &tokens("invoice.paid"),
+            "billing.invoicePaidPublish(x)"
+        ));
+        assert!(has_words(&tokens("invoice_paid"), "emit('invoice-paid')"));
+        // Inside a longer word is not a match: `order` is not `reorder`.
+        assert!(!has_words(&tokens("order"), "bus.reorder(x)"));
+        assert!(has_words(&tokens("orderCreated"), "order.created"));
+    }
+
+    #[test]
+    fn rows_get_name_matches_from_other_files_under_their_own_marker() {
+        let mut scan = scan_of(2, "bus.publish(name)");
+        scan.candidates.push(Candidate {
+            root: 1,
+            path: "svc/b.ts".to_string(),
+            file: PathBuf::from("/w/svc/b.ts"),
+            line: 9,
+            text: "billing.invoicePaidPublish(x)".to_string(),
+        });
+        scan.bound.push(false);
+        let files = [PathBuf::from("/w/svc/a.ts")];
+        let text = unbound_section(&scan, &[], &files, "invoice.paid", 3000).expect("section");
+        let at = text
+            .find("elsewhere, matching the queried name:\n")
+            .expect("marker");
+        assert!(
+            text[..at].contains("- svc/a.ts:1  bus.publish(name)"),
+            "{text}"
+        );
+        assert!(
+            text[at..].contains("- svc/b.ts:9  billing.invoicePaidPublish(x)"),
+            "{text}"
+        );
+        assert!(!text[..at].contains("svc/b.ts"), "{text}");
+    }
+
+    #[test]
+    fn secrets_are_taken_out_before_the_clip_and_a_cut_word_is_dropped() {
+        let live = ["sk_li", "ve_abcdefghijklmnop"].concat();
+        let test = ["sk_te", "st_4eC39HqLyjWDarjtT1zdp7dc"].concat();
+        // The token sits across the 100 characters mark.
+        let pad = "a".repeat(80 - "client.send(payload, { apiKey: '".len().min(80));
+        let line =
+            format!("client.send(payload, {{ {pad}: 1, apiKey: '{test}', other: '{live}' }})");
+        let shown = shown_line(&line);
+        for part in ["sk_te", "st_4eC", "4eC39", "sk_li", "ve_abc", "abcdefghij"] {
+            assert!(!shown.contains(part), "{part}: {shown}");
+        }
+        // Wherever the literal starts around the 100 characters mark, no part of it shows.
+        for k in 38..52 {
+            let shown = shown_line(&format!("{}'{test}' + '{live}'", "( ".repeat(k)));
+            for part in ["sk_te", "sk_li", "st_4", "ve_a"] {
+                assert!(!shown.contains(part), "{k} {part}: {shown}");
+            }
+        }
+        // A word cut by the clip is dropped whole, not shown in part.
+        let long = format!("bus.publish({} orders.created.v2)", "word ".repeat(18));
+        let cut = shown_line(&long);
+        assert!(cut.ends_with("..."), "{cut}");
+        assert!(cut.chars().count() <= TEXT_CHARS + 3, "{cut}");
+        assert!(!cut.contains("orders"), "{cut}");
     }
 
     #[test]
     fn words_that_are_not_names_are_masked_and_the_rest_is_kept() {
         let token = ["abcd1234", "efgh5678", "ijkl9012"].concat();
-        let shown = printable_text(&format!("bus.publish(name, '{token}')"));
+        let shown = shown_line(&format!("bus.publish(name, '{token}')"));
         assert_eq!(
             shown,
             "bus.publish(name, '[REDACTED_SECRET: USE_ENV_OR_LOCAL_FALLBACK]')"
+        );
+    }
+
+    #[test]
+    fn changed_files_are_reported_in_the_section_and_alone_when_nothing_is_unbound() {
+        let mut scan = scan_of(1, "bus.publish(name)");
+        scan.changed_files = 2;
+        let files = [PathBuf::from("/w/svc/a.ts")];
+        let text = unbound_section(&scan, &[], &files, "", 3000).expect("section");
+        assert!(
+            text.contains("2 files changed since the last index were not scanned"),
+            "{text}"
+        );
+        scan.bound[0] = true;
+        let alone = unbound_section(&scan, &[], &files, "", 3000).expect("note");
+        assert_eq!(
+            alone,
+            "\n*2 files changed since the last index were not scanned.*\n"
         );
     }
 }

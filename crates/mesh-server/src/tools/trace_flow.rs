@@ -217,7 +217,12 @@ impl McpTool for TraceFlowTool {
         } else {
             None
         };
-        let unbound = unbound_note(&trace, target, state, &snapshot);
+        // The first page only: a later page would repeat it.
+        let unbound = if offset == 0 {
+            unbound_note(&trace, target, state, &snapshot)
+        } else {
+            None
+        };
         let tail = gaps.iter().map(String::len).sum::<usize>()
             + clash_note.as_ref().map_or(0, |n| n.len() + 1)
             + unbound.as_ref().map_or(0, String::len);
@@ -247,6 +252,7 @@ fn unbound_note(
     snapshot: &mesh_core::MeshSnapshot,
 ) -> Option<String> {
     let mut files: Vec<std::path::PathBuf> = Vec::new();
+    let mut seen: std::collections::HashSet<&std::path::Path> = std::collections::HashSet::new();
     let nodes = trace.entries.iter().copied().chain(
         trace
             .hops
@@ -254,9 +260,8 @@ fn unbound_note(
             .flat_map(|h| h.steps.iter().map(|s| s.node)),
     );
     for node in nodes {
-        let f = node.file_path.to_path_buf();
-        if !files.contains(&f) {
-            files.push(f);
+        if seen.insert(&node.file_path) {
+            files.push(node.file_path.to_path_buf());
         }
     }
     crate::coverage_scan::unbound_section_for(state, snapshot, &files, target, UNBOUND_NOTE_BYTES)

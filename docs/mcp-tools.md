@@ -507,14 +507,16 @@ event is indexed only in test files, they say so.
 When a no-producer or no-consumer note fires, the result points to a `[[engines.contracts.patterns]]` of kind
 `topic_producer` (or `topic_consumer`) to declare a project-specific registry (see `SETUP.md`).
 Non-literal publish call sites are not recorded by the indexer, so the notes above list no dynamic
-emitters. Since 9.0 an event answer ends with a separate section instead, computed by the same broker-agnostic
-scan as `mesh-mcp coverage` (first event query after an index, then cached until the next snapshot): "Message-like calls the graph
+emitters. Since 9.0 the first page of an event answer ends with a separate section instead, computed by the same
+broker-agnostic scan as `mesh-mcp coverage` (by the first event query of a snapshot, kept in that snapshot; files edited
+since the index read them are left out and counted: "K files changed since the last index were not scanned"): "Message-like calls the graph
 did not bind (N in the files of this answer, M in the workspace; coverage X %)", then up to 10 `path:line  text` lines taken from the
-files the answer shows (credential-shaped words in a line are masked; `[[coverage.ignore]]` entries are honoured), then the
-reminder that these calls may publish or consume events the answer does not show. With no result row, the unbound calls whose
-text holds the queried name (`_`, `-`, `.` and case ignored) are listed instead. At workspace coverage 0.90 or more, or
-with nothing unbound in the answer's files, only the line "coverage X %: M unbound message-like calls in the workspace" is
-printed; with nothing unbound at all, nothing is. A claim of absence ("never called", "no producer") needs a query across all
+files the answer shows, and up to 5 more from other files whose text holds the queried name (word boundaries, `_`, `-`, `.` and case
+ignored, at least 4 characters), then the reminder that these calls may publish or consume events the answer does not show. Secrets are
+taken out of a line before it is clipped to 100 characters (credential-shaped words and string literals, placeholder defaults), and
+`[[coverage.ignore]]` entries are honoured. With no result row, only the name matches are listed. At workspace coverage 0.90 or more, or
+with nothing unbound in the answer's files, only the line "coverage X %: M unbound message-like calls in the workspace" (with what the
+scan reads) is printed; with nothing unbound at all, nothing is. A claim of absence ("never called", "no producer") needs a query across all
 indexed roots with the tool whose coverage matches the question: `analyze_grpc` for RPC call sites,
 `find_dependents` for imports and symbol usage, `analyze_impact` for events.
 

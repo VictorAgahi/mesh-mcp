@@ -6,7 +6,6 @@
 use mesh_core::{expand_roots, AppState, AuditLogger, BackgroundRescanEngine, Config};
 use mesh_server::tools::ToolRegistry;
 use serde_json::{json, Value};
-use std::path::Path;
 use std::sync::Arc;
 
 const SECTION: &str = "Message-like calls the graph did not bind";
@@ -67,7 +66,8 @@ fn state_with(config_extra: &str, orders: &str, relay: &str) -> (tempfile::TempD
         std::fs::create_dir_all(root.join(svc)).expect("mkdir");
         std::fs::write(root.join(svc).join(file), body).expect("write");
     }
-    let config = Config::load_from_str(&format!("{CONFIG}{config_extra}")).expect("config");
+    let mut config = Config::load_from_str(&format!("{CONFIG}{config_extra}")).expect("config");
+    config.resolve_workspace_root(&root);
     let roots = expand_roots(
         &config.workspace.roots,
         &root,
@@ -81,14 +81,17 @@ fn state_with(config_extra: &str, orders: &str, relay: &str) -> (tempfile::TempD
     (dir, state)
 }
 
+/// Indexes like the daemon: the file stats of the index go to the state's VFS.
 fn reindex(state: &AppState) {
+    let mut vfs = state.vfs.lock().expect("vfs");
     let snapshot = mesh_server::WorkspaceIndexer::build_snapshot(
         &state.config,
         &state.allowed_roots,
         None,
-        None,
+        Some(&mut vfs),
         None,
     );
+    drop(vfs);
     state.install_snapshot(snapshot);
 }
 
@@ -183,6 +186,11 @@ async fn a_zero_result_query_lists_the_unbound_calls_that_carry_its_name() {
 async fn a_zero_result_query_with_no_name_match_gets_the_totals_line_only() {
     let (_dir, state) = state();
     let text = impact(&state, "shipment.lost").await;
+    assert!(text.contains("(scan reads JS, TS, Python, C#, Go, Rust, Java source; tests and generated files excluded)"), "{text}");
+    assert!(
+        text.contains("read the unbound calls with `mesh-mcp coverage`, or grep the event name."),
+        "{text}"
+    );
     assert!(
         text.contains("coverage 40.0 %: 3 unbound message-like calls in the workspace"),
         "{text}"
@@ -295,7 +303,6 @@ async fn a_new_snapshot_gets_a_new_scan() {
         )),
         "{second}"
     );
-    assert!(Path::new(&root).exists());
 }
 
 #[tokio::test]
@@ -309,4 +316,96 @@ async fn a_well_covered_workspace_does_not_list_name_matches_of_a_zero_result_qu
     );
     assert!(!text.contains("invoicePaidPublish"), "{text}");
     assert!(!text.contains(SECTION), "{text}");
+}
+
+#[tokio::test]
+async fn a_file_edited_since_the_index_is_left_out_and_counted() {
+    let (dir, state) = state();
+    let root = dunce::canonicalize(dir.path()).expect("canonical");
+    // Two lines on top shift every call: the graph still holds the old lines.
+    let shifted = format!("// a\n// b\n{ORDERS_TS}");
+    std::fs::write(root.join("svc-a/orders.ts"), shifted).expect("edit");
+    let text = impact(&state, "order.created").await;
+    assert!(
+        text.contains("1 files changed since the last index were not scanned"),
+        "{text}"
+    );
+    // Nothing of the edited file is reported as unbound, at the old line or the shifted one.
+    for line in [
+        "orders.ts:15 ",
+        "orders.ts:17 ",
+        "orders.ts:7 ",
+        "orders.ts:12 ",
+    ] {
+        assert!(!text.contains(line), "{line}: {text}");
+    }
+    // After the rescan lands the file is scanned again at its new lines.
+    reindex(&state);
+    let text = impact(&state, "order.created").await;
+    assert!(!text.contains("files changed since"), "{text}");
+    assert!(
+        text.contains("- svc-a/orders.ts:17  bus.publish(name);"),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn only_the_first_page_carries_the_section() {
+    let (_dir, state) = state();
+    let first = call(
+        &state,
+        "analyze_impact",
+        json!({ "target": "order.created", "limit": 1 }),
+    )
+    .await;
+    assert!(first.contains(SECTION), "{first}");
+    let second = call(
+        &state,
+        "analyze_impact",
+        json!({ "target": "order.created", "limit": 1, "offset": 1 }),
+    )
+    .await;
+    assert!(second.contains("More rows"), "{second}");
+    assert!(!second.contains("message-like"), "{second}");
+}
+
+#[tokio::test]
+async fn rows_get_the_unbound_calls_elsewhere_that_carry_the_name() {
+    let relay = "export function relay(evt: string) {\n  bus.emit(orderCreatedFallback);\n  bus.dispatch(evt);\n}\n";
+    let (_dir, state) = state_with("", ORDERS_TS, relay);
+    let text = impact(&state, "order.created").await;
+    let at = text
+        .find("elsewhere, matching the queried name:")
+        .expect("marker");
+    assert!(
+        text[..at].contains("- svc-a/orders.ts:15  bus.publish(name);"),
+        "{text}"
+    );
+    assert!(
+        text[at..].contains("- svc-b/relay.ts:2  bus.emit(orderCreatedFallback);"),
+        "{text}"
+    );
+    // The call that does not carry the name stays counted and unlisted.
+    assert!(!text.contains("bus.dispatch(evt)"), "{text}");
+}
+
+#[tokio::test]
+async fn a_trace_flow_page_with_the_section_stays_within_the_page_budget() {
+    // 60 bound publishes: more hops than one page holds.
+    let mut orders = String::from("import { bus } from './bus';\n");
+    for _ in 0..60 {
+        orders.push_str("  bus.publish({ topic: 'order.created' });\n\n\n\n\n");
+    }
+    orders.push_str("  bus.publish(name);\n");
+    let relay = "export function relay() {\n  const a = 1;\n}\n";
+    let (_dir, state) = state_with("", &orders, relay);
+    let text = call(
+        &state,
+        "trace_flow",
+        json!({ "target": "order.created", "entry_kind": "topic", "direction": "reverse", "fan_out": 50 }),
+    )
+    .await;
+    assert!(text.contains("More hops"), "{text}");
+    assert!(text.contains(SECTION), "{text}");
+    assert!(text.len() <= 5000, "{}", text.len());
 }
