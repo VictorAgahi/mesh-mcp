@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tasks  # noqa: E402
 
 BY_ID = {t["id"]: t for t in tasks.TASKS}
-MINI = {"mode": "f1", "expected": [f"E{i} handle R" for i in range(10)]}
+MINI = {"mode": "f1", "expected": [f"E{i} handle R" for i in range(20)]}
 
 
 class Verdict(unittest.TestCase):
@@ -68,11 +68,11 @@ class Verdict(unittest.TestCase):
                                        "\ndrestaurant-customer CustomerOrderRejectedEvent drestaurant-order")[0])
 
     def test_f1_threshold_is_inclusive(self):
-        nine = "\n".join(MINI["expected"][:9]) + "\nE99 handle R"  # p = r = 0.9: f1 exactly the threshold
-        ok, d = tasks.verdict(MINI, nine)
+        nineteen = "\n".join(MINI["expected"][:19]) + "\nE99 handle R"  # p = r = 0.95: f1 exactly the threshold
+        ok, d = tasks.verdict(MINI, nineteen)
         self.assertTrue(ok)
-        self.assertEqual((d["precision"], d["recall"], d["f1"]), (0.9, 0.9, 0.9))
-        self.assertFalse(tasks.verdict(MINI, "\n".join(MINI["expected"][:8]))[0])  # recall 0.8, f1 0.889
+        self.assertEqual((d["precision"], d["recall"], d["f1"]), (0.95, 0.95, 0.95))
+        self.assertFalse(tasks.verdict(MINI, "\n".join(MINI["expected"][:18]) + "\nE98 handle R\nE99 handle R")[0])  # p = r = 0.9
         self.assertFalse(tasks.verdict(MINI, "")[0])
 
     def test_f1_on_the_real_inventories(self):
@@ -81,10 +81,18 @@ class Verdict(unittest.TestCase):
             self.assertEqual(len(t["expected"]), size)
             full = "\n".join(t["expected"])
             self.assertTrue(tasks.verdict(t, full)[0])
-            cut = len(t["expected"]) // 10  # a tenth missing: recall 0.9, f1 about 0.947
+            cut = len(t["expected"]) // 20  # a twentieth missing: recall about 0.96, f1 about 0.98
             self.assertTrue(tasks.verdict(t, "\n".join(t["expected"][cut:]))[0])
             self.assertFalse(tasks.verdict(t, "\n".join(t["expected"][3 * cut:]))[0])  # a third missing
             self.assertFalse(tasks.verdict(t, full + "\n" + "\n".join(f"X{i} handle Y" for i in range(len(t["expected"]))))[0])
+
+
+class Family(unittest.TestCase):
+    def test_mm2_without_the_17_projector_lines_fails(self):
+        t = BY_ID["MM2"]
+        ok, d = tasks.verdict(t, "\n".join(t["expected"][:-17]))  # 82 of 99: precision 1.0, recall 0.828
+        self.assertFalse(ok)
+        self.assertEqual(d["f1"], 0.906)
 
 
 class Cli(unittest.TestCase):

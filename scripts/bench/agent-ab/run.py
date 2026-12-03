@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Headless agent A/B runner (protocol: docs/pilot-scorecard.md).
 
-Runs a frozen task list through `claude -p` in two to four arms and appends one JSON
+Runs a frozen task list through `claude -p` in two to five arms and appends one JSON
 line per run to a results file:
   A = without MeshMCP (empty MCP config, --strict-mcp-config)
   B = with MeshMCP    (`mesh-mcp run --standalone`, isolated audit DB)
@@ -9,6 +9,8 @@ line per run to a results file:
       run only (--routing-file: the section `mesh-mcp init --write-ide-config` installs)
   F = B with FORCED appended to the prompt: the tool is named, so F against A measures what MeshMCP
       is worth once used, apart from whether an agent chooses it
+  T = F with the search tools removed from the child (--disallowedTools Grep,Glob,Bash; Read and Write stay): the agent
+      cannot fall back to grep, so T against A measures what the tool alone gives, and T's rows say whether it can be used
 
 SAFETY: this spends real money. The default is a dry run that only prints the
 plan. A real run needs --execute AND the environment variable
@@ -38,7 +40,7 @@ Multi-repository task: `"repos": {"child-dir": "<commit>", ...}` makes `repo` a 
 children are separate git repositories. The agent runs in the workspace (ANSWER.txt, the arm C CLAUDE.md and
 `success_cmd` live there, `outside_paths` is relative to it); every child is reset and checked at its own commit
 (`commit` is ignored); anything else in the workspace root is stray (files are removed by --reset-worktree,
-except a CLAUDE.md, which is refused; stray directories too). Without `mesh_config`, arms B, C and F index every child as a root.
+except a CLAUDE.md, which is refused; stray directories too). Without `mesh_config`, arms B, C, F and T index every child as a root.
 
 Order: the arms rotate across repetitions per task (two arms: A,B then B,A: ABBA;
 three: A,B,C then B,C,A then C,A,B; any count the same way).
@@ -122,7 +124,7 @@ def done_keys(results_path, retry_errors):
 
 
 def mesh_config_path(task, args, workdir):
-    """The mesh config of arms B, C and F: the task's own, else for a workspace one that indexes every child repo."""
+    """The mesh config of arms B, C, F and T: the task's own, else for a workspace one that indexes every child repo."""
     if task.get("mesh_config") or not task.get("repos"):
         return Path(task.get("mesh_config") or args.mesh_config).resolve()
     roots = ", ".join(json.dumps(str(Path(task["repo"]).resolve() / n)) for n in sorted(task["repos"]))
@@ -150,17 +152,20 @@ def mcp_config(arm, args, task, workdir):
     return path
 
 
+TOOL_ARM_DISALLOWED = ("Grep", "Glob", "Bash")  # arm T: no search, no shell; Read opens a row's file, Write makes ANSWER.txt
 FORCED = (" Use the MeshMCP tools (the mcp__mesh-mcp__* tools) to answer this question, then check what matters with"
           " your usual tools.")
 
 
 def claude_cmd(arm, args, task, workdir):
-    cmd = [args.claude, "-p", task["prompt"] + (FORCED if arm == "F" else ""), "--output-format", args.output_format,
+    cmd = [args.claude, "-p", task["prompt"] + (FORCED if arm in ("F", "T") else ""), "--output-format", args.output_format,
            "--mcp-config", str(mcp_config(arm, args, task, workdir)), "--strict-mcp-config",
            "--permission-mode", args.permission_mode]
     cmd += ["--setting-sources", SETTING_SOURCES]
     if args.output_format == "stream-json":
         cmd += ["--verbose", "--include-hook-events"]  # without it only SessionStart/Setup hooks are reported
+    if arm == "T":
+        cmd += ["--disallowedTools", ",".join(TOOL_ARM_DISALLOWED)]
     if args.model:
         cmd += ["--model", args.model]
     if args.max_budget_usd is not None:
@@ -348,6 +353,18 @@ def results_guard(results, tasks):
     return None
 
 
+def verdict_detail(stdout):
+    """The JSON object a success_cmd prints (tasks.py check: ok, precision, recall, f1, missing, extra), lists capped
+    at 50 items; None when stdout is not a JSON object."""
+    try:
+        v = json.loads(stdout)
+    except ValueError:
+        return None
+    if not isinstance(v, dict):
+        return None
+    return {k: x[:50] if isinstance(x, list) else x for k, x in v.items()}
+
+
 def _text(x):
     return x.decode("utf-8", "replace") if isinstance(x, bytes) else (x or "")
 
@@ -358,8 +375,10 @@ def execute(run, task, args):
     carries usage keeps status ok so a rerun does not pay twice."""
     t0 = time.monotonic()
     row = dict(run, status="error", success=None, child_loaded=None, operator_leak=None, model=args.model, ts=time.strftime("%Y-%m-%dT%H:%M:%S%z"))
-    if run["arm"] == "F":
+    if run["arm"] in ("F", "T"):
         row["forced"] = FORCED  # a reworded sentence must not mix with older F rows unseen
+    if run["arm"] == "T":
+        row["disallowed_tools"] = list(TOOL_ARM_DISALLOWED)
     try:
         row["commit"] = prepare_repo(task, args.reset_worktree)
     except (subprocess.SubprocessError, OSError, RuntimeError) as e:
@@ -403,8 +422,10 @@ def execute(run, task, args):
                 routing.unlink(missing_ok=True)
     if task.get("success_cmd") and row["status"] == "ok":
         try:
-            row["success"] = subprocess.run(task["success_cmd"], shell=True, cwd=task["repo"], capture_output=True,
-                                            timeout=SUCCESS_TIMEOUT_S, stdin=subprocess.DEVNULL).returncode == 0
+            p = subprocess.run(task["success_cmd"], shell=True, cwd=task["repo"], capture_output=True, text=True,
+                               timeout=SUCCESS_TIMEOUT_S, stdin=subprocess.DEVNULL)
+            row["success"] = p.returncode == 0
+            row["verdict"] = verdict_detail(p.stdout)
         except (subprocess.SubprocessError, OSError) as e:
             row["error"] = f"success_cmd: {type(e).__name__}"  # usage kept, status stays ok
     row["wall_s"] = round(time.monotonic() - t0, 2)
@@ -465,7 +486,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tasks")
     ap.add_argument("--results", default="ab-results.jsonl")
-    ap.add_argument("--arms", nargs="+", default=["A", "B"], choices=["A", "B", "C", "F"])
+    ap.add_argument("--arms", nargs="+", default=["A", "B"], choices=["A", "B", "C", "F", "T"])
     ap.add_argument("--routing-file", help="text of arm C's CLAUDE.md")
     ap.add_argument("--exclude-claude-md", action="append", metavar="PATH",
                     help="an instruction file kept out of every arm (claudeMdExcludes), e.g. the operator's own")
@@ -489,8 +510,8 @@ def main():
         return selftest()
     if not args.tasks:
         ap.error("--tasks is required")
-    if set(args.arms) & {"B", "C", "F"} and not (args.mesh_binary and args.mesh_config):
-        ap.error("arms B, C and F need --mesh-binary and --mesh-config")
+    if set(args.arms) & {"B", "C", "F", "T"} and not (args.mesh_binary and args.mesh_config):
+        ap.error("arms B, C, F and T need --mesh-binary and --mesh-config")
     if "C" in args.arms and not (args.routing_file and Path(args.routing_file).is_file()):
         ap.error("arm C needs --routing-file")
 

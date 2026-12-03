@@ -70,6 +70,18 @@ class Execute(unittest.TestCase):
         self.assertTrue(run.execute(self.RUN, self.task(success_cmd="true"), args(str(self.claude)))["success"])
         self.assertFalse(run.execute(self.RUN, self.task(success_cmd="false"), args(str(self.claude)))["success"])
 
+    def test_success_cmd_json_is_kept_as_the_verdict(self):
+        cmd = f"{sys.executable} -c \"import json; print(json.dumps({{'ok': False, 'f1': 0.906, 'missing': list(range(80)), 'extra': []}})); raise SystemExit(1)\""
+        row = run.execute(self.RUN, self.task(success_cmd=cmd), args(str(self.claude)))
+        self.assertFalse(row["success"])
+        self.assertEqual((row["verdict"]["f1"], row["verdict"]["missing"], row["verdict"]["extra"]), (0.906, list(range(50)), []))
+        self.assertIsNone(run.execute(self.RUN, self.task(success_cmd="echo not json"), args(str(self.claude)))["verdict"])
+
+    def test_arm_t_row_records_the_disallowed_tools(self):
+        row = run.execute(dict(self.RUN, arm="T"), self.task(), args(str(self.claude)))
+        self.assertEqual((row["disallowed_tools"], row["forced"]), (["Grep", "Glob", "Bash"], run.FORCED))
+        self.assertNotIn("disallowed_tools", run.execute(dict(self.RUN, arm="F"), self.task(), args(str(self.claude))))
+
     def test_prepare_failure_is_a_row_not_a_crash(self):
         row = run.execute(self.RUN, self.task(repo=self.tmp.name + "/missing"), args(str(self.claude)))
         self.assertEqual(row["status"], "error")
@@ -284,7 +296,7 @@ class Isolation(unittest.TestCase):
                                                                                      "--results", str(Path(w) / "r" / "x.jsonl")]):
                 with self.assertRaises(SystemExit):
                     run.main()
-            self.assertIn("arms B, C and F need --mesh-binary", err.getvalue())  # refused for the binary, not as an unknown arm
+            self.assertIn("arms B, C, F and T need --mesh-binary", err.getvalue())  # refused for the binary, not as an unknown arm
 
     def test_an_f_row_records_the_forced_sentence(self):
         with tempfile.TemporaryDirectory() as w:
@@ -300,6 +312,16 @@ class Isolation(unittest.TestCase):
 
 
 class Config(unittest.TestCase):
+    def test_arm_t_command(self):
+        with tempfile.TemporaryDirectory() as w:
+            t, f, a = (run.claude_cmd(x, args("claude"), {"prompt": "q"}, w) for x in "TFA")
+            mcp = json.loads(Path(t[t.index("--mcp-config") + 1]).read_text())
+        self.assertEqual(t[t.index("--disallowedTools") + 1], "Grep,Glob,Bash")
+        self.assertEqual(t[2], "q" + run.FORCED)  # forced suffix as F
+        self.assertIn("mesh-mcp", mcp["mcpServers"])  # MeshMCP loaded as F
+        self.assertNotIn("--disallowedTools", f + a)
+        self.assertEqual([x for x in t if x not in ("--disallowedTools", "Grep,Glob,Bash")], [x.replace("mcp-F", "mcp-T") for x in f])
+
     def test_arm_b_gets_an_isolated_home(self):
         with tempfile.TemporaryDirectory() as w:
             path = run.mcp_config("B", args("claude"), {}, w)

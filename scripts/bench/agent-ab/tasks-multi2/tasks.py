@@ -66,7 +66,9 @@ SPLIT_COMMITS = {
 }
 
 # Success: exact set equality for EXACT tasks; F1 of the answer set against the expected set for F1 tasks.
-F1_THRESHOLD = 0.9
+# 0.95, not 0.9: with 0.9 an answer missing a whole family passed (ticket 82: MM2 pilot answer without the 17 Payments projector
+# lines, F1 0.906). A task that does not need the family's lines must not pass on the others.
+F1_THRESHOLD = 0.95
 
 FORMAT = (" Answer by creating a file named ANSWER.txt in the current directory (the directory that contains the "
           "repositories), one item per line, nothing else in the file (no header, no explanation). Do not modify "
