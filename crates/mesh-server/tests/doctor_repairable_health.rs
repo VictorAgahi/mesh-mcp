@@ -833,7 +833,10 @@ fn doctor_warns_when_an_explicit_exclude_list_drops_the_secret_defaults() {
     let check = find(&checks, "Exclude patterns").expect("Exclude patterns check present");
     assert_eq!(check["status"], "warn", "{check}");
     let message = check["message"].as_str().expect("message");
-    assert!(message.contains(".env*, *.key, id_rsa*, secrets/"), "{check}");
+    assert!(
+        message.contains(".env*, *.key, id_rsa*, secrets/"),
+        "{check}"
+    );
     assert!(!message.contains("*.pem"), "{check}");
     std::fs::write(&config, base).expect("config");
     assert!(find(&run_doctor(home.path(), &config, false), "Exclude patterns").is_none());

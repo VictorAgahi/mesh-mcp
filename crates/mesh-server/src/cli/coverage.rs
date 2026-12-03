@@ -532,7 +532,8 @@ impl CoverageCommand {
             WorkspaceIndexer::build_snapshot_from_files(&config, &roots, &files, None, None, None);
         let sites = graph_sites(&snapshot.contract_graph);
         let declared = declared_rows(&config.coverage.candidates);
-        let (candidates, tally) = scan_files_with(&files, &roots, &base, shown_line, None, &declared);
+        let (candidates, tally) =
+            scan_files_with(&files, &roots, &base, shown_line, None, &declared);
         let root_names: Vec<String> = roots.iter().map(|r| display_path(&base, r)).collect();
         let mut report = build_report(
             &candidates,
@@ -544,7 +545,9 @@ impl CoverageCommand {
             &tally,
         );
         report.pattern_warnings = unmatched_file_patterns(&config, &files);
-        report.pattern_warnings.extend(exclude_secret_warning(&config));
+        report
+            .pattern_warnings
+            .extend(exclude_secret_warning(&config));
         if json {
             // Commandment 3 exemption: a CLI subcommand, never the JSON-RPC loop.
             let mut stdout = std::io::stdout();

@@ -4,8 +4,8 @@
 
 use crate::indexer::WorkspaceIndexer;
 use mesh_core::config::{
-    file_pattern_matches, file_pattern_selects, missing_secret_excludes, Config, CoverageCandidate, CoverageConfig,
-    CoverageIgnore, CoverageIgnoreRule,
+    file_pattern_matches, file_pattern_selects, missing_secret_excludes, Config, CoverageCandidate,
+    CoverageConfig, CoverageIgnore, CoverageIgnoreRule,
 };
 use mesh_core::config_values::mask_placeholder_defaults;
 use mesh_core::member_consts::{literal_is_credential, name_is_printable};
@@ -1105,9 +1105,16 @@ pub(crate) fn unbound_section(
         let w = ignored_warning(ignored_count, scan.candidates.len(), raw, "this number");
         pct = format!("{pct} ({w})");
     } else if ignored_count > 0 {
-        pct = format!("{pct} (raw {} before {ignored_count} ignored)", percent(raw));
+        pct = format!(
+            "{pct} (raw {} before {ignored_count} ignored)",
+            percent(raw)
+        );
     }
-    let declared_added = scan.candidates.iter().filter(|c| c.declared.is_some()).count();
+    let declared_added = scan
+        .candidates
+        .iter()
+        .filter(|c| c.declared.is_some())
+        .count();
     let declared_bound = (0..scan.candidates.len())
         .filter(|&i| scan.candidates[i].declared.is_some() && scan.bound[i])
         .count();
@@ -1408,18 +1415,24 @@ mod section_tests {
         scan.candidates[0].declared = Some(0);
         scan.candidates[1].declared = Some(0);
         scan.bound[1] = true;
-        let text = unbound_section(&scan, &CoverageConfig::default(), &[], "", 3000).expect("section");
+        let text =
+            unbound_section(&scan, &CoverageConfig::default(), &[], "", 3000).expect("section");
         assert!(
             text.contains("4 dropped as noise (stream/process/worker lifecycle, rxjs). 2 added by declared candidate rows, 1 of them bound.*"),
             "{text}"
         );
         // Listing an answer's own files: the same facts, once, after the list.
         let files = [PathBuf::from("/w/svc/a.ts")];
-        let text = unbound_section(&scan, &CoverageConfig::default(), &files, "", 3000).expect("section");
+        let text =
+            unbound_section(&scan, &CoverageConfig::default(), &files, "", 3000).expect("section");
         assert_eq!(text.matches("dropped as noise").count(), 1, "{text}");
         let quiet = scan_of(3, "bus.publish(x)");
-        let text = unbound_section(&quiet, &CoverageConfig::default(), &[], "", 3000).expect("section");
-        assert!(!text.contains("dropped as noise") && !text.contains("declared"), "{text}");
+        let text =
+            unbound_section(&quiet, &CoverageConfig::default(), &[], "", 3000).expect("section");
+        assert!(
+            !text.contains("dropped as noise") && !text.contains("declared"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -1433,7 +1446,9 @@ mod section_tests {
         scan.bound[4] = true;
         let text = unbound_section(&scan, &rule("^audit"), &[], "", 3000).expect("section");
         assert!(
-            text.contains("3 of 5 candidates ignored: the coverage number rests on them; raw coverage 40.0 %"),
+            text.contains(
+                "3 of 5 candidates ignored: the coverage number rests on them; raw coverage 40.0 %"
+            ),
             "{text}"
         );
         // 1 ignored of 5 is not loud and says nothing when nothing is left to list.
@@ -1450,7 +1465,10 @@ mod section_tests {
         scan.bound[1] = true;
         let text = unbound_section(&scan, &rule("^audit"), &[], "", 3000).expect("section");
         // 1 of 10 ignored: below the loud line, but the raw coverage is there.
-        assert!(text.contains("coverage 11.1 % (raw 10.0 % before 1 ignored)"), "{text}");
+        assert!(
+            text.contains("coverage 11.1 % (raw 10.0 % before 1 ignored)"),
+            "{text}"
+        );
         assert!(!text.contains("rests on them"), "{text}");
     }
 }

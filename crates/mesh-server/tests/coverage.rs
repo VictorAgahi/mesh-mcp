@@ -380,7 +380,11 @@ fn lifecycle_noise_is_dropped_counted_and_said_and_the_exclude_list_is_checked()
     let text = std::fs::read_to_string(&config).expect("read");
     std::fs::write(
         &config,
-        text.replacen("roots = [\".\"]", "roots = [\".\"]\nexclude_patterns = [\"**/dist/**\"]", 1),
+        text.replacen(
+            "roots = [\".\"]",
+            "roots = [\".\"]\nexclude_patterns = [\"**/dist/**\"]",
+            1,
+        ),
     )
     .expect("rewrite");
     let out = run(home.path(), &config, &[]);

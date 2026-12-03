@@ -514,7 +514,8 @@ pub fn file_pattern_error(fp: &str) -> Option<&'static str> {
 /// ([`file_pattern_error`]).
 fn file_pattern_alternatives(fp: &str) -> Vec<String> {
     const MAX_ALTERNATIVES: usize = 256;
-    let select_all = !fp.trim().is_empty() && fp.trim().chars().all(|c| c == '*');
+    // An empty pattern or `*` alone selects every file, as the legacy matcher did.
+    let select_all = fp.trim().chars().all(|c| c == '*');
     let mut work: Vec<String> = split_top_level(fp)
         .into_iter()
         .rev()
@@ -874,8 +875,15 @@ impl Config {
                     .map(|r| ("coverage.ignore_rule", &r.file_pattern)),
             );
         for (table, fp) in patterns {
-            if let Some(why) = fp.as_deref().and_then(|fp| file_pattern_error(fp).map(|w| (fp, w))) {
-                return Err(ConfigError::InvalidFilePattern(table, why.0.to_string(), why.1));
+            if let Some(why) = fp
+                .as_deref()
+                .and_then(|fp| file_pattern_error(fp).map(|w| (fp, w)))
+            {
+                return Err(ConfigError::InvalidFilePattern(
+                    table,
+                    why.0.to_string(),
+                    why.1,
+                ));
             }
         }
         for (table, regex) in cfg
@@ -970,19 +978,29 @@ mod tests {
         }
         // `*` alone is the one pattern that selects everything.
         assert!(file_pattern_selects("*", "/w/a.py"));
+        // An empty pattern keeps the legacy meaning (every file): extraction must not change.
+        assert!(file_pattern_matches("", "/w/a.py"));
         assert_eq!(file_pattern_error("*.{ts,tsx}"), None);
         assert_eq!(
             file_pattern_error("*.{a,{b,c}}"),
             Some("nested braces are not supported")
         );
         assert_eq!(file_pattern_error("*.{ts"), Some("a `{` is never closed"));
-        assert_eq!(file_pattern_error("*.ts}"), Some("a `}` has no opening `{`"));
+        assert_eq!(
+            file_pattern_error("*.ts}"),
+            Some("a `}` has no opening `{`")
+        );
         let base = "[workspace]\nname = \"w\"\nroots = [\".\"]\n";
         let nested = format!(
             "{base}[[coverage.candidates]]\nregex = 'a'\nfile_pattern = \"*.{{a,{{b,c}}}}\"\nreason = \"r\"\n"
         );
-        let err = Config::load_from_str(&nested).expect_err("nested").to_string();
-        assert!(err.contains("[[coverage.candidates]]") && err.contains("nested braces"), "{err}");
+        let err = Config::load_from_str(&nested)
+            .expect_err("nested")
+            .to_string();
+        assert!(
+            err.contains("[[coverage.candidates]]") && err.contains("nested braces"),
+            "{err}"
+        );
         let pattern = format!(
             "{base}[engines.contracts]\nenabled = true\n[[engines.contracts.patterns]]\nname = \"p\"\nkind = \"saga\"\nregex = 'x'\nfile_pattern = \"*.{{ts\"\n"
         );
