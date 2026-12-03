@@ -1849,7 +1849,7 @@ impl WorkspaceIndexer {
         }
 
         if toggles.contracts_enabled {
-            frag.mediatr = mesh_core::mediatr::read_project(file_name, content);
+            frag.mediatr = mesh_core::mediatr::read_project(file_name, content, repo_id);
             if mesh_core::scs::is_build_file(file_name) {
                 let build = mesh_core::scs::read_build(file_name, content);
                 frag.scs = Some(mesh_core::ScsFile::Build(build));

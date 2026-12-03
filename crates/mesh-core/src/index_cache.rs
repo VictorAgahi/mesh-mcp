@@ -172,8 +172,9 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// v42: Python `CFG["section"]["key"]` topics read from a `configparser` mapping are the placeholder `${section.key}` (ticket 71); `.ini` files are read as configuration values.
 /// v43: Spring Kafka `send(record)` through a same-class helper, `DeadLetterPublishingRecoverer` destinations, and no site for a class whose stereotype is commented out (ticket 72).
 /// v44: a Spring Kafka `send` topic read from a block-scoped local is the local only where it is in scope (a same-named local of a sibling block or declared later no longer hides the field), a `@Value` field is read from an anonymous class of the same class, and a dead-letter destination search cut by its node cap counts the file in `files_jvm_brokers_capped` (ticket 78).
-/// v45: a Python name the calling function binds itself no longer reads the module's value (its lone name-shaped, non-credential string literal where a topic is named, else no topic); a triple-quoted string keeps no stray quotes; a credential-named Python constant is no topic (ticket 79).
-const SCHEMA_VERSION: u8 = 45;
+/// v45: the C# `AddDomainEvent` convention is also bound by a MediatR notification handler elsewhere in its repository (ticket 81), where no manifest of the repository names MediatR: `MediatrSource` gained `handler`, project files carry their repository.
+/// v46: a Python name the calling function binds itself no longer reads the module's value (its lone name-shaped, non-credential string literal where a topic is named, else no topic); a triple-quoted string keeps no stray quotes; a credential-named Python constant is no topic (ticket 79). Two-argument sends read a local as the topic only when its own name says topic; a credential word in a constant's name no longer drops a name ending in a topic word.
+const SCHEMA_VERSION: u8 = 46;
 
 /// How long a cache statement waits for another connection's lock (other processes of the
 /// same workspace share the database) before failing with `SQLITE_BUSY`.
