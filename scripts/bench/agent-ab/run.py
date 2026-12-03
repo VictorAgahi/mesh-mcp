@@ -470,7 +470,7 @@ UNSAFE_ENV = "MESH_AB_ALLOW_UNSAFE_CLAUDE_ARGS"
 SAFE_MODES = ("default", "plan")
 # Flags that widen the child's context past what claude_cmd built: --setting-sources is built in, a later copy would win.
 WIDENING = ("--setting-sources", "--plugin-dir", "--agents", "--append-system-prompt", "--append-system-prompt-file",
-            "--system-prompt", "--system-prompt-file")
+            "--system-prompt", "--system-prompt-file", "--max-budget-usd")  # the cap is set by run.py only
 
 
 def unsafe_claude_args(argv):

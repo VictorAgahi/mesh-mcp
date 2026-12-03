@@ -703,7 +703,7 @@ class ChildContext(unittest.TestCase):
     def test_flags_that_widen_the_context_are_refused_in_both_spellings(self):
         for flag, value in (("--setting-sources", "user,project"), ("--plugin-dir", "/p"), ("--agents", "{}"),
                             ("--append-system-prompt", "x"), ("--append-system-prompt-file", "/f"),
-                            ("--system-prompt", "x"), ("--system-prompt-file", "/f")):
+                            ("--system-prompt", "x"), ("--system-prompt-file", "/f"), ("--max-budget-usd", "50")):
             self.assertEqual(run.unsafe_claude_args([flag, value]), [flag], flag)
             self.assertEqual(run.unsafe_claude_args([f"{flag}={value}"]), [f"{flag}={value}"], flag)
             self.assertEqual(run.unsafe_claude_args(["--max-turns", "5", flag, value]), [flag], flag)  # not hidden behind a decoy
