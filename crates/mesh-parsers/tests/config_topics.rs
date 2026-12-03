@@ -225,6 +225,406 @@ fn python_config_mapping_gate_lowercases_options_and_rejects_data_constructors()
 }
 
 #[test]
+fn python_local_binding_shadows_the_module_topic() {
+    let fi = index(
+        "svc/shadow.py",
+        "from confluent_kafka import Producer, Consumer\n\
+         TOPIC = 'mod-a'\n\
+         CFG = load_config('x.ini')\n\
+         OTHER = 'mod-other'\n\
+         TOPICS = ['mod-l1', 'mod-l2']\n\
+         def literal():\n\
+         \x20   TOPIC = 'loc-b'\n\
+         \x20   Producer({}).produce(TOPIC, b'x')\n\
+         def computed():\n\
+         \x20   TOPIC = build_name()\n\
+         \x20   Producer({}).produce(TOPIC, b'x')\n\
+         def built(n):\n\
+         \x20   TOPIC = f'loc-{n}'\n\
+         \x20   Producer({}).produce(TOPIC, b'x')\n\
+         def twice(flag):\n\
+         \x20   if flag:\n\
+         \x20       TOPIC = 'loc-x'\n\
+         \x20   else:\n\
+         \x20       TOPIC = 'loc-y'\n\
+         \x20   Producer({}).produce(TOPIC, b'x')\n\
+         def param(TOPIC):\n\
+         \x20   Producer({}).produce(TOPIC, b'x')\n\
+         def loop(names):\n\
+         \x20   for TOPIC in names:\n\
+         \x20       Producer({}).produce(TOPIC, b'x')\n\
+         def cfg_local():\n\
+         \x20   CFG = {'t': {'k': 'v'}}\n\
+         \x20   Producer({}).produce(CFG['t']['k'], b'x')\n\
+         def list_local():\n\
+         \x20   TOPICS = load_names()\n\
+         \x20   Consumer({}).subscribe(TOPICS)\n\
+         def closure():\n\
+         \x20   TOPIC = 'clo-c'\n\
+         \x20   def inner():\n\
+         \x20       Producer({}).produce(TOPIC, b'x')\n\
+         \x20   inner()\n\
+         def global_write():\n\
+         \x20   global TOPIC\n\
+         \x20   TOPIC = 'glo-d'\n\
+         \x20   Producer({}).produce(TOPIC, b'x')\n\
+         def global_read():\n\
+         \x20   TOPIC = 'clo-e'\n\
+         \x20   def inner():\n\
+         \x20       global TOPIC\n\
+         \x20       Producer({}).produce(TOPIC, b'x')\n\
+         def untouched():\n\
+         \x20   other = 'unrelated'\n\
+         \x20   Producer({}).produce(OTHER, b'x')\n\
+         \x20   Consumer({}).subscribe(TOPICS)\n",
+    );
+    assert_eq!(
+        recorded(&fi),
+        vec![
+            c("mod-l1"),
+            c("mod-l2"),
+            p("clo-c"),
+            p("loc-b"),
+            p("mod-a"),
+            p("mod-other"),
+        ]
+    );
+}
+
+/// CPU seconds of this thread (wall time is useless on a loaded machine; elsewhere wall time).
+fn cpu_seconds() -> f64 {
+    #[cfg(unix)]
+    {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid out-pointer for the whole call.
+        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0 {
+            return ts.tv_sec as f64 + ts.tv_nsec as f64 * 1e-9;
+        }
+    }
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// CPU seconds `index` takes on the file `make(n)` builds, best of two.
+fn index_seconds(make: &dyn Fn(usize) -> String, n: usize) -> (f64, FileIndex) {
+    let code = make(n);
+    assert!(
+        code.len() < 384 * 1024,
+        "{} bytes is over the file cap",
+        code.len()
+    );
+    let mut best = f64::MAX;
+    let mut last = None;
+    for _ in 0..2 {
+        let started = cpu_seconds();
+        let fi = index("svc/hostile.py", &code);
+        best = best.min(cpu_seconds() - started);
+        last = Some(fi);
+    }
+    (best, last.unwrap())
+}
+
+/// Doubling a hostile input must cost less than three times as much (a quadratic walk costs four).
+fn assert_scales_linearly(make: &dyn Fn(usize) -> String, n: usize) -> FileIndex {
+    let (small, _) = index_seconds(make, n);
+    let (large, fi) = index_seconds(make, 2 * n);
+    assert!(
+        large < 3.0 * small.max(0.05),
+        "n={n}: {small:.3}s, n={}: {large:.3}s",
+        2 * n
+    );
+    fi
+}
+
+const HOSTILE_HEAD: &str = "from confluent_kafka import Producer\nTOPIC = 'mod-a'\n";
+
+/// Hostile shapes under the 384 KB file cap: the cost of the scope walk grows linearly. One
+/// function with thousands of sites, one with thousands of bindings and thousands of nested
+/// functions, thousands of small functions, and thousands of module assignments read by name.
+#[test]
+fn python_scope_walk_scales_linearly_on_hostile_files() {
+    // One huge function: every site reads its single local.
+    let fi = assert_scales_linearly(
+        &|n| {
+            let mut s =
+                format!("{HOSTILE_HEAD}def huge():\n    TOPIC = 'loc-b'\n    p = Producer({{}})\n");
+            s.extend((0..n).map(|_| "    p.produce(TOPIC, b'x')\n    x = 1\n    y = 2\n"));
+            s
+        },
+        1500,
+    );
+    assert!(!fi.producers.is_empty() && fi.producers.iter().all(|(_, t)| t.as_str() == "loc-b"));
+
+    // n locals, then n nested functions: nesting must not copy the enclosing bindings.
+    let fi = assert_scales_linearly(
+        &|n| {
+            let mut s = format!("{HOSTILE_HEAD}def outer():\n");
+            s.extend((0..n).map(|k| format!("    v{k} = 'x'\n")));
+            s.extend((0..n).map(|k| format!("    def g{k}(): pass\n")));
+            s.push_str("    Producer({}).produce(TOPIC, b'x')\n");
+            s
+        },
+        2000,
+    );
+    assert_eq!(recorded(&fi), vec![p("mod-a")]);
+
+    // Many small functions, half of them shadowing the module name.
+    let fi = assert_scales_linearly(
+        &|n| {
+            let mut s = String::from(HOSTILE_HEAD);
+            for i in 0..n {
+                let name = if i % 2 == 0 { "TOPIC" } else { "other" };
+                s.push_str(&format!(
+                    "def f{i}(a, b):\n    {name} = 'loc{i}'\n    Producer({{}}).produce(TOPIC, b'x')\n"
+                ));
+            }
+            s
+        },
+        800,
+    );
+    let topics: std::collections::BTreeSet<&str> =
+        fi.producers.iter().map(|(_, t)| t.as_str()).collect();
+    assert!(topics.contains("mod-a") && !topics.contains("loc1"));
+
+    // Many module-level assignments, each site reading one of them by name.
+    assert_scales_linearly(
+        &|n| {
+            let mut s = String::from(HOSTILE_HEAD);
+            s.extend((0..n).map(|k| format!("T{k} = 'topic-{k}'\n")));
+            s.push_str("def send():\n    p = Producer({})\n");
+            s.extend((0..n).map(|k| format!("    p.produce(T{k}, b'x')\n")));
+            s
+        },
+        1500,
+    );
+}
+
+/// A local string names a topic only where one is named (a `topic=` keyword, a second argument,
+/// a claimed client, `subscribe`): `send(msg)` sends `msg`. The value must be one name-shaped
+/// token, and neither the local nor the module constant may be credential-named.
+#[test]
+fn python_local_literals_are_topics_only_where_a_topic_is_named() {
+    let token_name = ["api", "_token"].concat();
+    let token_value = ["tok", "-", "abc123"].concat();
+    let module_secret = ["SECRET", "_NAME"].concat();
+    let code = format!(
+        "from confluent_kafka import Producer, Consumer\n\
+         {module_secret} = 'sec-mod'\n\
+         TRIPLE = \"\"\"mod-trip\"\"\"\n\
+         def payload_send(ws):\n\
+         \x20   msg = 'hello'\n\
+         \x20   ws.send(msg)\n\
+         def payload_data(ws):\n\
+         \x20   data = 'ping'\n\
+         \x20   ws.send(data)\n\
+         def payload_publish(bus):\n\
+         \x20   event = 'user_created'\n\
+         \x20   bus.publish(event)\n\
+         def payload_sql(x):\n\
+         \x20   sql = 'SELECT 1'\n\
+         \x20   x.produce(sql)\n\
+         def spaced(x):\n\
+         \x20   topic = 'has space'\n\
+         \x20   x.produce(topic, b'v')\n\
+         def two_args(x):\n\
+         \x20   out_topic = 'orders-out'\n\
+         \x20   x.produce(out_topic, b'v')\n\
+         def keyword(x):\n\
+         \x20   t = 'kw-topic'\n\
+         \x20   x.send(topic=t)\n\
+         def claimed():\n\
+         \x20   pr = Producer({{}})\n\
+         \x20   t = 'claimed-one'\n\
+         \x20   pr.send(t)\n\
+         def listen(c):\n\
+         \x20   t = 'sub-topic'\n\
+         \x20   c.subscribe(t)\n\
+         def credential(ws):\n\
+         \x20   {token_name} = '{token_value}'\n\
+         \x20   ws.send({token_name}, b'v')\n\
+         def module_credential(ws):\n\
+         \x20   ws.send({module_secret}, b'v')\n\
+         def triple(x):\n\
+         \x20   topic = \"\"\"trip\"\"\"\n\
+         \x20   x.produce(topic, b'v')\n\
+         def module_triple(x):\n\
+         \x20   x.produce(TRIPLE, b'v')\n\
+         def unpacked(g, x):\n\
+         \x20   TOPIC = 'unp'\n\
+         \x20   with g() as (TOPIC, other):\n\
+         \x20       x.produce(TOPIC, b'v')\n"
+    );
+    let fi = index("svc/payload.py", &code);
+    assert_eq!(
+        recorded(&fi),
+        vec![
+            c("sub-topic"),
+            p("claimed-one"),
+            p("kw-topic"),
+            p("mod-trip"),
+            p("orders-out"),
+            p("trip"),
+        ],
+        "{:?}",
+        recorded(&fi)
+    );
+    // The canary never reaches the index, whatever the role.
+    assert!(!format!("{:?}", fi.producers).contains(&token_value));
+}
+
+/// With several arguments the first may be the payload (`q.send(value, key)`): a local counts
+/// only if its own name says topic, unless the receiver is a claimed client or `topic=` is the
+/// only argument. Credential-named constants are no topics, except a name that ends in a topic
+/// word and holds a name (`PASSWORD_RESET_TOPIC`); a secret-shaped value never is.
+#[test]
+fn python_two_argument_sends_need_a_topic_named_local_and_credential_names_are_split() {
+    let canary = ["tok", "_", "abc123"].concat();
+    let api_token = ["API", "_TOKEN"].concat();
+    let code = format!(
+        "from confluent_kafka import Producer\n\
+         {api_token} = '{canary}'\n\
+         PASSWORD_RESET_TOPIC = 'password-reset'\n\
+         ROUTING_KEY = 'orders.created'\n\
+         KEY_EVENTS = 'key-events'\n\
+         def payload_pos(q):\n\
+         \x20   value = 'hello'\n\
+         \x20   q.send(value, b'k')\n\
+         def payload_kw(q):\n\
+         \x20   value = 'hello2'\n\
+         \x20   q.send(value, key=b'k')\n\
+         def named_pos(q):\n\
+         \x20   queue = 'named-pos'\n\
+         \x20   q.send(queue, b'k')\n\
+         def named_suffix(q):\n\
+         \x20   out_stream = 'named-suffix'\n\
+         \x20   q.send(out_stream, key=b'k')\n\
+         def claimed_payload_name():\n\
+         \x20   pr = Producer({{}})\n\
+         \x20   value = 'claimed-two'\n\
+         \x20   pr.send(value, b'k')\n\
+         def module_credential_topics(q):\n\
+         \x20   q.send(PASSWORD_RESET_TOPIC, b'v')\n\
+         \x20   q.send(ROUTING_KEY, b'v')\n\
+         \x20   q.send(KEY_EVENTS, b'v')\n\
+         \x20   q.send({api_token}, b'v')\n\
+         def local_credential_topic(q):\n\
+         \x20   password_reset_topic = 'pw-local'\n\
+         \x20   q.send(password_reset_topic, b'v')\n\
+         def local_secret_value(q):\n\
+         \x20   token_topic = '{canary}'\n\
+         \x20   q.send(token_topic, b'v')\n\
+         def local_credential_name(q):\n\
+         \x20   api_key = 'key-local'\n\
+         \x20   q.send(api_key, b'v')\n"
+    );
+    let fi = index("svc/two.py", &code);
+    assert_eq!(
+        recorded(&fi),
+        vec![
+            p("claimed-two"),
+            p("key-events"),
+            p("named-pos"),
+            p("named-suffix"),
+            p("orders.created"),
+            p("password-reset"),
+            p("pw-local"),
+        ],
+        "{:?}",
+        recorded(&fi)
+    );
+    assert!(!format!("{:?}", fi.producers).contains(&canary));
+}
+
+/// A credential-named constant or local ending in a topic word (`SECRET_KEY_STREAM`) is kept only
+/// for a plain name: a random letters-only, mixed-case or base62 value never reaches the index.
+#[test]
+fn python_credential_named_topic_constants_never_hold_a_random_value() {
+    let letters40 = ["qZkWvXrTbN", "mLpHsDjFgC", "yAeUoIxBnM", "wQtRzPlKjV"].concat();
+    let letters24 = ["aBcDeFgHiJ", "kLmNoPqRsT", "uVwX"].concat();
+    let base62 = ["q9ZkWv3XrT", "bNm7LpHsDj", "Fg1CyAe5Uo", "Ix8BnMw2Qt"].concat();
+    let dashed = format!("jobs-{letters24}");
+    let prefixed = ["ghp", "_", "orders"].concat();
+    let secrets = [&letters40, &letters24, &base62, &dashed, &prefixed];
+    let mut code = String::from("from confluent_kafka import Producer\n");
+    for (i, v) in secrets.iter().enumerate() {
+        code += &format!("SECRET_KEY_STREAM{i} = '{v}'\n");
+        code += &format!("SECRET_KEY_STREAM_{i} = '{v}'\n");
+        code += &format!(
+            "def local{i}(q):\n    secret_stream = '{v}'\n    q.send(secret_stream, b'v')\n\
+             def module{i}(q):\n    q.send(SECRET_KEY_STREAM_{i}, b'v')\n"
+        );
+    }
+    code += "PASSWORD_RESET_TOPIC = 'password-reset'\n\
+             def kept(q):\n    q.send(PASSWORD_RESET_TOPIC, b'v')\n";
+    let fi = index("svc/secret.py", &code);
+    assert_eq!(
+        recorded(&fi),
+        vec![p("password-reset")],
+        "{:?}",
+        recorded(&fi)
+    );
+    let dump = format!("{:?}", fi.producers);
+    assert!(secrets.iter().all(|v| !dump.contains(v.as_str())));
+}
+
+/// A local whose name holds a topic word anywhere (`topic_name`, `topicId`, `ordersTopicId`,
+/// `TOPIC_NAME`) names the topic of a multi-argument send; a payload name does not.
+#[test]
+fn python_two_argument_sends_accept_a_topic_word_anywhere_in_the_local_name() {
+    let code = "from confluent_kafka import Producer\n\
+         class S:\n\
+         \x20   def a(self):\n\
+         \x20       topic_name = 'a-orders'\n\
+         \x20       self.producer.send(topic_name, b'v')\n\
+         \x20   def b(self, producer, v):\n\
+         \x20       topic_id = 'e-orders'\n\
+         \x20       producer.produce(topic_id, v)\n\
+         \x20   def c(self, producer):\n\
+         \x20       topicName = 'camel-one'\n\
+         \x20       producer.produce(topicName, b'v')\n\
+         \x20   def d(self, producer):\n\
+         \x20       ordersTopicId = 'camel-two'\n\
+         \x20       producer.produce(ordersTopicId, b'v')\n\
+         \x20   def e(self, producer):\n\
+         \x20       TOPIC_NAME = 'upper-one'\n\
+         \x20       producer.produce(TOPIC_NAME, b'v')\n\
+         \x20   def f(self, producer):\n\
+         \x20       routing_key = 'rk.one'\n\
+         \x20       producer.produce(routing_key, b'v')\n\
+         \x20   def payloads(self, producer, k):\n\
+         \x20       value = 'no-value'\n\
+         \x20       msg = 'no-msg'\n\
+         \x20       payload = 'no-payload'\n\
+         \x20       data = 'no-data'\n\
+         \x20       body = 'no-body'\n\
+         \x20       key = 'no-key'\n\
+         \x20       producer.produce(value, k)\n\
+         \x20       producer.produce(msg, k)\n\
+         \x20       producer.produce(payload, k)\n\
+         \x20       producer.produce(data, k)\n\
+         \x20       producer.produce(body, k)\n\
+         \x20       producer.produce(key, k)\n";
+    let fi = index("svc/words.py", code);
+    assert_eq!(
+        recorded(&fi),
+        vec![
+            p("a-orders"),
+            p("camel-one"),
+            p("camel-two"),
+            p("e-orders"),
+            p("rk.one"),
+            p("upper-one"),
+        ],
+        "{:?}",
+        recorded(&fi)
+    );
+}
+
+#[test]
 fn java_value_injected_fields_and_listener_placeholders_are_recorded() {
     let fi = index(
         "src/Svc.java",

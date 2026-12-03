@@ -85,3 +85,34 @@ async fn an_unresolved_ini_key_stays_a_visible_placeholder() {
     let out = text(&state, json!({"target": "${topics.out_name}"})).await;
     assert!(out.contains("app/worker.py:5"), "{out}");
 }
+
+const CAMEL_WORKER: &str = "from confluent_kafka import Producer\n\
+CFG = load_config(path)\n\
+OUT = CFG['topics']['outTopic']\n\
+def send():\n\
+\x20   Producer({}).produce(OUT, b'x')\n";
+
+#[tokio::test]
+async fn a_camel_case_yaml_key_resolves_a_python_topic_and_a_differently_cased_section_does_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    write(&root, "app/worker.py", CAMEL_WORKER);
+    write(
+        &root,
+        "app/config/application.yml",
+        "topics:\n  outTopic: orders-camel\n  inTopic: orders-decoy\n",
+    );
+    // Same option under another section case: `configparser` sections are case-sensitive.
+    write(
+        &root,
+        "app/config/other.yml",
+        "Topics:\n  outTopic: wrong-section\n",
+    );
+    let state = state_for(&root);
+    let out = text(&state, json!({"target": "orders-camel"})).await;
+    assert!(out.contains("app/worker.py:4"), "{out}");
+    let decoy = text(&state, json!({"target": "orders-decoy"})).await;
+    assert!(!decoy.contains("worker.py"), "{decoy}");
+    let wrong = text(&state, json!({"target": "wrong-section"})).await;
+    assert!(!wrong.contains("worker.py"), "{wrong}");
+}

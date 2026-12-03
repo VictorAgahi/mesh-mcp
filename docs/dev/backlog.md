@@ -60,12 +60,20 @@ self-update and no update check, so an 8.0.1 install never learns that 1.0.0 exi
   (3-4.5x slower on hostile shapes, bounded); `jvm_brokers.rs:676` `names()` is still method-wide (same shadow shape).
 - Hostile Java tests call `extract()` with the 2 s wall-clock parse budget and fail "must parse" under load
   (`java_spring_publish.rs:11`, :500): use `extract_with_budget` with a large budget in hostile tests.
+- Event topics are shown lower-cased (`pizza_status`, `library-events.retry`) while broker names are case-sensitive
+  (`PIZZA_STATUS`): show the name as written at the site or in the config (tasks-17 RESULTS.md).
+- Python topics (#196, #202 reviews): a yaml/json config loader is not read (only `configparser` INI mappings are). A
+  function-local scope is not modelled for a `match` capture, a local import or a `nonlocal` rebinding in a nested
+  function (they do not shadow); a comprehension or lambda variable shadows the whole enclosing function (an extra
+  unresolved site, never a wrong topic).
 - Credential-NAMED topics (for example `Orders.Api_Key_ZQ7731`) print verbatim in the matrix, `trace_flow`, the flow view, the
   topology and `event_anomalies`: `anomalies::shown_key` and `member_consts::name_is_printable` have no credential-name rule,
   only `flow_graph::shown_topic_text` does. Unify the gates. The matrix Element cell (`markdown.rs`) and the "Chain ends" notes
   of `trace_flow` also print token-shaped site and declared-row names as written (`node.name`), before and after ticket 77.
 - Python topics (#196 review): a function-local rebinding still reads the module value; a yaml/json config loader is not
   read; a camelCase yaml key read via the loader stays unresolved.
+- Python `send(msg, topic=t)`: `first_arg_value` takes the first positional over the `topic=` keyword, so `t` is
+  missed (pre-existing, #202 round 3). Prefer the `topic=` keyword when present.
 - Recall: framework pattern packs detected from manifests: Eventuate Tram (L03, 52), Debezium, SmallRye, Pulsar,
   Camel (L13, 30), Kafka Streams rest (L02, 23), Dapr (L10, 21), Wolverine (L09, 14).
 - `doctor` suggests patterns for messaging-looking code nothing matched.

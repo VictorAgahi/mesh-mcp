@@ -440,7 +440,7 @@ pub fn extract(tree: &Tree, source: &[u8]) -> CallFacts {
 
 /// Calls `bind` with each name `node` binds locally: a parameter, an assignment or loop
 /// target, a `with ... as` / `except ... as` alias, a walrus or a comprehension variable.
-fn bind_locals(node: Node, source: &[u8], bind: &mut dyn FnMut(&str)) {
+pub(super) fn bind_locals(node: Node, source: &[u8], bind: &mut dyn FnMut(&str)) {
     let mut targets: Vec<Node> = Vec::new();
     let mut cursor = node.walk();
     match node.kind() {
@@ -476,6 +476,9 @@ fn bind_locals(node: Node, source: &[u8], bind: &mut dyn FnMut(&str)) {
             | "list_pattern"
             | "list_splat_pattern"
             | "as_pattern_target"
+            // `with g() as (a, b)`: the alias is an expression, not a pattern.
+            | "tuple"
+            | "list"
             | "parenthesized_expression" => {
                 let mut c = t.walk();
                 targets.extend(t.named_children(&mut c));
