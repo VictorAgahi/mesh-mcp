@@ -14,7 +14,7 @@ from [`../eda-known-limits.md`](../eda-known-limits.md) (16-repository run, olde
 | 10 | R8: installs on 8.0.1 versus a 1.0.0: decisions in the R8 section below (numbering, cache schema in the file name, daemon meta name); install script, README, SETUP and repository name already fixed | release |
 | 11 | Flaky `meshd` test `never_cross_talk` (2 of 8) | R1 |
 | 12 | `platforms.yml` has never run | R1 |
-| 17 | Value before routing (user decision 2026-12-02). #195, #196, #197 made MeshMCP read the three grep-weak shapes (10/10, 5/5, 5/5); the A/F run on `scripts/bench/agent-ab/tasks-17` (#198) then gave 18/18 correct, arm A 0.077 $ and arm F 0.084 $ per run, MeshMCP called in 4 of 9 F runs: on single-repository questions a capable agent answers with a few targeted greps, with or without the tool (`tasks-17/RESULTS.md`). Next is a user decision: stop routing work, or test where the tool could matter (many repositories, hundreds of sites) | T2, R9 |
+| 17 | Value before routing (user decision 2026-12-02). #195, #196, #197 made MeshMCP read the three grep-weak shapes (10/10, 5/5, 5/5); the A/F run on `scripts/bench/agent-ab/tasks-17` (#198) then gave 18/18 correct, arm A 0.077 $ and arm F 0.084 $ per run, MeshMCP called in 4 of 9 F runs: on single-repository questions a capable agent answers with a few targeted greps, with or without the tool (`tasks-17/RESULTS.md`). Multi-repository pilots (ticket 83, `scripts/bench/agent-ab/tasks-multi2/RESULTS.md`, 1.78 $, n=1 per cell): MM2 A/F/T all fail F1 0.95 (0.906, 0.906, 0.900; A 0.29 $, F 0.21 $ with 0 MeshMCP calls, T 0.47 $ with 22), DR1 A and T both exact (0.14 $ against 0.31 $): an agent with grep ties or beats the tool at half the cost, and forced onto the tool it reaches the tool's own coverage. Full run (24 $) not run. Next is a user decision: stop routing work, or close the reader gaps below first | T2, R9 |
 | 15 | A `${key}` that no two files set differently stays exact when a configuration file of the site's application tree failed to parse, unless the failed file sits in the same directory (keys two files set differently are fixed by #182; found by its round 4 review) | never false |
 
 ## R8 decisions needed
@@ -53,6 +53,13 @@ self-update and no update check, so an 8.0.1 install never learns that 1.0.0 exi
 
 ## SHOULD
 
+- C# read-model projector `When(XEvent)` methods are not read (MMDDD `Payments`, 17 handle lines of the 99 in MM2; no agent arm
+  found them either): ticket 83 in progress (tasks-multi2 RESULTS.md).
+- MM1 0 of 8 (tool alone, 4e9da39): the integration events go through `IEventsBus` and are not read as published, by decision L07.
+- DR2: 15 extra `handle` lines from the tool alone (4e9da39, precision 0.776, F1 0.874): the `@EventSourcingHandler` rows of the
+  aggregates (`CourierCreatedEvent`, `CourierOrder{Assigned,Created,Delivered,NotAssigned}Event`, `CustomerCreatedEvent`,
+  `CustomerOrder{Created,Delivered}Event`, `Order{Delivered,ReadyForDelivery,Rejected,VerifiedByRestaurant}Event`,
+  `RestaurantCreatedEvent`, `RestaurantOrder{Created,Prepared}Event`), each listed as a consumer in its own repository.
 - `java.rs` topics (#201 review round 2): `enclosing_class` / `outer_class_of_anonymous` (java.rs:834, :861) climb past a
   nested `enum` / `interface`, so their methods read the outer class's instance `@Value` fields (false topic,
   pre-existing); one `send` in nested anonymous classes is reported by every enclosing `run()` (300 chains of 30: 3,601
