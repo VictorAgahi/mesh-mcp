@@ -432,6 +432,13 @@ impl MarkdownFormatter {
         )
     }
 
+    /// A topic label of a trace through the topic gate (a credential-shaped name prints as the
+    /// redaction marker), then [`Self::flow_name`]. The labels themselves stay as the engine
+    /// compares them.
+    fn flow_topic(topic: &str) -> String {
+        Self::flow_name(&crate::anomalies::shown_key(topic))
+    }
+
     /// The enclosing callable of a first step, as `` `Name` (F1:3)``.
     fn flow_within(step: &FlowStep, files: &FlowFiles) -> String {
         step.within
@@ -445,7 +452,7 @@ impl MarkdownFormatter {
         let topic = step
             .topic
             .as_deref()
-            .map(|t| format!(" {}", Self::flow_name(t)))
+            .map(|t| format!(" {}", Self::flow_topic(t)))
             .unwrap_or_default();
         match step.kind {
             FlowStepKind::Call => {
@@ -537,7 +544,7 @@ impl MarkdownFormatter {
                         match covering {
                             Some(w) => format!(
                                 "no direct {counterpart} (covered by {})",
-                                Self::flow_name(&w.topic)
+                                Self::flow_topic(&w.topic)
                             ),
                             None => format!("no {counterpart} statically resolved (chain end)"),
                         }
@@ -568,7 +575,7 @@ impl MarkdownFormatter {
                 if k == 0 && own_topic == Some(nx.topic.as_str()) {
                     return format!("{what}{more}");
                 }
-                format!("{}: {what}{more}", Self::flow_name(&nx.topic))
+                format!("{}: {what}{more}", Self::flow_topic(&nx.topic))
             })
             .collect()
     }

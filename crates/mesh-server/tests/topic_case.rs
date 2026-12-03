@@ -31,16 +31,23 @@ export async function ns() {
 ";
 
 fn workspace(secret: &str) -> (tempfile::TempDir, Arc<AppState>) {
+    workspace_of(&[
+        ("pub/main.ts", PUB.replace("{SECRET}", secret)),
+        ("sub/main.ts", SUB.replace("{SECRET}", secret)),
+    ])
+}
+
+fn workspace_of(files: &[(&str, String)]) -> (tempfile::TempDir, Arc<AppState>) {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         dir.path().join("mesh-mcp.toml"),
         "[workspace]\nname = \"t\"\nversion = \"1.0.0\"\nroots = [\".\"]\n\n[engines.contracts]\nenabled = true\n",
     )
     .expect("config");
-    for (name, body) in [("pub/main.ts", PUB), ("sub/main.ts", SUB)] {
+    for (name, body) in files {
         let path = dir.path().join(name);
         std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
-        std::fs::write(path, body.replace("{SECRET}", secret)).expect("file");
+        std::fs::write(path, body).expect("file");
     }
     let root = dunce::canonicalize(dir.path()).expect("canonicalize");
     let config = Config::load_from_file(&root.join("mesh-mcp.toml")).expect("config");
@@ -229,4 +236,45 @@ async fn a_topic_resolved_from_configuration_keeps_the_case_of_its_value() {
     for row in text.lines().filter(|l| l.starts_with("| ")) {
         assert!(!row.contains("pizza_status"), "{row}");
     }
+}
+
+/// A token-shaped topic is registered (the extractor keeps it) and shown as the redaction marker
+/// by the surfaces that print the spelling: the topology group and the trace step. The key it
+/// replaces was lower case and also never a name; a normal mixed-case topic beside it still
+/// shows as written.
+#[tokio::test]
+async fn a_token_shaped_spelling_is_masked_in_the_topology_and_the_trace() {
+    let marker = "[REDACTED_SECRET: USE_ENV_OR_LOCAL_FALLBACK]";
+    // Built at runtime: the case of the tail is what the old lower-case key hid.
+    let token = format!("{}{}", "jobs-", "4eC39HqLyjWDarjtT1zdp7dc");
+    let publisher = format!(
+        "import {{ connect }} from 'nats';\nexport async function p() {{\n  const nc = await connect({{ servers: 'x' }});\n  nc.publish('{token}', '1');\n  nc.publish('Ok.Mixed', '1');\n}}\n"
+    );
+    let subscriber = format!(
+        "import {{ connect }} from 'nats';\nexport async function s() {{\n  const nc = await connect({{ servers: 'x' }});\n  nc.subscribe('{token}');\n  nc.subscribe('Ok.Mixed');\n}}\n"
+    );
+    let (_dir, state) = workspace_of(&[("pub/main.ts", publisher), ("sub/main.ts", subscriber)]);
+    let mesh = call(&state, "visualize_mesh", json!({})).await;
+    assert!(!mesh.contains("4eC39Hq"), "{mesh}");
+    assert!(mesh.contains(marker), "{mesh}");
+    assert!(mesh.contains("Ok.Mixed<br/>"), "{mesh}");
+    for direction in ["forward", "reverse"] {
+        let trace = call(
+            &state,
+            "trace_flow",
+            json!({ "target": token.to_lowercase(), "direction": direction }),
+        )
+        .await;
+        // The step lines carry the spelling; the site name in the "Chain ends" note and the typed
+        // target are not this ticket's (backlog: the site names print as written).
+        let steps: Vec<&str> = trace
+            .lines()
+            .filter(|l| l.contains(". consume `") || l.contains(". produce `"))
+            .collect();
+        assert_eq!(steps.len(), 1, "{trace}");
+        assert!(!steps[0].contains("4eC39Hq"), "{}", steps[0]);
+        assert!(steps[0].contains(&format!("`{marker}`")), "{}", steps[0]);
+    }
+    let ok = call(&state, "trace_flow", json!({ "target": "ok.mixed" })).await;
+    assert!(ok.contains("consume `Ok.Mixed`"), "{ok}");
 }
