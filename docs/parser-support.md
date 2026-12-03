@@ -1193,8 +1193,13 @@ A package reference alone puts no name in scope. A type the file declares or ali
 `AddDomainEvent` is **not a MediatR API**. It is a common convention: the aggregate keeps the event and the application
 later publishes the collection through MediatR. The publishing loop itself names no class, so the call that adds the
 event is read as the producer. It needs the file to import MediatR or its project to use it: a `PackageReference` to
-`MediatR`, `MediatR.Contracts` or `MediatR.Extensions.Microsoft.DependencyInjection`, or a global using. Nothing checks
-that the collection is really published.
+`MediatR`, `MediatR.Contracts` or `MediatR.Extensions.Microsoft.DependencyInjection`, or a global using. A repository
+whose manifest sits outside it (a polyrepo, or a monorepo split per module, with `Directory.Packages.props` above the
+repository root) is also bound when **a file of the same repository** declares a MediatR notification handler:
+`INotificationHandler<E>` or `NotificationHandler<E>` bound by `using MediatR;` or the qualified name, with a usable
+event type. A bare `using MediatR;` and an `IRequestHandler<..>` are **not** evidence (a project that only sends
+requests keeps its `AddDomainEvent` unread). The evidence is per repository: a handler elsewhere binds nothing. Nothing
+checks that the collection is really published.
 
 **Project**: the nearest directory above a file that holds a `.csproj`. It takes that file and the nearest
 `Directory.Build.props` and `Directory.Packages.props` at or above it (`PackageReference`, `GlobalPackageReference`,
@@ -1206,7 +1211,9 @@ files that wait on it. `diff_mesh` resolves both versions of a file against the 
 `BaseEvent`, `DomainEvent` or `Object` (so a publishing loop over domain events registers nothing, and nothing counts
 it: absence of a producer is not evidence); a handler of such a type, of a generic event (`Wrapper<E>`) or of a type
 parameter; a handler declared through an interface or base class of the project that extends `INotificationHandler<T>`;
-a publisher inherited from a base class of another file or obtained from the service provider into a `var`; an
+a publisher inherited from a base class of another file or obtained from the service provider into a `var`; the
+in-house `IEventsBus.Publish(new X(..))` of a project that wraps MediatR behind its own bus (modular-monolith-with-ddd: no
+sound general rule, see L07 in `docs/eda-known-limits.md`); an
 `AddDomainEvent` in a project that gets MediatR only through a `ProjectReference` or another package (even when other
 files of that project import it); other
 collection names (`DomainEvents.Add(..)`, `RaiseDomainEvent`); other mediator libraries (`Mediator` source generator,
