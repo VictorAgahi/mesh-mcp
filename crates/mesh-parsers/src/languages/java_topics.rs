@@ -278,12 +278,14 @@ impl<'t> ClassFacts<'t> {
             let literal = d
                 .child_by_field_name("value")
                 .and_then(|v| string_literal(v, source));
+            // A name declared twice is ambiguous: nothing is read from it.
+            let twice = self.fields.contains_key(name);
             self.fields.insert(
                 name.to_string(),
                 FieldFacts {
                     literal,
                     is_final,
-                    bound,
+                    bound: bound || twice,
                 },
             );
         }
