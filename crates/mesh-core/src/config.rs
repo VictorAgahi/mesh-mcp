@@ -71,9 +71,15 @@ pub struct CoverageConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CoverageIgnore {
-    /// Path as `mesh-mcp coverage` prints it (relative to the config directory, `/` separators).
+    /// Path as `mesh-mcp coverage` prints it: relative to the workspace root (`workspace_root`,
+    /// the config's directory by default), `/` separators.
     pub path: String,
     pub line: usize,
+    /// The candidate's text as `coverage` prints it (trimmed). When given and the line no longer
+    /// reads like this, the entry is reported stale and ignores nothing: a code shift must not
+    /// silently ignore another call.
+    #[serde(default)]
+    pub text: Option<String>,
     /// Why this is not a message site (required: it is printed with the entry).
     pub reason: String,
 }

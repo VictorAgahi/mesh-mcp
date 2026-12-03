@@ -532,8 +532,10 @@ trusting the graph: it scans the source of every indexed root (JavaScript, TypeS
 Rust, Java, Python; comments, string contents and test files left out) for generic publish and
 consume idioms (`.publish(`, `.emit(`, `.send(`, `.delay(`, `.on('x'`, `@...Listener`, ...), and
 counts a candidate as bound when the graph holds a producer or consumer in the same file at most
-3 lines away. It prints per-root numbers, then the unbound candidates as `path:line  text`
-(`--limit`, default 50; the total is always printed), and exits 2 below `--min` (default 0.90).
+3 lines away (one graph site binds one candidate, the nearest). It prints per-root numbers, then the unbound candidates as `path:line  text`
+(`--limit`, default 50; the total is always printed), and exits 2 below `--min` (default 0.90) or 3 when nothing was measured (no candidate). Per root it
+also counts the bound sites by edge confidence (`exact`, `heuristic`) and the distinct topics, warns
+when one topic binds more than 5 sites, and the TOTAL line shows the raw coverage before ignores.
 
 ```bash
 mesh-mcp coverage --json | jq '.coverage, .unbound_total'
@@ -544,8 +546,9 @@ the config; it is still printed, with its reason, on every run:
 
 ```toml
 [[coverage.ignore]]
-path = "services/api/src/health.ts"   # as `mesh-mcp coverage` prints it (relative to the config)
+path = "services/api/src/health.ts"   # as `mesh-mcp coverage` prints it (relative to the workspace root)
 line = 42
+text = "res.send(status);"           # optional: the entry is stale if the line no longer reads so
 reason = "http response send, not a message"
 ```
 

@@ -5,12 +5,14 @@
 
 use crate::indexer::WorkspaceIndexer;
 use mesh_core::config::CoverageIgnore;
-use mesh_core::{is_generated_path, is_test_path, EdgeKind};
+use mesh_core::config_values::mask_placeholder_defaults;
+use mesh_core::member_consts::name_is_printable;
+use mesh_core::{is_generated_path, is_test_path, EdgeConfidence, EdgeKind};
 use mesh_parsers::AstGuard;
 use rayon::prelude::*;
 use regex::Regex;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -22,6 +24,8 @@ const LINE_WINDOW: usize = 3;
 const TEXT_CHARS: usize = 100;
 /// The exit code of a run below `--min`.
 const EXIT_BELOW_MIN: i32 = 2;
+/// The exit code of a run that measured nothing: no candidate, or roots that do not expand.
+const EXIT_NOTHING_MEASURED: i32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lang {
@@ -88,7 +92,9 @@ const ROWS: &[Row] = &[
         pattern: r"(?i)\[\s*(?:\w+\.)*\w*(?:listener|subscribe|consumer|handler|eventpattern|messagepattern|processor)\w*\s*[\](]",
         langs: &[Lang::CSharp],
     },
-    // a C# class implementing a consumer or handler interface: IConsumer<T>
+    // a C# class implementing a consumer or handler interface: IConsumer<T>. MediatR's
+    // IRequestHandler<T> is a real in-process handler and stays; IExceptionHandler<T> is
+    // dropped by NOISE_WORDS.
     Row {
         pattern: r"\bI\w*(?:Consumer|Handler)\s*<",
         langs: &[Lang::CSharp],
@@ -99,7 +105,8 @@ const ROWS: &[Row] = &[
 /// on the identifier before the dot.
 const NOISE_RECEIVERS: &[&str] = &["res", "resp", "response", "reply", "rep"];
 
-/// Words that make an otherwise matching decorator an error handler, not a message handler.
+/// Words that make an otherwise matching decorator, attribute or interface an error handler,
+/// not a message handler.
 const NOISE_WORDS: &[&str] = &["exception", "error"];
 
 static COMPILED: LazyLock<Vec<(&'static Row, Regex)>> = LazyLock::new(|| {
@@ -256,9 +263,9 @@ fn scan_source(src: &[u8], lang: Lang) -> BTreeMap<usize, String> {
         }
         for caps in re.captures_iter(&masked) {
             let Some(m) = caps.get(0) else { continue };
-            let text = m.as_str();
-            let lower = text.to_ascii_lowercase();
-            if row.pattern.contains('@') && NOISE_WORDS.iter().any(|w| lower.contains(w)) {
+            // Every row with a language list names a handler: an error handler is not one.
+            let lower = m.as_str().to_ascii_lowercase();
+            if !row.langs.is_empty() && NOISE_WORDS.iter().any(|w| lower.contains(w)) {
                 continue;
             }
             if receiver_before(&masked, m.start())
@@ -277,11 +284,12 @@ fn scan_source(src: &[u8], lang: Lang) -> BTreeMap<usize, String> {
 /// The identifier right before the `.` / `::` / `->` that starts a call match at `at`.
 fn receiver_before(masked: &str, at: usize) -> Option<&str> {
     let head = masked.get(..at)?.trim_end();
-    let end = head.len();
     let start = head
-        .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .map_or(0, |p| p + 1);
-    (start < end).then(|| &head[start..end])
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !(c.is_alphanumeric() || *c == '_'))
+        .map_or(0, |(p, c)| p + c.len_utf8());
+    (start < head.len()).then(|| &head[start..])
 }
 
 fn clip(line: &str) -> String {
@@ -308,8 +316,58 @@ fn display_path(base: &Path, path: &Path) -> String {
 #[derive(Debug, Default)]
 struct ScanTally {
     test_files: usize,
+    generated_files: usize,
     /// Over the indexer's size, line-length or binary caps: the graph cannot hold them either.
     not_scanned: usize,
+}
+
+enum Scanned {
+    Other,
+    Test,
+    Generated,
+    Capped,
+    Found(Vec<Candidate>),
+}
+
+fn scan_one(repo: mesh_core::types::RepoId, file: &Path, root: &Path, base: &Path) -> Scanned {
+    let Some(lang) = Lang::of(file) else {
+        return Scanned::Other;
+    };
+    let rel = file.strip_prefix(root).unwrap_or(file);
+    if is_generated_path(rel) {
+        return Scanned::Generated;
+    }
+    if is_test_path(rel) {
+        return Scanned::Test;
+    }
+    // The size is read from the metadata first: a file over the cap is never loaded.
+    match std::fs::metadata(file) {
+        Ok(meta) if meta.len() <= AstGuard::MAX_FILE_SIZE_BYTES => {}
+        _ => return Scanned::Capped,
+    }
+    let Ok(src) = std::fs::read(file) else {
+        return Scanned::Capped;
+    };
+    let sniff = &src[..src.len().min(AstGuard::BINARY_SNIFF_LEN)];
+    let long_line = src
+        .split(|&b| b == b'\n')
+        .any(|l| l.len() > AstGuard::MAX_LINE_LEN_BYTES);
+    if sniff.contains(&0) || long_line {
+        return Scanned::Capped;
+    }
+    let path = display_path(base, file);
+    Scanned::Found(
+        scan_source(&src, lang)
+            .into_iter()
+            .map(|(line, text)| Candidate {
+                root: repo as usize,
+                path: path.clone(),
+                file: file.to_path_buf(),
+                line,
+                text,
+            })
+            .collect(),
+    )
 }
 
 fn scan_files(
@@ -317,83 +375,123 @@ fn scan_files(
     roots: &[PathBuf],
     base: &Path,
 ) -> (Vec<Candidate>, ScanTally) {
-    let results: Vec<(Vec<Candidate>, bool, bool)> = files
+    let results: Vec<Scanned> = files
         .par_iter()
         .filter_map(|(repo, file)| {
-            let lang = Lang::of(file)?;
             let root = roots.get(*repo as usize)?;
-            let rel = file.strip_prefix(root).unwrap_or(file);
-            if is_generated_path(rel) {
-                return None;
-            }
-            if is_test_path(rel) {
-                return Some((Vec::new(), true, false));
-            }
-            let Ok(meta) = std::fs::metadata(file) else {
-                return Some((Vec::new(), false, true));
-            };
-            let src = match std::fs::read(file) {
-                Ok(s) if meta.len() <= AstGuard::MAX_FILE_SIZE_BYTES => s,
-                _ => return Some((Vec::new(), false, true)),
-            };
-            let sniff = &src[..src.len().min(AstGuard::BINARY_SNIFF_LEN)];
-            let long_line = src
-                .split(|&b| b == b'\n')
-                .any(|l| l.len() > AstGuard::MAX_LINE_LEN_BYTES);
-            if sniff.contains(&0) || long_line {
-                return Some((Vec::new(), false, true));
-            }
-            let path = display_path(base, file);
-            let found = scan_source(&src, lang)
-                .into_iter()
-                .map(|(line, text)| Candidate {
-                    root: *repo as usize,
-                    path: path.clone(),
-                    file: file.clone(),
-                    line,
-                    text,
-                })
-                .collect();
-            Some((found, false, false))
+            Some(scan_one(*repo, file, root, base))
         })
         .collect();
     let mut tally = ScanTally::default();
     let mut out = Vec::new();
-    for (found, test, skipped) in results {
-        tally.test_files += usize::from(test);
-        tally.not_scanned += usize::from(skipped);
-        out.extend(found);
+    for r in results {
+        match r {
+            Scanned::Other => {}
+            Scanned::Test => tally.test_files += 1,
+            Scanned::Generated => tally.generated_files += 1,
+            Scanned::Capped => tally.not_scanned += 1,
+            Scanned::Found(found) => out.extend(found),
+        }
     }
     out.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
     (out, tally)
 }
 
-/// The producer and consumer sites the graph holds: `(file, line)` of the node on the site
-/// end of every `Produces` / `Consumes` edge, sorted and deduplicated.
-fn graph_sites(graph: &mesh_core::ContractGraph) -> Vec<(PathBuf, usize)> {
-    let mut sites: Vec<(PathBuf, usize)> = graph
-        .all_edges()
-        .iter()
-        .filter_map(|e| {
-            let id = match e.kind {
-                EdgeKind::Produces => e.from,
-                EdgeKind::Consumes => e.to,
-                _ => return None,
-            };
-            let node = graph.get_node(id)?;
-            Some((node.file_path.to_path_buf(), node.line_start))
-        })
-        .collect();
-    sites.sort();
-    sites.dedup();
-    sites
+/// A producer or consumer site the graph holds.
+#[derive(Debug, Clone)]
+struct GraphSite {
+    file: PathBuf,
+    line: usize,
+    /// Every edge of the site is `exact`; a `heuristic` one makes the site heuristic.
+    exact: bool,
+    /// The topic keys of its edges (raw: printed only through [`printable_topic`]).
+    topics: BTreeSet<String>,
 }
+
+/// The producer and consumer sites the graph holds: the node on the site end of every
+/// `Produces` / `Consumes` edge, one per `(file, line)`.
+fn graph_sites(graph: &mesh_core::ContractGraph) -> Vec<GraphSite> {
+    let mut sites: BTreeMap<(PathBuf, usize), GraphSite> = BTreeMap::new();
+    for e in graph.all_edges() {
+        let id = match e.kind {
+            EdgeKind::Produces => e.from,
+            EdgeKind::Consumes => e.to,
+            _ => continue,
+        };
+        let Some(node) = graph.get_node(id) else {
+            continue;
+        };
+        let file = node.file_path.to_path_buf();
+        let site = sites
+            .entry((file.clone(), node.line_start))
+            .or_insert_with(|| GraphSite {
+                file,
+                line: node.line_start,
+                exact: true,
+                topics: BTreeSet::new(),
+            });
+        site.exact &= e.confidence == EdgeConfidence::Exact;
+        if let Some(topic) = &e.metadata {
+            site.topics.insert(topic.to_string());
+        }
+    }
+    sites.into_values().collect()
+}
+
+/// A topic key as a report may print it: placeholder defaults masked, and nothing that is not
+/// a name (a token, a credential-shaped value) shown at all.
+fn printable_topic(key: &str) -> String {
+    let masked = mask_placeholder_defaults(key);
+    if name_is_printable(&masked) {
+        masked.into_owned()
+    } else {
+        "[REDACTED_SECRET: USE_ENV_OR_LOCAL_FALLBACK]".to_string()
+    }
+}
+
+/// One graph site binds at most one candidate and a candidate at most one site: the pairs
+/// within [`LINE_WINDOW`] are taken nearest first (ties: the earlier candidate line, then the
+/// earlier site line). Returns, per candidate, the site it binds.
+fn match_sites(candidates: &[Candidate], sites: &[GraphSite]) -> Vec<Option<usize>> {
+    let mut by_file: HashMap<&Path, Vec<usize>> = HashMap::new();
+    for (i, s) in sites.iter().enumerate() {
+        by_file.entry(s.file.as_path()).or_default().push(i);
+    }
+    let mut pairs: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
+    for (ci, c) in candidates.iter().enumerate() {
+        for &si in by_file.get(c.file.as_path()).into_iter().flatten() {
+            let diff = sites[si].line.abs_diff(c.line);
+            if diff <= LINE_WINDOW {
+                pairs.push((diff, c.line, sites[si].line, ci, si));
+            }
+        }
+    }
+    pairs.sort_unstable();
+    let mut bound: Vec<Option<usize>> = vec![None; candidates.len()];
+    let mut taken = vec![false; sites.len()];
+    for (_, _, _, ci, si) in pairs {
+        if bound[ci].is_none() && !taken[si] {
+            bound[ci] = Some(si);
+            taken[si] = true;
+        }
+    }
+    bound
+}
+
+/// More bound sites than this on one topic key is a sign that a pattern captured a receiver
+/// or a variable instead of an event name.
+const TOPIC_SHARE_WARN: usize = 5;
+/// Most topic warnings listed (the total is always printed).
+const TOPIC_WARNINGS_SHOWN: usize = 10;
 
 #[derive(Debug, Serialize)]
 struct RootReport {
     root: String,
     candidates: usize,
     bound: usize,
+    bound_exact: usize,
+    bound_heuristic: usize,
+    distinct_topics: usize,
     /// `None` with no candidate: nothing to compare.
     coverage: Option<f64>,
 }
@@ -410,114 +508,213 @@ struct IgnoredOut {
     path: String,
     line: usize,
     reason: String,
-    /// False when no candidate sits at `path:line` (a stale entry).
-    matched: bool,
+    /// Why the entry took no effect (no candidate at `path:line`, or its text changed): the
+    /// candidate stays counted.
+    stale: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct TopicWarning {
+    topic: String,
+    sites: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Status {
+    Ok,
+    BelowMin,
+    /// No counted candidate: the number says nothing about the graph.
+    NothingMeasured,
 }
 
 #[derive(Debug, Serialize)]
 struct Report {
     min: f64,
+    status: Status,
     candidates: usize,
     bound: usize,
+    bound_exact: usize,
+    bound_heuristic: usize,
+    distinct_topics: usize,
     coverage: Option<f64>,
-    pass: bool,
+    /// Before `[[coverage.ignore]]`: every candidate, every one bound.
+    raw_candidates: usize,
+    raw_bound: usize,
+    raw_coverage: Option<f64>,
+    ignored_count: usize,
     roots: Vec<RootReport>,
     unbound_total: usize,
     unbound_shown: usize,
     unbound: Vec<SiteOut>,
     ignored: Vec<IgnoredOut>,
+    topic_warnings_total: usize,
+    topic_warnings: Vec<TopicWarning>,
     graph_sites_outside_scan: usize,
     test_files_skipped: usize,
+    generated_files_skipped: usize,
     files_not_scanned: usize,
+}
+
+impl Report {
+    fn exit_code(&self) -> i32 {
+        match self.status {
+            Status::Ok => 0,
+            Status::BelowMin => EXIT_BELOW_MIN,
+            Status::NothingMeasured => EXIT_NOTHING_MEASURED,
+        }
+    }
+}
+
+/// Which candidate each `[[coverage.ignore]]` entry takes out, and why an entry did nothing.
+fn resolve_ignores(
+    candidates: &[Candidate],
+    ignores: &[CoverageIgnore],
+) -> (Vec<bool>, Vec<IgnoredOut>) {
+    let mut ignored = vec![false; candidates.len()];
+    let mut out = Vec::new();
+    for i in ignores {
+        let path = i.path.replace('\\', "/");
+        let at = candidates
+            .iter()
+            .position(|c| c.path == path && c.line == i.line);
+        let stale = match at {
+            None => Some("no candidate at this path:line".to_string()),
+            Some(ci) => match &i.text {
+                Some(t) if clip(t.trim()) != candidates[ci].text => Some(format!(
+                    "the line is now `{}`: not the text this entry was written for",
+                    candidates[ci].text
+                )),
+                _ => {
+                    ignored[ci] = true;
+                    None
+                }
+            },
+        };
+        out.push(IgnoredOut {
+            path,
+            line: i.line,
+            reason: i.reason.clone(),
+            stale,
+        });
+    }
+    out.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+    (ignored, out)
 }
 
 /// Compares candidates with graph sites. Pure: no filesystem, no index.
 fn build_report(
     candidates: &[Candidate],
-    sites: &[(PathBuf, usize)],
+    sites: &[GraphSite],
     root_names: &[String],
     ignores: &[CoverageIgnore],
     limit: usize,
     min: f64,
     tally: &ScanTally,
 ) -> Report {
-    let mut by_file: HashMap<&Path, Vec<usize>> = HashMap::new();
-    for (file, line) in sites {
-        by_file.entry(file.as_path()).or_default().push(*line);
-    }
-    let near = |file: &Path, line: usize| {
-        by_file
-            .get(file)
-            .is_some_and(|ls| ls.iter().any(|l| l.abs_diff(line) <= LINE_WINDOW))
-    };
-    let mut ignored: Vec<IgnoredOut> = ignores
-        .iter()
-        .map(|i| IgnoredOut {
-            path: i.path.replace('\\', "/"),
-            line: i.line,
-            reason: i.reason.clone(),
-            matched: candidates
-                .iter()
-                .any(|c| c.path == i.path.replace('\\', "/") && c.line == i.line),
-        })
-        .collect();
-    ignored.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
-    let is_ignored = |c: &Candidate| ignored.iter().any(|i| i.path == c.path && i.line == c.line);
+    let bound = match_sites(candidates, sites);
+    let (is_ignored, ignored) = resolve_ignores(candidates, ignores);
 
-    let counted: Vec<&Candidate> = candidates.iter().filter(|c| !is_ignored(c)).collect();
     let mut roots: Vec<RootReport> = root_names
         .iter()
         .map(|name| RootReport {
             root: name.clone(),
             candidates: 0,
             bound: 0,
+            bound_exact: 0,
+            bound_heuristic: 0,
+            distinct_topics: 0,
             coverage: None,
         })
         .collect();
+    let mut root_topics: Vec<BTreeSet<&str>> = vec![BTreeSet::new(); roots.len()];
+    let mut all_topics: BTreeSet<&str> = BTreeSet::new();
+    let mut topic_sites: BTreeMap<&str, usize> = BTreeMap::new();
+    let (mut counted, mut counted_bound, mut exact) = (0, 0, 0);
     let mut unbound_all = Vec::new();
-    for c in &counted {
-        let hit = near(&c.file, c.line);
+    for (ci, c) in candidates.iter().enumerate() {
+        if is_ignored[ci] {
+            continue;
+        }
+        counted += 1;
+        let site = bound[ci].map(|si| &sites[si]);
         if let Some(r) = roots.get_mut(c.root) {
             r.candidates += 1;
-            r.bound += usize::from(hit);
+            if let Some(s) = site {
+                r.bound += 1;
+                r.bound_exact += usize::from(s.exact);
+                r.bound_heuristic += usize::from(!s.exact);
+                root_topics[c.root].extend(s.topics.iter().map(String::as_str));
+            }
         }
-        if !hit {
-            unbound_all.push(SiteOut {
+        match site {
+            Some(s) => {
+                counted_bound += 1;
+                exact += usize::from(s.exact);
+                for t in &s.topics {
+                    all_topics.insert(t);
+                    *topic_sites.entry(t).or_default() += 1;
+                }
+            }
+            None => unbound_all.push(SiteOut {
                 path: c.path.clone(),
                 line: c.line,
                 text: c.text.clone(),
-            });
+            }),
         }
     }
-    for r in &mut roots {
+    for (r, topics) in roots.iter_mut().zip(&root_topics) {
         r.coverage = ratio(r.bound, r.candidates);
+        r.distinct_topics = topics.len();
     }
-    let total = counted.len();
-    let bound = total - unbound_all.len();
-    let coverage = ratio(bound, total);
-    let outside = sites
-        .iter()
-        .filter(|(file, line)| {
-            !counted
-                .iter()
-                .any(|c| c.file == *file && c.line.abs_diff(*line) <= LINE_WINDOW)
+    let mut shared: Vec<TopicWarning> = topic_sites
+        .into_iter()
+        .filter(|(_, n)| *n > TOPIC_SHARE_WARN)
+        .map(|(t, n)| TopicWarning {
+            topic: printable_topic(t),
+            sites: n,
         })
-        .count();
+        .collect();
+    shared.sort_by(|a, b| b.sites.cmp(&a.sites).then_with(|| a.topic.cmp(&b.topic)));
+    let topic_warnings_total = shared.len();
+    shared.truncate(TOPIC_WARNINGS_SHOWN);
+
+    let mut matched_sites = vec![false; sites.len()];
+    for si in bound.iter().flatten() {
+        matched_sites[*si] = true;
+    }
+    let coverage = ratio(counted_bound, counted);
+    let raw_bound = bound.iter().flatten().count();
+    let status = match coverage {
+        None => Status::NothingMeasured,
+        Some(c) if c >= min => Status::Ok,
+        Some(_) => Status::BelowMin,
+    };
     let unbound_total = unbound_all.len();
     unbound_all.truncate(limit);
     Report {
         min,
-        candidates: total,
-        bound,
+        status,
+        candidates: counted,
+        bound: counted_bound,
+        bound_exact: exact,
+        bound_heuristic: counted_bound - exact,
+        distinct_topics: all_topics.len(),
         coverage,
-        pass: coverage.is_none_or(|c| c >= min),
+        raw_candidates: candidates.len(),
+        raw_bound,
+        raw_coverage: ratio(raw_bound, candidates.len()),
+        ignored_count: candidates.len() - counted,
         roots,
         unbound_total,
         unbound_shown: unbound_all.len(),
         unbound: unbound_all,
         ignored,
-        graph_sites_outside_scan: outside,
+        topic_warnings_total,
+        topic_warnings: shared,
+        graph_sites_outside_scan: matched_sites.iter().filter(|m| !**m).count(),
         test_files_skipped: tally.test_files,
+        generated_files_skipped: tally.generated_files,
         files_not_scanned: tally.not_scanned,
     }
 }
@@ -538,24 +735,56 @@ fn render(report: &Report) -> String {
         out,
         "Event coverage: publish/consume-like sites found in the source vs sites the graph binds"
     );
+    let line = |name: &str, c: usize, b: usize, e: usize, t: usize, cov: Option<f64>| {
+        format!(
+            "  {name:<40} candidates {c:>5}  bound {b:>5} ({e} exact, {} heuristic)  {t} distinct topics  coverage {}",
+            b - e,
+            percent(cov)
+        )
+    };
     for r in &report.roots {
         let _ = writeln!(
             out,
-            "  {:<40} candidates {:>5}  bound {:>5}  coverage {}",
-            r.root,
-            r.candidates,
-            r.bound,
-            percent(r.coverage)
+            "{}",
+            line(
+                &r.root,
+                r.candidates,
+                r.bound,
+                r.bound_exact,
+                r.distinct_topics,
+                r.coverage
+            )
         );
     }
     let _ = writeln!(
         out,
-        "  {:<40} candidates {:>5}  bound {:>5}  coverage {}",
-        "TOTAL",
-        report.candidates,
-        report.bound,
-        percent(report.coverage)
+        "{} (raw {} before {} ignored of {})",
+        line(
+            "TOTAL",
+            report.candidates,
+            report.bound,
+            report.bound_exact,
+            report.distinct_topics,
+            report.coverage
+        ),
+        percent(report.raw_coverage),
+        report.ignored_count,
+        report.raw_candidates
     );
+    for w in &report.topic_warnings {
+        let _ = writeln!(
+            out,
+            "warning: topic {} binds {} sites: check the pattern's target group",
+            w.topic, w.sites
+        );
+    }
+    if report.topic_warnings_total > report.topic_warnings.len() {
+        let _ = writeln!(
+            out,
+            "warning: {} more topics bind more than {TOPIC_SHARE_WARN} sites each (see --json)",
+            report.topic_warnings_total - report.topic_warnings.len()
+        );
+    }
     if report.unbound_total > 0 {
         let _ = writeln!(
             out,
@@ -569,15 +798,15 @@ fn render(report: &Report) -> String {
     if !report.ignored.is_empty() {
         let _ = writeln!(
             out,
-            "\nIgnored by [[coverage.ignore]] ({}), not counted:",
-            report.ignored.len()
+            "\nIgnored by [[coverage.ignore]] ({} entries, {} candidates not counted):",
+            report.ignored.len(),
+            report.ignored_count
         );
         for i in &report.ignored {
-            let stale = if i.matched {
-                ""
-            } else {
-                "  [matches no candidate: stale entry]"
-            };
+            let stale = i
+                .stale
+                .as_ref()
+                .map_or(String::new(), |s| format!("  [stale, still counted: {s}]"));
             let _ = writeln!(out, "  {}:{}  reason: {}{stale}", i.path, i.line, i.reason);
         }
     }
@@ -588,17 +817,27 @@ fn render(report: &Report) -> String {
     );
     let _ = writeln!(
         out,
-        "Not scanned: {} test files, {} files over the indexer's size, line or binary caps",
-        report.test_files_skipped, report.files_not_scanned
+        "Not scanned: {} test files, {} generated files, {} files over the indexer's size, line or binary caps",
+        report.test_files_skipped, report.generated_files_skipped, report.files_not_scanned
     );
-    match report.coverage {
-        None => {
-            let _ = writeln!(out, "\nNo candidate found: nothing to compare.");
+    match report.status {
+        Status::NothingMeasured if report.raw_candidates == 0 => {
+            let _ = writeln!(
+                out,
+                "\nnothing measured: 0 candidates in the scanned roots; check `roots` in mesh-mcp.toml"
+            );
         }
-        Some(_) if report.pass => {
+        Status::NothingMeasured => {
+            let _ = writeln!(
+                out,
+                "\nnothing measured: all {} candidates are ignored by [[coverage.ignore]]; read them again",
+                report.raw_candidates
+            );
+        }
+        Status::Ok => {
             let _ = writeln!(out, "\nAt or above {:.2}.", report.min);
         }
-        Some(_) => {
+        Status::BelowMin => {
             let _ = writeln!(
                 out,
                 "\nbelow {:.2}: answers about events in this workspace are partial; extend mesh-mcp.toml (see `mesh-mcp agent-guide`)",
@@ -612,7 +851,8 @@ fn render(report: &Report) -> String {
 pub struct CoverageCommand;
 
 impl CoverageCommand {
-    /// Returns the process exit code: 0 at or above `min`, 2 below.
+    /// Returns the process exit code: 0 at or above `min`, 2 below, 3 when nothing was
+    /// measured (no candidate, or the roots could not be expanded).
     pub fn run(
         config_path: Option<&Path>,
         min: f64,
@@ -624,8 +864,34 @@ impl CoverageCommand {
         }
         eprintln!("Indexing the workspace and scanning sources for publish/consume sites...");
         let (config, base_dir) = WorkspaceIndexer::discover_config(config_path)?;
+        // `resolve_roots` falls back to the config directory when the roots do not expand:
+        // that would measure the wrong tree, so it is refused here.
+        if let Err(e) = mesh_core::expand_roots(
+            &config.workspace.roots,
+            &base_dir,
+            &config.workspace.workspace_root,
+        ) {
+            let reason = format!("nothing measured: the roots in mesh-mcp.toml do not expand: {e}");
+            if json {
+                let mut stdout = std::io::stdout();
+                writeln!(
+                    stdout,
+                    "{}",
+                    serde_json::json!({ "status": "nothing_measured", "reason": reason })
+                )?;
+            } else {
+                eprintln!("{reason}");
+            }
+            return Ok(EXIT_NOTHING_MEASURED);
+        }
         let roots = WorkspaceIndexer::resolve_roots(&config, &base_dir);
-        let base = dunce::canonicalize(&base_dir).unwrap_or(base_dir);
+        // Paths print relative to the workspace root (the standard layout keeps the config in
+        // `.agents/` and the roots beside it), else to the config directory.
+        let base = config
+            .workspace
+            .resolved_workspace_root
+            .clone()
+            .unwrap_or_else(|| dunce::canonicalize(&base_dir).unwrap_or(base_dir));
         let (files, _crawl) = WorkspaceIndexer::crawl_all_counted(&config, &roots);
         let snapshot =
             WorkspaceIndexer::build_snapshot_from_files(&config, &roots, &files, None, None, None);
@@ -648,7 +914,7 @@ impl CoverageCommand {
         } else {
             eprint!("{}", render(&report));
         }
-        Ok(if report.pass { 0 } else { EXIT_BELOW_MIN })
+        Ok(report.exit_code())
     }
 }
 
@@ -679,6 +945,16 @@ mod tests {
     }
 
     #[test]
+    fn a_multibyte_char_before_the_receiver_does_not_panic() {
+        // A BOM or an arrow right before the receiver used to slice inside the character.
+        assert_eq!(lines("\u{feff}sock.on(\"x\", f);\n", Lang::JsTs), vec![1]);
+        assert_eq!(lines("\u{2192}bus.send(1)\n", Lang::JsTs), vec![1]);
+        // The receiver is still read after the character: a response is still skipped.
+        assert!(lines("\u{feff}res.send(1)\n", Lang::JsTs).is_empty());
+        assert!(lines("\u{2192}res.send(1)\n", Lang::JsTs).is_empty());
+    }
+
+    #[test]
     fn generic_idioms_match_and_decoys_do_not() {
         let src = "a.delay(1)\nb.apply_async()\nq.addJob(x)\nsock.on('evt', f)\nsock.on(evt, f)\nserver.listen(3000)\nserver.listen('orders')\n@EventPattern('x')\n@app.errorhandler(404)\nres.send(1)\nlogger.send(2)\nfoo.preprocess(x)\n";
         // 12 lines: matches at 1,2,3,4,7,8,11 (the decoys 5,6,9,10,12 are not).
@@ -687,9 +963,9 @@ mod tests {
     }
 
     #[test]
-    fn csharp_rows_apply_only_to_csharp() {
-        let src = "[KafkaListener]\nclass C : IConsumer<Order> {}\n";
-        assert_eq!(lines(src, Lang::CSharp), vec![1, 2]);
+    fn csharp_rows_apply_only_to_csharp_and_skip_error_handlers() {
+        let src = "[KafkaListener]\nclass C : IConsumer<Order> {}\nclass R : IRequestHandler<Ping> {}\nclass E : IExceptionHandler<Boom> {}\n[ExceptionHandler]\n";
+        assert_eq!(lines(src, Lang::CSharp), vec![1, 2, 3]);
         assert!(lines("x[consumerKey] = 1;\n", Lang::JsTs).is_empty());
     }
 
@@ -707,18 +983,23 @@ mod tests {
             path: path.to_string(),
             file: PathBuf::from(format!("/w/{path}")),
             line,
-            text: "t".to_string(),
+            text: format!("call at {line}"),
         }
     }
 
-    fn report(cands: &[Candidate], sites: &[(&str, usize)], ign: &[CoverageIgnore]) -> Report {
-        let sites: Vec<(PathBuf, usize)> = sites
-            .iter()
-            .map(|(p, l)| (PathBuf::from(format!("/w/{p}")), *l))
-            .collect();
+    fn site(path: &str, line: usize) -> GraphSite {
+        GraphSite {
+            file: PathBuf::from(format!("/w/{path}")),
+            line,
+            exact: true,
+            topics: BTreeSet::from([format!("t{line}")]),
+        }
+    }
+
+    fn report(cands: &[Candidate], sites: &[GraphSite], ign: &[CoverageIgnore]) -> Report {
         build_report(
             cands,
-            &sites,
+            sites,
             &["svc".to_string()],
             ign,
             50,
@@ -727,72 +1008,179 @@ mod tests {
         )
     }
 
+    fn ignore(path: &str, line: usize, text: Option<&str>) -> CoverageIgnore {
+        CoverageIgnore {
+            path: path.to_string(),
+            line,
+            text: text.map(str::to_string),
+            reason: "not a message".to_string(),
+        }
+    }
+
     #[test]
     fn a_site_binds_a_candidate_within_three_lines_only() {
         let cands = [cand("a.ts", 10), cand("a.ts", 20), cand("a.ts", 30)];
-        let r = report(&cands, &[("a.ts", 13), ("a.ts", 16), ("a.ts", 30)], &[]);
+        let sites = [site("a.ts", 13), site("a.ts", 16), site("a.ts", 30)];
+        let r = report(&cands, &sites, &[]);
         // 10 vs 13: diff 3 binds. 20 vs 16: diff 4 does not. 30 vs 30 binds.
         assert_eq!((r.candidates, r.bound), (3, 2));
         assert_eq!(r.unbound[0].line, 20);
-        assert!(!r.pass);
+        assert_eq!(r.status, Status::BelowMin);
         // The site at 16 binds nothing: it is outside the candidate scan.
         assert_eq!(r.graph_sites_outside_scan, 1);
     }
 
     #[test]
+    fn one_site_binds_one_candidate_four_consecutive_calls_one_site_is_one_of_four() {
+        let cands: Vec<Candidate> = (5..=8).map(|l| cand("a.ts", l)).collect();
+        let r = report(&cands, &[site("a.ts", 5)], &[]);
+        assert_eq!((r.candidates, r.bound), (4, 1));
+        assert_eq!(percent(r.coverage), "25.0 %");
+        let unbound: Vec<usize> = r.unbound.iter().map(|s| s.line).collect();
+        assert_eq!(unbound, vec![6, 7, 8]);
+    }
+
+    #[test]
+    fn the_nearest_candidate_wins_then_the_same_line_then_the_earlier_one() {
+        // Site at 6, candidates at 5 and 7 (both 1 away): the earlier one binds.
+        let r = report(&[cand("a.ts", 5), cand("a.ts", 7)], &[site("a.ts", 6)], &[]);
+        assert_eq!(r.unbound[0].line, 7);
+        // Site at 6, candidates at 5, 6 and 7: the one on the same line binds.
+        let r = report(
+            &[cand("a.ts", 5), cand("a.ts", 6), cand("a.ts", 7)],
+            &[site("a.ts", 6)],
+            &[],
+        );
+        let unbound: Vec<usize> = r.unbound.iter().map(|s| s.line).collect();
+        assert_eq!(unbound, vec![5, 7]);
+    }
+
+    #[test]
     fn two_of_three_is_66_7_percent_and_fails() {
         let cands = [cand("a.ts", 1), cand("a.ts", 50), cand("b.ts", 7)];
-        let r = report(&cands, &[("a.ts", 1), ("b.ts", 7)], &[]);
+        let r = report(&cands, &[site("a.ts", 1), site("b.ts", 7)], &[]);
         assert_eq!(percent(r.coverage), "66.7 %");
-        assert!(!r.pass);
+        assert_eq!(r.exit_code(), 2);
         let text = render(&r);
         assert!(text.contains("a.ts:50"), "{text}");
         assert!(text.contains("below 0.90: answers about events"), "{text}");
     }
 
     #[test]
-    fn exactly_at_min_passes_and_no_candidate_passes() {
-        let mut cands: Vec<Candidate> = (0..10).map(|i| cand("a.ts", i * 10)).collect();
-        let sites: Vec<(&str, usize)> = (0..9).map(|i| ("a.ts", i * 10)).collect();
-        assert!(report(&cands, &sites, &[]).pass);
-        cands.clear();
-        let r = report(&cands, &[], &[]);
-        assert!(r.pass && r.coverage.is_none());
+    fn exactly_at_min_passes() {
+        let cands: Vec<Candidate> = (0..10).map(|i| cand("a.ts", i * 10)).collect();
+        let sites: Vec<GraphSite> = (0..9).map(|i| site("a.ts", i * 10)).collect();
+        let r = report(&cands, &sites, &[]);
+        assert_eq!((r.status, r.exit_code()), (Status::Ok, 0));
     }
 
     #[test]
-    fn an_ignored_candidate_leaves_the_denominator_and_is_listed_with_its_reason() {
-        let cands = [cand("a.ts", 1), cand("a.ts", 50)];
-        let ign = [CoverageIgnore {
-            path: "a.ts".to_string(),
-            line: 50,
-            reason: "http response, not a message".to_string(),
-        }];
-        let r = report(&cands, &[("a.ts", 1)], &ign);
-        assert_eq!((r.candidates, r.bound), (1, 1));
-        assert!(r.pass);
+    fn no_candidate_measures_nothing_and_exits_3() {
+        let r = report(&[], &[site("a.ts", 1)], &[]);
+        assert_eq!((r.status, r.exit_code()), (Status::NothingMeasured, 3));
         let text = render(&r);
         assert!(
-            text.contains("a.ts:50  reason: http response, not a message"),
+            text.contains("nothing measured: 0 candidates in the scanned roots; check `roots` in mesh-mcp.toml"),
+            "{text}"
+        );
+        // All candidates ignored is also nothing measured, said differently.
+        let r = report(&[cand("a.ts", 1)], &[], &[ignore("a.ts", 1, None)]);
+        assert_eq!(r.exit_code(), 3);
+        assert!(render(&r).contains("all 1 candidates are ignored"));
+    }
+
+    #[test]
+    fn an_ignored_candidate_leaves_the_denominator_and_raw_coverage_is_shown() {
+        let cands = [cand("a.ts", 1), cand("a.ts", 50)];
+        let r = report(&cands, &[site("a.ts", 1)], &[ignore("a.ts", 50, None)]);
+        assert_eq!((r.candidates, r.bound), (1, 1));
+        assert_eq!(r.exit_code(), 0);
+        let text = render(&r);
+        assert!(text.contains("a.ts:50  reason: not a message"), "{text}");
+        // 100 % after the ignore, 50 % before it.
+        assert!(
+            text.contains("coverage 100.0 % (raw 50.0 % before 1 ignored of 2)"),
+            "{text}"
+        );
+        assert_eq!((r.raw_candidates, r.raw_bound, r.ignored_count), (2, 1, 1));
+    }
+
+    #[test]
+    fn an_ignore_entry_matching_nothing_is_flagged_stale_and_ignores_nothing() {
+        let r = report(
+            &[cand("a.ts", 1)],
+            &[site("a.ts", 1)],
+            &[ignore("gone.ts", 9, None)],
+        );
+        assert!(render(&r).contains("gone.ts:9  reason: not a message  [stale, still counted: no candidate at this path:line]"));
+        assert_eq!(r.candidates, 1);
+    }
+
+    #[test]
+    fn an_ignore_entry_whose_text_changed_is_stale_and_the_call_stays_counted() {
+        let cands = [cand("a.ts", 1), cand("a.ts", 50)];
+        let sites = [site("a.ts", 1)];
+        let same = report(&cands, &sites, &[ignore("a.ts", 50, Some("call at 50"))]);
+        assert_eq!(same.candidates, 1);
+        let moved = report(&cands, &sites, &[ignore("a.ts", 50, Some("health()"))]);
+        assert_eq!(moved.candidates, 2);
+        let text = render(&moved);
+        assert!(
+            text.contains("[stale, still counted: the line is now `call at 50`"),
             "{text}"
         );
     }
 
     #[test]
-    fn an_ignore_entry_matching_nothing_is_flagged_stale() {
-        let ign = [CoverageIgnore {
-            path: "gone.ts".to_string(),
-            line: 9,
-            reason: "old".to_string(),
-        }];
-        let r = report(&[cand("a.ts", 1)], &[("a.ts", 1)], &ign);
-        assert!(render(&r).contains("gone.ts:9  reason: old  [matches no candidate: stale entry]"));
+    fn the_quality_of_the_binding_is_counted_and_a_shared_topic_is_warned() {
+        let mut exact = site("a.ts", 10);
+        exact.topics = BTreeSet::from(["orders.created".to_string()]);
+        let mut heuristic = site("a.ts", 20);
+        heuristic.exact = false;
+        heuristic.topics = BTreeSet::from(["orders.paid".to_string()]);
+        let r = report(
+            &[cand("a.ts", 10), cand("a.ts", 20)],
+            &[exact, heuristic],
+            &[],
+        );
+        assert_eq!(
+            (r.bound_exact, r.bound_heuristic, r.distinct_topics),
+            (1, 1, 2)
+        );
+        assert!(r.topic_warnings.is_empty());
+        assert!(render(&r).contains("bound     2 (1 exact, 1 heuristic)  2 distinct topics"));
+
+        // Seven sites on the topic `bus`: a pattern captured the receiver, not an event name.
+        let cands: Vec<Candidate> = (0..7).map(|i| cand("a.ts", i * 10)).collect();
+        let sites: Vec<GraphSite> = (0..7)
+            .map(|i| GraphSite {
+                topics: BTreeSet::from(["bus".to_string()]),
+                ..site("a.ts", i * 10)
+            })
+            .collect();
+        let r = report(&cands, &sites, &[]);
+        assert_eq!(r.distinct_topics, 1);
+        assert!(render(&r)
+            .contains("warning: topic bus binds 7 sites: check the pattern's target group"));
+        // Five sites is not yet a warning.
+        let r = report(&cands[..5], &sites[..5], &[]);
+        assert!(r.topic_warnings.is_empty());
+    }
+
+    #[test]
+    fn a_topic_that_is_not_a_name_is_never_printed() {
+        let secret = ["postgres://u:", "pw@h/x"].concat();
+        assert_eq!(
+            printable_topic(&secret),
+            "[REDACTED_SECRET: USE_ENV_OR_LOCAL_FALLBACK]"
+        );
+        assert_eq!(printable_topic("orders.created"), "orders.created");
     }
 
     #[test]
     fn the_unbound_list_is_capped_with_the_total_said() {
         let cands: Vec<Candidate> = (0..5).map(|i| cand("a.ts", i * 10)).collect();
-        let mut r = build_report(
+        let r = build_report(
             &cands,
             &[],
             &["svc".to_string()],
@@ -803,6 +1191,5 @@ mod tests {
         );
         assert_eq!((r.unbound_total, r.unbound_shown), (5, 2));
         assert!(render(&r).contains("5 total, 2 shown"));
-        r.unbound.clear();
     }
 }
