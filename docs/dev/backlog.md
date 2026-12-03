@@ -72,6 +72,8 @@ self-update and no update check, so an 8.0.1 install never learns that 1.0.0 exi
   of `trace_flow` also print token-shaped site and declared-row names as written (`node.name`), before and after ticket 77.
 - Python topics (#196 review): a function-local rebinding still reads the module value; a yaml/json config loader is not
   read; a camelCase yaml key read via the loader stays unresolved.
+- Python `send(msg, topic=t)`: `first_arg_value` takes the first positional over the `topic=` keyword, so `t` is
+  missed (pre-existing, #202 round 3). Prefer the `topic=` keyword when present.
 - Recall: framework pattern packs detected from manifests: Eventuate Tram (L03, 52), Debezium, SmallRye, Pulsar,
   Camel (L13, 30), Kafka Streams rest (L02, 23), Dapr (L10, 21), Wolverine (L09, 14).
 - `doctor` suggests patterns for messaging-looking code nothing matched.
