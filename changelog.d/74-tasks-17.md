@@ -1,0 +1,1 @@
+- Add the frozen grep-weak agent A/B task set `scripts/bench/agent-ab/tasks-17/` (3 tasks: Python topics from an INI config, Spring Kafka retry and dead-letter topics, Spring Cloud Stream legacy bindings; pinned public commits, case-sensitive exact checker) for an arm A against arm F campaign. No behaviour change of the product.
