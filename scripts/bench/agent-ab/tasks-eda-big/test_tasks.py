@@ -233,6 +233,11 @@ class ToolCheckEcho(unittest.TestCase):
         out = "## Impact Matrix for `x`\n| 1 | INTERNAL | consumer | `trigger-handler` | `novu` |\n"
         self.assertGreater(tool_check.score("E5", out)["mentioned"], 0)
 
+    def test_strict_recall_leaves_out_rows_named_like_a_query(self):
+        import tool_check
+        s = tool_check.score("E4", "*Entry: handler `order_fully_paid`, 2 entry site(s).*\n")
+        self.assertEqual((s["mentioned"], s["strict_mentioned"], s["strict_expected"]), (1, 0, 17))
+
 
 if __name__ == "__main__":
     unittest.main()
