@@ -108,6 +108,7 @@ fn a_custom_pattern_capture_passes_the_same_gate() {
         file_pattern: None,
         regex: r#"bus\.fire\("([^"]+)""#.into(),
         target_group: 1,
+        topic: None,
         consumer_group: None,
         confidence: None,
     })

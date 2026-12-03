@@ -1,0 +1,2 @@
+### Added
+- `[[engines.contracts.patterns]]` accepts a fixed `topic`: every match of `regex` is that topic (normalised like a captured one), so a call through a handle that carries no name (`this.reportQueue.add(...)` for a queue created elsewhere with `name: 'report-jobs'`) can be bound to its channel and links to the consumers of that topic. `topic` replaces `target_group`; an empty or blank `topic`, or one combined with a `target_group` other than 1, is a load error. `SCHEMA_VERSION` 49. `docs/agent-configure-events.md` shows a handle-bound producer and its worker.

@@ -1223,6 +1223,8 @@ pub struct CompiledPattern {
     file_needles: Option<Vec<String>>,
     regex: regex::Regex,
     target_group: usize,
+    /// Fixed topic (trimmed); replaces the captured `target_group`.
+    topic: Option<String>,
     consumer_group: Option<usize>,
     /// `confidence = "exact"` was set; otherwise topic edges are heuristic.
     exact: bool,
@@ -1235,6 +1237,7 @@ impl CompiledPattern {
             file_needles: cfg.file_needles(),
             regex: regex::Regex::new(&cfg.regex)?,
             target_group: cfg.target_group,
+            topic: cfg.topic.as_deref().map(|t| t.trim().to_string()),
             consumer_group: cfg.consumer_group,
             exact: cfg.is_exact(),
         })
@@ -2203,10 +2206,13 @@ impl PolyglotIndexer {
                 let line = caps
                     .get(0)
                     .map_or(1, |m| line_cursor.line_at(content, m.start()));
-                let target = caps
-                    .get(pat.target_group)
-                    .map(|m| m.as_str().trim())
-                    .unwrap_or("");
+                let target = match &pat.topic {
+                    Some(topic) => topic.as_str(),
+                    None => caps
+                        .get(pat.target_group)
+                        .map(|m| m.as_str().trim())
+                        .unwrap_or(""),
+                };
                 if target.is_empty() {
                     continue;
                 }
@@ -2835,6 +2841,83 @@ export class BillingController {
         }
     }
 
+    fn topic_pattern(
+        name: &str,
+        kind: PatternKind,
+        regex: &str,
+        topic: &str,
+    ) -> CustomPatternConfig {
+        CustomPatternConfig {
+            name: name.into(),
+            kind,
+            file_pattern: Some("*.ts".into()),
+            regex: regex.into(),
+            target_group: 1,
+            topic: Some(topic.into()),
+            consumer_group: None,
+            confidence: None,
+        }
+    }
+
+    /// A handle-bound call (`this.reportQueue.add(..)`) names no topic at the call site:
+    /// the pattern's fixed `topic` binds it, spelled differently from the consumer's.
+    #[test]
+    fn fixed_topic_binds_a_handle_call_to_its_channel() {
+        let run = |patterns: &[CustomPatternConfig]| {
+            let compiled = CompiledPattern::compile_all(patterns);
+            let mut graph = ContractGraph::new();
+            for (path, code) in [
+                (
+                    "w/a.ts",
+                    "this.reportQueue = createQueue({ name: 'report-jobs' });\n",
+                ),
+                (
+                    "w/b.ts",
+                    "this.reportQueue.add('x', d);\nthis.otherQueue.add('y', d);\n",
+                ),
+                ("w/c.ts", "new Worker('report-jobs', handler);\n"),
+            ] {
+                PolyglotIndexer::extract_custom_patterns(Path::new(path), code, 0, &compiled)
+                    .apply(&mut graph);
+            }
+            graph.reconcile_edges();
+            let flow = graph.analyze_impact("report-jobs");
+            // analyze_impact lists a consumer once per path to its hub; the sites are the point.
+            let files = |nodes: &[&ContractNode]| {
+                let mut v = nodes
+                    .iter()
+                    .map(|n| format!("{}:{}:{}", n.file_path.display(), n.line_start, n.name))
+                    .collect::<Vec<_>>();
+                v.sort();
+                v.dedup();
+                v
+            };
+            (
+                files(&flow.upstream_producers),
+                files(&flow.downstream_consumers),
+            )
+        };
+        let consumer = topic_pattern(
+            "report-worker",
+            PatternKind::TopicConsumer,
+            r"new Worker\(",
+            "Report-Jobs",
+        );
+        let producer = topic_pattern(
+            "report-add",
+            PatternKind::TopicProducer,
+            r"\breportQueue\.add\(",
+            "report-jobs",
+        );
+        let (producers, consumers) = run(&[producer, consumer.clone()]);
+        assert_eq!(producers, ["w/b.ts:1:produce:report-jobs"]);
+        assert_eq!(consumers, ["w/c.ts:1:consume:Report-Jobs"]);
+        // Negative control: without the producer pattern b.ts is no producer.
+        let (producers, consumers) = run(&[consumer]);
+        assert!(producers.is_empty(), "{producers:?}");
+        assert_eq!(consumers, ["w/c.ts:1:consume:Report-Jobs"]);
+    }
+
     /// 7.0.1 (report point 3): three spellings of one enum member — a type
     /// argument, a `typeof` and a stream constant — are one topic, and the
     /// exact topic wins over one merely containing its name.
@@ -2847,6 +2930,7 @@ export class BillingController {
                 file_pattern: Some("*.ts".into()),
                 regex: r"createEvent<([A-Za-z0-9_.]+)>".into(),
                 target_group: 1,
+                topic: None,
                 consumer_group: None,
                 confidence: None,
             },
@@ -2856,6 +2940,7 @@ export class BillingController {
                 file_pattern: Some("*.ts".into()),
                 regex: r"targetServices:\s*\[\s*(\w+\.\w+)".into(),
                 target_group: 1,
+                topic: None,
                 consumer_group: None,
                 confidence: None,
             },
@@ -2865,6 +2950,7 @@ export class BillingController {
                 file_pattern: Some("options.ts".into()),
                 regex: r"streamName:\s*get\w*StreamName\((\w+\.\w+)\)".into(),
                 target_group: 1,
+                topic: None,
                 consumer_group: None,
                 confidence: None,
             },
@@ -2874,6 +2960,7 @@ export class BillingController {
                 file_pattern: Some("*.ts".into()),
                 regex: r"class\s+(\w+)\s+extends\s+BatchPostProcessor<([^>]+)>".into(),
                 target_group: 2,
+                topic: None,
                 consumer_group: Some(1),
                 confidence: None,
             },
@@ -3144,6 +3231,7 @@ channels:
                 file_pattern: Some("*.ts".to_string()),
                 regex: r#"createEvent<([^>]+)>"#.to_string(),
                 target_group: 1,
+                topic: None,
                 consumer_group: None,
                 confidence: None,
             },
@@ -3153,6 +3241,7 @@ channels:
                 file_pattern: Some("*.ts".to_string()),
                 regex: r#"class\s+(\w+)\s+extends\s+\w*PostProcessor<([^>]+)>"#.to_string(),
                 target_group: 2,
+                topic: None,
                 consumer_group: Some(1),
                 confidence: None,
             },
@@ -3367,6 +3456,7 @@ topics:
             file_pattern: None,
             regex: regex.into(),
             target_group: 1,
+            topic: None,
             consumer_group: None,
             confidence,
         };
@@ -3445,6 +3535,7 @@ topics:
             file_pattern: None,
             regex: r#"send\("([^"]+)"\)"#.to_string(),
             target_group: 1,
+            topic: None,
             consumer_group: None,
             confidence: None,
         }]);
