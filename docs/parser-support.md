@@ -1199,7 +1199,7 @@ above the repository root) shows MediatR only through its sources. When **no `.c
 names MediatR** and **a file of that repository declares a MediatR notification handler** (`INotificationHandler<E>` or
 `NotificationHandler<E>`, bound by `using MediatR;` or the qualified name, with a usable event type, outside test
 paths), every `AddDomainEvent` of the repository is bound. As soon as one manifest of the repository names MediatR, the
-per-project rule alone applies (another project may use another bus). A bare `using MediatR;`, a `global using` of
+per-project rule alone applies (another project may use another bus). A test project's manifest naming MediatR also ends the fallback (producers can be lost, never invented). A bare `using MediatR;`, a `global using` of
 the project, an `IRequestHandler<..>` and a handler in a test file are **not** evidence. The evidence is per
 repository: a handler in another repository binds nothing. Residual: a repository whose manifest sits above its root
 and that also uses another bus with its own `AddDomainEvent` gets false producers from the fallback. Nothing
