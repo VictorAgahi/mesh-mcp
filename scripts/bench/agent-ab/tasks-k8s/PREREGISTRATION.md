@@ -52,3 +52,12 @@ function `Until` of `k8s.io/apimachinery/pkg/util/wait` (callers of one exported
 
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0, default tags, go 1.27.4, `GOFLAGS=-mod=vendor`. Non-test package: at least one built
 `.go` file not ending in `_test.go`. vendor/ and testdata/ ignored. Edges: imports of those files only.
+
+## Extension 1 (written after the first answer sizes, still before any mesh-mcp action)
+
+The first `truth.py sizes` run (go list only) showed that none of the nine pre-registered modules has a dependent 3 hops away
+in the module graph (largest shortest distance: 2), so the "3 hops" arm could not be met by the list. Rather than relax the
+rule (3 hops stays) the candidate list is extended, in this order, by the modules a contributor changes most visibly:
+`k8s.io/api` (core API types), `k8s.io/kms` (KMS plugin API), `k8s.io/streaming` (extracted streaming library). M1 and M2
+are then the first two modules of the whole list that meet the unchanged rule. The package slots T1-T3 are unchanged: their
+rejected candidates (sizes outside 200..1200) are logged in `DERIVATION.md`.
