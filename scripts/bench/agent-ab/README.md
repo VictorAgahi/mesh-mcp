@@ -9,6 +9,12 @@ Arms: A without MeshMCP, B with it, C = B plus the routing text as `CLAUDE.md`, 
 to the prompt that names the MeshMCP tools (`FORCED` in `run.py`). F against A measures what the tool is worth once used,
 apart from whether an agent chooses it (B, C); it says nothing about routing.
 
+Arm M (decisive test, Amendment 2) is the memorisation control: no tool at all (`--tools ""`), no MCP server, the final message is
+written to `ANSWER.txt` by the runner and scored by the task's `success_cmd`; a valid M row has `tool_calls == 0`. `--shell unrestricted`
+(the default) gives arms A, B, C and F an unrestricted Bash (`--allowedTools Bash`, plus the mesh-mcp tools where the server is loaded; arm T keeps
+Bash disallowed); `--shell default` is the pilot's behaviour. `--max-budget-usd` is capped at 6. `--probe-shell` is a one-turn paid check
+(about 0.02 to 0.05 USD) that a child really runs `python3 -c` and a pipe. See `tasks-eda-big/README.md`.
+
 ## Safety
 
 A run spends real money. The default is a dry run (prints the plan, the example command and the

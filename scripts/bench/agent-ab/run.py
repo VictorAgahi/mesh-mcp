@@ -11,6 +11,13 @@ line per run to a results file:
       is worth once used, apart from whether an agent chooses it
   T = F with the search tools removed from the child (--disallowedTools Grep,Glob,Bash,Agent; Read and Write stay): the agent
       cannot fall back to grep, so T against A measures what the tool alone gives, and T's rows say whether it can be used
+  M = memorisation control: no tool at all (--tools ""), no MCP server, the answer comes from the model's memory. The runner
+      writes the final message to ANSWER.txt so the task's success_cmd scores it like any arm. A task whose M row scores
+      F1 >= 0.5 is dropped (protocol, tasks-eda-big README). A valid M row has tool_calls == 0.
+
+The shell (Amendment 2.3 of the decisive test, --shell): `unrestricted` (default) allows every Bash command in arms A, B, C and F
+(`--allowedTools Bash`, compound commands and programs included) and, with it, the mesh-mcp tools in arms B, C, F and T; arm T keeps
+Bash disallowed. `default` adds nothing (the pilot's behaviour: acceptEdits denied compound commands and running programs).
 
 SAFETY: this spends real money. The default is a dry run that only prints the
 plan. A real run needs --execute AND the environment variable
@@ -23,6 +30,7 @@ usage:
            [--max-budget-usd X] [--timeout S] [--reset-worktree]
            [--retry-errors] [--claude-arg ARG ...] [--routing-file PATH]
            [--exclude-claude-md PATH ...] [--execute]
+    run.py --probe-shell --claude claude --execute --max-budget-usd 0.05     (one paid turn, ~0.02-0.05 USD, see probe_verdict)
     run.py --selftest
 
 The child's shell: every `claude` call gets CLAUDE_CODE_SHELL=<bash> (see child_env); --execute first runs a shell probe
@@ -67,6 +75,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "golden"))
 import score_events as se  # noqa: E402  (parse_yaml only)
 
 MESH_TOOL_PREFIX = "mcp__mesh-mcp__"
+MAX_BUDGET_CAP_USD = 6.0  # Amendment 2.2: no run may be allowed more than this
 SUCCESS_TIMEOUT_S = 600
 SETTING_SOURCES = "project,local"  # no user layer: ~/.claude settings, hooks, plugins, skills, CLAUDE.md stay out of every arm
 # Session variables a Claude Code session exports to its shells; the child must not inherit them. Every other
@@ -135,7 +144,7 @@ def mesh_config_path(task, args, workdir):
 
 
 def mcp_config(arm, args, task, workdir):
-    if arm == "A":
+    if arm in ("A", "M"):
         cfg = {"mcpServers": {}}
     else:
         # A per-run HOME keeps the run away from the user's ~/.cache/mesh-mcp index cache and meshd.
@@ -155,13 +164,26 @@ def mcp_config(arm, args, task, workdir):
     return path
 
 
+M_NOTE = (" This session has no tools and no files: ignore the instruction about creating a file and write the answer lines, "
+          "nothing else, as your final message.")
+MESH_ALLOWED = "mcp__mesh-mcp"  # an MCP tool needs a permission in headless mode: the pilot had to pass it by hand
+
+
+def allowed_tools(arm, shell):
+    """The --allowedTools value of an arm, or None. `unrestricted` shell: Bash for A, B, C, F (not T: Bash is disallowed there) and
+    the mesh-mcp tools wherever the server is loaded. Arm M has no tool at all."""
+    if shell != "unrestricted" or arm == "M":
+        return None
+    return ",".join(([] if arm == "T" else ["Bash"]) + ([] if arm == "A" else [MESH_ALLOWED]))
+
+
 TOOL_ARM_DISALLOWED = ("Grep", "Glob", "Bash", "Agent")  # arm T: no search, no shell, no subagent (it would bring them back); Read opens a row's file, Write makes ANSWER.txt
 FORCED = (" Use the MeshMCP tools (the mcp__mesh-mcp__* tools) to answer this question, then check what matters with"
           " your usual tools.")
 
 
 def claude_cmd(arm, args, task, workdir):
-    cmd = [args.claude, "-p", task["prompt"] + (FORCED if arm in ("F", "T") else ""), "--output-format", args.output_format,
+    cmd = [args.claude, "-p", task["prompt"] + (FORCED if arm in ("F", "T") else M_NOTE if arm == "M" else ""), "--output-format", args.output_format,
            "--mcp-config", str(mcp_config(arm, args, task, workdir)), "--strict-mcp-config",
            "--permission-mode", args.permission_mode]
     cmd += ["--setting-sources", SETTING_SOURCES]
@@ -169,6 +191,11 @@ def claude_cmd(arm, args, task, workdir):
         cmd += ["--verbose", "--include-hook-events"]  # without it only SessionStart/Setup hooks are reported
     if arm == "T":
         cmd += ["--disallowedTools", ",".join(TOOL_ARM_DISALLOWED)]
+    if arm == "M":
+        cmd += ["--tools", ""]
+    allowed = allowed_tools(arm, getattr(args, "shell", "unrestricted"))
+    if allowed:
+        cmd += ["--allowedTools", allowed]
     if args.model:
         cmd += ["--model", args.model]
     if args.max_budget_usd is not None:
@@ -406,6 +433,10 @@ def execute(run, task, args):
                 row["child_loaded"], row["operator_leak"] = child_loaded(p.stdout)
             result, tools, have = parse_output(p.stdout)
             row.update(row_from(run, result, tools, have))
+            if run["arm"] == "M":  # the model answers in its final message: it becomes the ANSWER.txt the checker reads
+                row["no_tools_ok"] = have and not tools
+                if row["status"] == "ok":
+                    Path(task["repo"], "ANSWER.txt").write_text(str(result.get("result", "")).rstrip() + "\n")
             row["outside_paths"] = outside_paths(p.stdout, task["repo"], task.get("repos") or ())
             if p.returncode != 0 and row["status"] == "ok":
                 row["status"] = "error"
@@ -460,6 +491,59 @@ def unsafe_claude_args(argv):
     return bad
 
 
+PROBE_PROMPT = ("Run exactly this one shell command with your Bash tool, then reply with the single word DONE: "
+                "python3 -c 'print(6*7)' | tr 4 9 && echo probe-end")
+PROBE_MARKER = "92"  # `python3 -c` prints 42, the pipe turns it into 92: both a program and a pipe ran
+
+
+def probe_verdict(stdout):
+    """(ok, detail) from a stream-json transcript of PROBE_PROMPT: a Bash call happened, its result is not an error and holds
+    the marker (python3 ran, the pipe ran, `&&` ran). A permission denial comes back as an is_error tool_result."""
+    uses, results = {}, {}
+    for line in stdout.splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        for b in (e.get("message", {}).get("content") or []) if isinstance(e.get("message"), dict) else []:
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "tool_use" and b.get("name") == "Bash":
+                uses[b.get("id")] = b.get("input")
+            elif b.get("type") == "tool_result":
+                c = b.get("content")
+                results[b.get("tool_use_id")] = (bool(b.get("is_error")), c if isinstance(c, str) else json.dumps(c))
+    if not uses:
+        return False, "no Bash call"
+    for uid in uses:
+        err, text = results.get(uid, (True, "no result"))
+        if not err and PROBE_MARKER in text and "probe-end" in text:
+            return True, "python3, a pipe and && ran"
+        return False, f"Bash result is_error={err}: {text[:160]!r}"
+    return False, "no Bash result"
+
+
+def probe_shell(args):
+    """One paid turn (about 0.02 to 0.05 USD on a small model) that proves the child's shell is unrestricted with the flags the
+    real run will use (arm A). Nothing is spent without --execute, --max-budget-usd and MESH_AB_APPROVED_RUNS >= 1."""
+    with tempfile.TemporaryDirectory(prefix="ab-") as w:
+        cmd = claude_cmd("A", args, {"prompt": PROBE_PROMPT}, w)
+        print("probe command: " + " ".join(repr(c) if " " in c else c for c in cmd))
+        if not args.execute:
+            print("dry run: nothing executed (pass --execute --max-budget-usd 0.05 and MESH_AB_APPROVED_RUNS=1)")
+            return 0
+        if args.max_budget_usd is None or not os.environ.get("MESH_AB_APPROVED_RUNS", "").isdigit() or int(os.environ["MESH_AB_APPROVED_RUNS"]) < 1:
+            print("refused: --execute needs --max-budget-usd and MESH_AB_APPROVED_RUNS >= 1", file=sys.stderr)
+            return 3
+        p = subprocess.run(cmd, cwd=w, capture_output=True, text=True, timeout=args.timeout, stdin=subprocess.DEVNULL, env=child_env())
+        ok, detail = probe_verdict(p.stdout)
+        result, tools, _ = parse_output(p.stdout)
+        print(json.dumps({"ok": ok, "detail": detail, "cost_usd": result.get("total_cost_usd"), "tools": tools}))
+        return 0 if ok else 1
+
+
 def selftest():
     ndjson = "\n".join(json.dumps(e) for e in [
         {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read"}, {"type": "tool_use", "name": MESH_TOOL_PREFIX + "analyze_impact"}]}},
@@ -489,7 +573,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tasks")
     ap.add_argument("--results", default="ab-results.jsonl")
-    ap.add_argument("--arms", nargs="+", default=["A", "B"], choices=["A", "B", "C", "F", "T"])
+    ap.add_argument("--arms", nargs="+", default=["A", "B"], choices=["A", "B", "C", "F", "T", "M"])
+    ap.add_argument("--shell", choices=["unrestricted", "default"], default="unrestricted",
+                    help="unrestricted: Bash fully allowed in arms A, B, C, F (Amendment 2.3); default: the pilot's permissions")
+    ap.add_argument("--probe-shell", action="store_true",
+                    help="one cheap paid turn that proves a child runs python3 -c and a pipe (needs --execute --max-budget-usd)")
     ap.add_argument("--routing-file", help="text of arm C's CLAUDE.md")
     ap.add_argument("--exclude-claude-md", action="append", metavar="PATH",
                     help="an instruction file kept out of every arm (claudeMdExcludes), e.g. the operator's own")
@@ -513,6 +601,10 @@ def main():
 
     if args.selftest:
         return selftest()
+    if args.max_budget_usd is not None and args.max_budget_usd > MAX_BUDGET_CAP_USD:
+        ap.error(f"--max-budget-usd {args.max_budget_usd} is above the {MAX_BUDGET_CAP_USD} USD per-run cap (Amendment 2.2)")
+    if args.probe_shell:
+        return probe_shell(args)
     if not args.tasks:
         ap.error("--tasks is required")
     if set(args.arms) & {"B", "C", "F", "T"} and not (args.mesh_binary and args.mesh_config):
