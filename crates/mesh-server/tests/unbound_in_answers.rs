@@ -297,3 +297,16 @@ async fn a_new_snapshot_gets_a_new_scan() {
     );
     assert!(Path::new(&root).exists());
 }
+
+#[tokio::test]
+async fn a_well_covered_workspace_does_not_list_name_matches_of_a_zero_result_query() {
+    let relay = "export function pay(x: number) {\n  billing.invoicePaidPublish(x);\n}\n";
+    let (_dir, state) = state_with("", &many_bound(""), relay);
+    let text = impact(&state, "invoice.paid").await;
+    assert!(
+        text.contains("coverage 90.9 %: 1 unbound message-like calls in the workspace"),
+        "{text}"
+    );
+    assert!(!text.contains("invoicePaidPublish"), "{text}");
+    assert!(!text.contains(SECTION), "{text}");
+}

@@ -1375,6 +1375,20 @@ mod tests {
             .count();
         assert!(shown > 0 && shown < 2000);
         assert!(page.contains(&format!("`offset: {shown}`")), "{page}");
+        // What the caller appends counts: with a 3,000-byte tail the page leaves that room.
+        let with_tail = MarkdownFormatter::format_impact_matrix(
+            &mesh_core::ContractGraph::new(),
+            &m,
+            &roots,
+            0,
+            usize::MAX,
+            3000,
+        );
+        assert!(
+            with_tail.len() + 3000 <= MAX_OUTPUT_BYTES - NON_RESULT_RESERVE_BYTES,
+            "{}",
+            with_tail.len()
+        );
     }
 
     #[test]
