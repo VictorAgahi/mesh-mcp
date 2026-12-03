@@ -174,6 +174,10 @@ the directory). Pass `-c <path-to-mesh-mcp.toml>` if the client cannot start in 
 
 ## 5. Verify (mandatory)
 
+Then, if the workspace publishes or consumes events, run the "Configure event extraction" steps printed
+after section 7 by `mesh-mcp agent-guide` (also installed as the `mesh-mcp-setup` skill by
+`mesh-mcp init --write-ide-config`): they measure with `mesh-mcp coverage` and tell you what to add.
+
 ### 5.1 Health
 
 ```bash

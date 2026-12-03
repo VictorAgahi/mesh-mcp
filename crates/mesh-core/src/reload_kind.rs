@@ -75,6 +75,8 @@ fn index_inputs(config: &Config) -> Option<Value> {
         workspace,
         engines,
         cache,
+        // Read only by `mesh-mcp coverage`, never by the index.
+        coverage: _,
     } = config;
     let WorkspaceConfig {
         // Display only.
@@ -371,6 +373,7 @@ mod tests {
         ("workspace.mount_aliases", ReloadKind::Full),
         ("workspace.crawl_max_depth", ReloadKind::Full),
         ("cache.max_size_mb", ReloadKind::Full),
+        ("coverage.ignore", ReloadKind::DisplayOnly),
         ("engines.docs.enabled", ReloadKind::Full),
         ("engines.docs.paths", ReloadKind::Full),
         ("engines.docs.aliases", ReloadKind::DisplayOnly),
@@ -438,6 +441,7 @@ mod tests {
         [workspace.mount_aliases]\n\"/ws\" = \"a\"\n\
         [workspace.http_prefixes]\n\"a\" = \"/a\"\n\
         [cache]\nmax_size_mb = 10\n\
+        [[coverage.ignore]]\npath = \"a/x.ts\"\nline = 3\nreason = \"r\"\n\
         [engines.docs]\nenabled = true\npaths = [\"docs/**\"]\nstop_words = [\"the\"]\n\
         exact_phrase_boost = 5\nfuzzy_fallback = false\nsanitize_prompt_injections = false\n\
         [engines.docs.aliases]\nk = \"v\"\n\
@@ -484,7 +488,9 @@ mod tests {
                 *value = Value::from(n.as_u64().unwrap_or(0) + 1);
             }
             Value::Array(items) => {
-                if path == "engines.contracts.producer_calls" {
+                if path == "coverage.ignore" {
+                    items.push(serde_json::json!({ "path": "b", "line": 1, "reason": "r" }));
+                } else if path == "engines.contracts.producer_calls" {
                     items.push(serde_json::json!({
                         "name": "added", "callee": "y", "arg": 0,
                         "topic_keys": [], "queue_keys": []

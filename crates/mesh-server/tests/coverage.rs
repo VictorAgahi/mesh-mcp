@@ -1,0 +1,249 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+//! `mesh-mcp coverage` end to end: a workspace with three publish calls of which a declared
+//! pattern binds two, run out-of-process with an isolated `HOME`.
+
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn mesh_mcp_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_mesh-mcp"))
+}
+
+/// Publishes at lines 5, 10 and 15 (more than 3 lines apart); the pattern binds a literal
+/// `topic:` only, so line 15 (a variable) stays unbound. The comment and the string are decoys.
+const ORDERS_TS: &str = "import { bus } from './bus';
+// bus.publish(
+export function run(name: string) {
+  const note = \"bus.emit(\";
+  bus.publish({ topic: 'orders.created' });
+
+
+  const pad = 1;
+  const pad2 = 2;
+  bus.publish({ topic: 'orders.paid' });
+
+
+  const pad3 = 3;
+  const pad4 = 4;
+  bus.publish(name);
+}
+";
+
+const CONFIG: &str = "[workspace]
+name = \"coverage-test\"
+version = \"0\"
+roots = [\".\"]
+
+[engines.contracts]
+enabled = true
+
+[[engines.contracts.patterns]]
+name = \"literal-topic\"
+kind = \"topic_producer\"
+confidence = \"exact\"
+file_pattern = \"*.ts\"
+regex = \"topic:\\\\s*'([^']+)'\"
+target_group = 1
+";
+
+fn workspace(extra_config: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("orders.ts"), ORDERS_TS).expect("write source");
+    let config = dir.path().join("mesh-mcp.toml");
+    std::fs::write(&config, format!("{CONFIG}{extra_config}")).expect("write config");
+    (dir, config)
+}
+
+fn run(home: &Path, config: &Path, args: &[&str]) -> Output {
+    Command::new(mesh_mcp_bin())
+        .arg("coverage")
+        .args(args)
+        .arg("--config")
+        .arg(config)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("MESH_AUDIT_DB", home.join("audit.db"))
+        .output()
+        .expect("run coverage")
+}
+
+#[test]
+fn two_of_three_bound_is_66_7_percent_exit_2_and_the_third_is_listed() {
+    let (dir, config) = workspace("");
+    let home = tempfile::tempdir().expect("home");
+    let out = run(home.path(), &config, &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("coverage 66.7 %"), "{stderr}");
+    assert!(
+        stderr.contains("bound     2 (2 exact, 0 heuristic)"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("orders.ts:15  bus.publish(name);"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("below 0.90: answers about events in this workspace are partial"),
+        "{stderr}"
+    );
+    // The two bound lines and the decoys are not listed as unbound.
+    assert!(!stderr.contains("orders.ts:5 "), "{stderr}");
+    assert!(!stderr.contains("orders.ts:2 "), "{stderr}");
+    assert!(!stderr.contains("orders.ts:4 "), "{stderr}");
+    drop(dir);
+}
+
+#[test]
+fn json_report_has_the_numbers_and_stdout_only_the_json() {
+    let (_dir, config) = workspace("");
+    let home = tempfile::tempdir().expect("home");
+    let out = run(home.path(), &config, &["--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    let report: Value = serde_json::from_slice(&out.stdout).expect("stdout is the json");
+    assert_eq!(report["candidates"], 3);
+    assert_eq!(report["bound"], 2);
+    assert_eq!(report["status"], "below_min");
+    assert_eq!(report["raw_candidates"], 3);
+    assert_eq!(report["bound_exact"], 2);
+    assert_eq!(report["unbound_total"], 1);
+    assert_eq!(report["unbound"][0]["path"], "orders.ts");
+    assert_eq!(report["unbound"][0]["line"], 15);
+}
+
+#[test]
+fn an_ignore_entry_leaves_the_denominator_and_is_printed_with_its_reason() {
+    let (_dir, config) = workspace(
+        "\n[[coverage.ignore]]\npath = \"orders.ts\"\nline = 15\nreason = \"test double, not a message\"\n",
+    );
+    let home = tempfile::tempdir().expect("home");
+    let out = run(home.path(), &config, &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("coverage 100.0 %"), "{stderr}");
+    assert!(
+        stderr.contains("orders.ts:15  reason: test double, not a message"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn min_below_the_coverage_exits_zero() {
+    let (_dir, config) = workspace("");
+    let home = tempfile::tempdir().expect("home");
+    let out = run(home.path(), &config, &["--min", "0.5"]);
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn agent_guide_ends_with_the_event_extraction_section() {
+    let out = Command::new(mesh_mcp_bin())
+        .arg("agent-guide")
+        .output()
+        .expect("run agent-guide");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("## Configure event extraction"));
+    assert!(text.contains("mesh-mcp coverage"));
+}
+
+/// `init` writes `.agents/mesh-mcp.toml` with `workspace_root = ".."` and roots beside it:
+/// paths print relative to the workspace root, and the ignore entry is read in that form.
+fn agents_layout(extra_config: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join(".agents")).expect("mkdir");
+    std::fs::create_dir_all(dir.path().join("svc")).expect("mkdir");
+    std::fs::write(dir.path().join("svc/orders.ts"), ORDERS_TS).expect("write source");
+    // A generated file (counted, not scanned) and a BOM file (must not panic the run).
+    std::fs::write(dir.path().join("svc/types.d.ts"), "bus.publish(x);\n").expect("write");
+    std::fs::write(
+        dir.path().join("svc/bom.ts"),
+        "\u{feff}sock.on(\"x\", f);\n",
+    )
+    .expect("write");
+    let config = dir.path().join(".agents/mesh-mcp.toml");
+    let text = CONFIG.replace(
+        "roots = [\".\"]",
+        "workspace_root = \"..\"\nroots = [\"../svc\"]",
+    );
+    std::fs::write(&config, format!("{text}{extra_config}")).expect("write config");
+    (dir, config)
+}
+
+#[test]
+fn the_agents_layout_prints_paths_relative_to_the_workspace_root() {
+    let (_dir, config) = agents_layout("");
+    let home = tempfile::tempdir().expect("home");
+    let out = run(home.path(), &config, &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("svc/orders.ts:15  bus.publish(name);"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("svc/bom.ts:1"), "{stderr}");
+    assert!(stderr.contains("1 generated files"), "{stderr}");
+    assert!(!stderr.contains(home.path().to_str().unwrap()), "{stderr}");
+    assert!(!stderr.contains("/private/"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
+#[test]
+fn an_ignore_entry_in_the_agents_layout_uses_the_printed_path() {
+    let (_dir, config) = agents_layout(
+        "\n[[coverage.ignore]]\npath = \"svc/orders.ts\"\nline = 15\ntext = \"bus.publish(name);\"\nreason = \"r1\"\n\n[[coverage.ignore]]\npath = \"svc/bom.ts\"\nline = 1\ntext = \"a different line\"\nreason = \"r2\"\n",
+    );
+    let home = tempfile::tempdir().expect("home");
+    let out = run(home.path(), &config, &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("svc/orders.ts:15  reason: r1\n"),
+        "{stderr}"
+    );
+    // The BOM entry names another text: stale, the call is still counted (and still unbound).
+    assert!(
+        stderr.contains("svc/bom.ts:1  reason: r2  [stale, still counted"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("coverage 66.7 % (raw 50.0 % before 1 ignored of 4)"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn no_candidate_exits_3_and_says_nothing_was_measured() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("notes.md"), "no code here\n").expect("write");
+    let config = dir.path().join("mesh-mcp.toml");
+    std::fs::write(&config, CONFIG).expect("write config");
+    let home = tempfile::tempdir().expect("home");
+    let out = run(home.path(), &config, &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{stderr}");
+    assert!(
+        stderr.contains(
+            "nothing measured: 0 candidates in the scanned roots; check `roots` in mesh-mcp.toml"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn four_consecutive_publishes_with_one_bound_site_are_one_of_four() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("x.ts"),
+        "export function run(a: string, b: string, c: string) {\n  bus.publish({ topic: 'orders.created' });\n  bus.publish(a);\n  bus.publish(b);\n  bus.publish(c);\n}\n",
+    )
+    .expect("write");
+    let config = dir.path().join("mesh-mcp.toml");
+    std::fs::write(&config, CONFIG).expect("write config");
+    let home = tempfile::tempdir().expect("home");
+    let out = run(home.path(), &config, &["--json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(report["candidates"], 4);
+    assert_eq!(report["bound"], 1);
+    assert_eq!(report["status"], "below_min");
+    assert_eq!(out.status.code(), Some(2));
+}
