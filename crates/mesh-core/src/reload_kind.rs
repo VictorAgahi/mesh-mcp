@@ -75,9 +75,15 @@ fn index_inputs(config: &Config) -> Option<Value> {
         workspace,
         engines,
         cache,
-        // Read only by `mesh-mcp coverage`, never by the index.
-        coverage: _,
+        coverage,
     } = config;
+    // `ignore` and `ignore_rule` are applied when a report is rendered. `candidates` shape the
+    // scan that a snapshot caches: a change starts a new snapshot.
+    let crate::config::CoverageConfig {
+        ignore: _,
+        candidates: coverage_candidates,
+        ignore_rule: _,
+    } = coverage;
     let WorkspaceConfig {
         // Display only.
         name: _,
@@ -163,7 +169,7 @@ fn index_inputs(config: &Config) -> Option<Value> {
         openapi,
         asyncapi,
         cpp,
-        (producer_calls, placeholder_defaults),
+        (producer_calls, placeholder_defaults, coverage_candidates),
         max_size_mb,
     ))
     .ok()
@@ -374,6 +380,8 @@ mod tests {
         ("workspace.crawl_max_depth", ReloadKind::Full),
         ("cache.max_size_mb", ReloadKind::Full),
         ("coverage.ignore", ReloadKind::DisplayOnly),
+        ("coverage.candidates", ReloadKind::Full),
+        ("coverage.ignore_rule", ReloadKind::DisplayOnly),
         ("engines.docs.enabled", ReloadKind::Full),
         ("engines.docs.paths", ReloadKind::Full),
         ("engines.docs.aliases", ReloadKind::DisplayOnly),
@@ -442,6 +450,8 @@ mod tests {
         [workspace.http_prefixes]\n\"a\" = \"/a\"\n\
         [cache]\nmax_size_mb = 10\n\
         [[coverage.ignore]]\npath = \"a/x.ts\"\nline = 3\nreason = \"r\"\n\
+        [[coverage.candidates]]\nregex = 'emitDomain'\nfile_pattern = \"*.ts\"\nreason = \"r\"\n\
+        [[coverage.ignore_rule]]\nregex = 'res'\nfile_pattern = \"*.ts\"\nreason = \"r\"\n\
         [engines.docs]\nenabled = true\npaths = [\"docs/**\"]\nstop_words = [\"the\"]\n\
         exact_phrase_boost = 5\nfuzzy_fallback = false\nsanitize_prompt_injections = false\n\
         [engines.docs.aliases]\nk = \"v\"\n\
@@ -490,6 +500,8 @@ mod tests {
             Value::Array(items) => {
                 if path == "coverage.ignore" {
                     items.push(serde_json::json!({ "path": "b", "line": 1, "reason": "r" }));
+                } else if path == "coverage.candidates" || path == "coverage.ignore_rule" {
+                    items.push(serde_json::json!({ "regex": "b", "reason": "r" }));
                 } else if path == "engines.contracts.producer_calls" {
                     items.push(serde_json::json!({
                         "name": "added", "callee": "y", "arg": 0,

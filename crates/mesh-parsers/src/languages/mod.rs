@@ -1218,8 +1218,9 @@ pub struct RootRelativeIndex {
 #[derive(Debug, Clone)]
 pub struct CompiledPattern {
     pub kind: PatternKind,
-    /// Normalised `file_pattern` (leading `*`/`.` stripped), matched by suffix or substring.
-    file_needle: Option<String>,
+    /// Normalised `file_pattern` alternatives (braces and commas expanded, leading `*`/`.`
+    /// stripped), each matched by suffix or substring.
+    file_needles: Option<Vec<String>>,
     regex: regex::Regex,
     target_group: usize,
     consumer_group: Option<usize>,
@@ -1231,7 +1232,7 @@ impl CompiledPattern {
     pub fn compile(cfg: &CustomPatternConfig) -> Result<Self, regex::Error> {
         Ok(Self {
             kind: cfg.kind,
-            file_needle: cfg.file_needle(),
+            file_needles: cfg.file_needles(),
             regex: regex::Regex::new(&cfg.regex)?,
             target_group: cfg.target_group,
             consumer_group: cfg.consumer_group,
@@ -1259,10 +1260,10 @@ impl CompiledPattern {
 
     #[inline]
     fn matches_path(&self, path_str: &str) -> bool {
-        match &self.file_needle {
-            Some(needle) => {
-                path_str.ends_with(needle.as_str()) || path_str.contains(needle.as_str())
-            }
+        match &self.file_needles {
+            Some(needles) => needles
+                .iter()
+                .any(|n| path_str.ends_with(n.as_str()) || path_str.contains(n.as_str())),
             None => true,
         }
     }

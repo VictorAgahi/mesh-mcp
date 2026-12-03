@@ -274,9 +274,9 @@ A reload is classified before it runs (`mesh_core::reload_kind`, `ReloadKind`):
 
 | Kind | Config keys | Work |
 | :--- | :--- | :--- |
-| `DisplayOnly` | `http_prefix`, `[workspace.http_prefixes]`, `name`, `version`, `[engines.policy]`, docs `aliases` / `stop_words` / `exact_phrase_boost` / `fuzzy_fallback` | the config is swapped over the running index; no file is read |
+| `DisplayOnly` | `http_prefix`, `[workspace.http_prefixes]`, `name`, `version`, `[engines.policy]`, docs `aliases` / `stop_words` / `exact_phrase_boost` / `fuzzy_fallback`, `[[coverage.ignore]]`, `[[coverage.ignore_rule]]` | the config is swapped over the running index; no file is read |
 | `Partial` | `[[engines.contracts.patterns]]` added, removed or edited | only files a changed pattern's `file_pattern` applies to are extracted again |
-| `Full` | everything else | the index is rebuilt, reusing the per-file parse cache for files whose parse inputs did not change |
+| `Full` | everything else, including `[[coverage.candidates]]` (the cached scan of a snapshot depends on them) | the index is rebuilt, reusing the per-file parse cache for files whose parse inputs did not change |
 
 The classifier fails closed: every config struct is destructured field by field, so adding a key
 is a compile error until it is classified, and a test changes each serialised key in turn and

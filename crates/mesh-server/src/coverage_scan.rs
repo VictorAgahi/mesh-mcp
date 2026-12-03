@@ -3,7 +3,10 @@
 //! in the source, paired one to one with the producer and consumer sites the event graph holds.
 
 use crate::indexer::WorkspaceIndexer;
-use mesh_core::config::{Config, CoverageIgnore};
+use mesh_core::config::{
+    file_pattern_selects, Config, CoverageCandidate, CoverageConfig, CoverageIgnore,
+    CoverageIgnoreRule,
+};
 use mesh_core::config_values::mask_placeholder_defaults;
 use mesh_core::member_consts::{literal_is_credential, name_is_printable};
 use mesh_core::vfs::DifferentialVfs;
@@ -106,6 +109,106 @@ pub(crate) const NOISE_RECEIVERS: &[&str] = &["res", "resp", "response", "reply"
 /// Words that make an otherwise matching decorator, attribute or interface an error handler,
 /// not a message handler.
 pub(crate) const NOISE_WORDS: &[&str] = &["exception", "error"];
+
+/// A call the table matches that is noise, not a message site. `pattern` is anchored at the
+/// start of the match and tested on the ORIGINAL source (the masked copy has the string
+/// contents blanked, and a lifecycle name is one). `after_pipe` also requires the receiver to
+/// end in a `.pipe(...)` call. JavaScript and TypeScript only; a decoy that must stay a
+/// candidate is tested next to every row (`noise_rows_drop_their_calls_and_keep_the_decoys`).
+pub(crate) struct NoiseRow {
+    pattern: &'static str,
+    after_pipe: bool,
+}
+
+pub(crate) const NOISE_ROWS: &[NoiseRow] = &[
+    // stream / process / socket lifecycle: `stream.on('data', ...)`, `process.once('SIGTERM', ...)`.
+    // `connect`, `disconnect` and `message` are not listed: they can carry a message.
+    NoiseRow {
+        pattern: r#"^(?:\?\.|\.)\s*(?:on|once)\s*\(\s*['"`](?:data|end|error|close|finish|drain|readable|exit|SIGINT|SIGTERM|timeout)['"`]"#,
+        after_pipe: false,
+    },
+    // BullMQ / Bull worker and queue lifecycle: `worker.on('completed', ...)`
+    NoiseRow {
+        pattern: r#"^(?:\?\.|\.)\s*(?:on|once)\s*\(\s*['"`](?:completed|failed|progress|active|stalled|drained|waiting)['"`]"#,
+        after_pipe: false,
+    },
+    // rxjs: a `.subscribe()` with no argument only starts the stream
+    NoiseRow {
+        pattern: r"^(?:\?\.|\.)\s*subscribe\s*\(\s*\)",
+        after_pipe: false,
+    },
+    // rxjs: `source$.pipe(...).subscribe(x => ...)`, a function or arrow as the observer
+    NoiseRow {
+        pattern: r"^(?:\?\.|\.)\s*subscribe\s*\(\s*(?:async\s+)?(?:function\b|(?:\([^()]*\)|[\w$]+)\s*=>)",
+        after_pipe: true,
+    },
+];
+
+pub(crate) static NOISE_COMPILED: LazyLock<Vec<(&'static NoiseRow, Regex)>> = LazyLock::new(|| {
+    NOISE_ROWS
+        .iter()
+        // Constant table covered by a test, as `COMPILED`.
+        .filter_map(|row| Regex::new(row.pattern).ok().map(|re| (row, re)))
+        .collect()
+});
+
+/// Longest stretch read back from a call to see whether its receiver ends in `.pipe(...)`;
+/// a longer chain is not recognised and stays a candidate.
+const PIPE_LOOKBACK: usize = 4096;
+/// Source read from the start of a match to test a [`NoiseRow`].
+const NOISE_LOOKAHEAD: usize = 200;
+
+/// Whether the call whose `.` sits at `at` is called on the result of a `.pipe(...)` call.
+fn receiver_is_pipe_call(masked: &[u8], at: usize) -> bool {
+    let floor = at.saturating_sub(PIPE_LOOKBACK);
+    let mut i = at;
+    while i > floor && masked[i - 1].is_ascii_whitespace() {
+        i -= 1;
+    }
+    if i == floor || masked[i - 1] != b')' {
+        return false;
+    }
+    let mut depth = 0usize;
+    while i > floor {
+        i -= 1;
+        match masked[i] {
+            b')' => depth += 1,
+            b'(' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return false;
+    }
+    while i > floor && masked[i - 1].is_ascii_whitespace() {
+        i -= 1;
+    }
+    let end = i;
+    while i > floor && (masked[i - 1].is_ascii_alphanumeric() || b"_$".contains(&masked[i - 1])) {
+        i -= 1;
+    }
+    &masked[i..end] == b"pipe"
+}
+
+/// Whether the match at `at` is a [`NoiseRow`] call (JavaScript and TypeScript only).
+fn is_noise(src: &[u8], masked: &[u8], at: usize) -> bool {
+    // Offsets come from the lossy text of the masked copy: out of range only for invalid UTF-8.
+    let Some(ahead) = src.get(at..src.len().min(at + NOISE_LOOKAHEAD)) else {
+        return false;
+    };
+    if at > masked.len() {
+        return false;
+    }
+    let ahead = String::from_utf8_lossy(ahead);
+    NOISE_COMPILED.iter().any(|(row, re)| {
+        re.is_match(&ahead) && (!row.after_pipe || receiver_is_pipe_call(masked, at))
+    })
+}
 
 pub(crate) static COMPILED: LazyLock<Vec<(&'static Row, Regex)>> = LazyLock::new(|| {
     ROWS.iter()
@@ -244,6 +347,30 @@ pub(crate) struct Candidate {
     pub(crate) file: PathBuf,
     pub(crate) line: usize,
     pub(crate) text: String,
+    /// The `[[coverage.candidates]]` row that found it (the built-in table did not).
+    pub(crate) declared: Option<usize>,
+}
+
+/// A `[[coverage.candidates]]` row, compiled.
+pub(crate) struct DeclaredRow {
+    pub(crate) idx: usize,
+    pub(crate) re: Regex,
+    file_pattern: Option<String>,
+}
+
+/// The declared rows of `config`; a regex that does not compile (the config loader refuses
+/// one) is left out.
+pub(crate) fn declared_rows(rows: &[CoverageCandidate]) -> Vec<DeclaredRow> {
+    rows.iter()
+        .enumerate()
+        .filter_map(|(idx, r)| {
+            Some(DeclaredRow {
+                idx,
+                re: Regex::new(&r.regex).ok()?,
+                file_pattern: r.file_pattern.clone(),
+            })
+        })
+        .collect()
 }
 
 /// How a source line becomes the text of a candidate: [`clip`] for the CLI, [`shown_line`] for
@@ -253,10 +380,21 @@ pub(crate) type Shape = fn(&str) -> String;
 /// Candidate lines of one file: line number to its trimmed text.
 #[cfg(test)]
 pub(crate) fn scan_source(src: &[u8], lang: Lang) -> BTreeMap<usize, String> {
-    scan_source_with(src, lang, clip)
+    scan_source_with(src, lang, clip, &[])
+        .into_iter()
+        .map(|(line, (text, _))| (line, text))
+        .collect()
 }
 
-pub(crate) fn scan_source_with(src: &[u8], lang: Lang, shape: Shape) -> BTreeMap<usize, String> {
+/// Candidate lines of one file with the declared row that found each (`None`: the built-in
+/// table). `declared` are the rows whose `file_pattern` selects this file; a line the table
+/// finds is never credited to a declared row.
+pub(crate) fn scan_source_with(
+    src: &[u8],
+    lang: Lang,
+    shape: Shape,
+    declared: &[(usize, &Regex)],
+) -> BTreeMap<usize, (String, Option<usize>)> {
     let masked_bytes = mask(src, lang);
     let masked = String::from_utf8_lossy(&masked_bytes);
     let mut starts = vec![0usize];
@@ -280,9 +418,20 @@ pub(crate) fn scan_source_with(src: &[u8], lang: Lang, shape: Shape) -> BTreeMap
             {
                 continue;
             }
+            if lang == Lang::JsTs && is_noise(src, &masked_bytes, m.start()) {
+                continue;
+            }
             let line = starts.partition_point(|&s| s <= m.start());
             let shown = lines.get(line - 1).map_or("", |l| l.trim());
-            out.entry(line).or_insert_with(|| shape(shown));
+            out.entry(line).or_insert_with(|| (shape(shown), None));
+        }
+    }
+    for (idx, re) in declared {
+        for m in re.find_iter(&masked) {
+            let line = starts.partition_point(|&s| s <= m.start());
+            let shown = lines.get(line - 1).map_or("", |l| l.trim());
+            out.entry(line)
+                .or_insert_with(|| (shape(shown), Some(*idx)));
         }
     }
     out
@@ -349,6 +498,7 @@ pub(crate) fn scan_one(
     base: &Path,
     shape: Shape,
     indexed: Option<&IndexedStats>,
+    declared: &[DeclaredRow],
 ) -> Scanned {
     let Some(lang) = Lang::of(file) else {
         return Scanned::Other;
@@ -381,15 +531,26 @@ pub(crate) fn scan_one(
         return Scanned::Capped;
     }
     let path = display_path(base, file);
+    let file_text = file.to_string_lossy();
+    let rows: Vec<(usize, &Regex)> = declared
+        .iter()
+        .filter(|r| {
+            r.file_pattern
+                .as_deref()
+                .is_none_or(|fp| file_pattern_selects(fp, &file_text))
+        })
+        .map(|r| (r.idx, &r.re))
+        .collect();
     Scanned::Found(
-        scan_source_with(&src, lang, shape)
+        scan_source_with(&src, lang, shape, &rows)
             .into_iter()
-            .map(|(line, text)| Candidate {
+            .map(|(line, (text, declared))| Candidate {
                 root: repo as usize,
                 path: path.clone(),
                 file: file.to_path_buf(),
                 line,
                 text,
+                declared,
             })
             .collect(),
     )
@@ -399,8 +560,9 @@ pub(crate) fn scan_files(
     files: &[(mesh_core::types::RepoId, PathBuf)],
     roots: &[PathBuf],
     base: &Path,
+    declared: &[DeclaredRow],
 ) -> (Vec<Candidate>, ScanTally) {
-    scan_files_with(files, roots, base, clip, None)
+    scan_files_with(files, roots, base, clip, None, declared)
 }
 
 pub(crate) fn scan_files_with(
@@ -409,12 +571,13 @@ pub(crate) fn scan_files_with(
     base: &Path,
     shape: Shape,
     indexed: Option<&IndexedStats>,
+    declared: &[DeclaredRow],
 ) -> (Vec<Candidate>, ScanTally) {
     let results: Vec<Scanned> = files
         .par_iter()
         .filter_map(|(repo, file)| {
             let root = roots.get(*repo as usize)?;
-            Some(scan_one(*repo, file, root, base, shape, indexed))
+            Some(scan_one(*repo, file, root, base, shape, indexed, declared))
         })
         .collect();
     let mut tally = ScanTally::default();
@@ -557,6 +720,112 @@ pub(crate) fn resolve_ignores_with(
     out.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
     (ignored, out)
 }
+
+/// What one `[[coverage.ignore_rule]]` took out.
+#[derive(Debug, Serialize)]
+pub(crate) struct RuleOut {
+    pub(crate) regex: String,
+    pub(crate) file_pattern: Option<String>,
+    pub(crate) reason: String,
+    /// Candidates this rule removed that no entry before it had removed.
+    pub(crate) removed: usize,
+}
+
+/// Marks in `ignored` the candidates whose text a rule matches (rules run in order; a candidate
+/// already ignored is not counted again) and says how many each rule removed. A regex that does
+/// not compile (the config loader refuses one) removes nothing.
+pub(crate) fn resolve_rules(
+    candidates: &[Candidate],
+    ignored: &mut [bool],
+    rules: &[CoverageIgnoreRule],
+) -> Vec<RuleOut> {
+    rules
+        .iter()
+        .map(|r| {
+            let re = Regex::new(&r.regex).ok();
+            let mut removed = 0;
+            for (c, done) in candidates.iter().zip(ignored.iter_mut()) {
+                let selected = r
+                    .file_pattern
+                    .as_deref()
+                    .is_none_or(|fp| file_pattern_selects(fp, &c.file.to_string_lossy()));
+                if !*done && selected && re.as_ref().is_some_and(|re| re.is_match(&c.text)) {
+                    *done = true;
+                    removed += 1;
+                }
+            }
+            RuleOut {
+                regex: r.regex.clone(),
+                file_pattern: r.file_pattern.clone(),
+                reason: r.reason.clone(),
+                removed,
+            }
+        })
+        .collect()
+}
+
+/// A `file_pattern` that selects none of `files`, one line each, for the patterns, candidate
+/// rows and ignore rules of `config`: such an entry does nothing, and nothing else says so.
+pub(crate) fn unmatched_file_patterns(
+    config: &Config,
+    files: &[(mesh_core::types::RepoId, PathBuf)],
+) -> Vec<String> {
+    let patterns = config
+        .engines
+        .contracts
+        .iter()
+        .flat_map(|c| &c.patterns)
+        .map(|p| {
+            (
+                format!("[[engines.contracts.patterns]] `{}`", p.name),
+                &p.file_pattern,
+            )
+        });
+    let candidates = config.coverage.candidates.iter().map(|c| {
+        (
+            format!("[[coverage.candidates]] `{}`", c.regex),
+            &c.file_pattern,
+        )
+    });
+    let rules = config.coverage.ignore_rule.iter().map(|r| {
+        (
+            format!("[[coverage.ignore_rule]] `{}`", r.regex),
+            &r.file_pattern,
+        )
+    });
+    let paths: Vec<String> = files
+        .iter()
+        .map(|(_, f)| f.to_string_lossy().into_owned())
+        .collect();
+    patterns
+        .chain(candidates)
+        .chain(rules)
+        .filter_map(|(what, fp)| Some((what, fp.as_deref()?)))
+        .filter(|(_, fp)| !paths.iter().any(|p| file_pattern_selects(fp, p)))
+        .map(|(what, fp)| format!("{what}: file_pattern `{fp}` matches no indexed file"))
+        .collect()
+}
+
+/// Share of the candidates above which ignores are said loudly (see [`ignored_warning`]).
+const IGNORED_LOUD_PERCENT: usize = 30;
+
+pub(crate) fn too_many_ignored(ignored: usize, raw: usize) -> bool {
+    ignored * 100 > raw * IGNORED_LOUD_PERCENT
+}
+
+/// The sentence that says a coverage number rests on ignores.
+pub(crate) fn ignored_warning(
+    ignored: usize,
+    raw: usize,
+    raw_coverage: Option<f64>,
+    number: &str,
+) -> String {
+    format!(
+        "{ignored} of {raw} candidates ignored: {number} rests on them; raw coverage {}",
+        percent(raw_coverage)
+    )
+}
+
 pub(crate) fn ratio(part: usize, whole: usize) -> Option<f64> {
     (whole > 0).then(|| part as f64 / whole as f64)
 }
@@ -602,7 +871,8 @@ pub fn scan_workspace(
 ) -> WorkspaceScan {
     let (files, _crawl) = WorkspaceIndexer::crawl_all_counted(config, roots);
     let base = display_base(config);
-    let (candidates, tally) = scan_files_with(&files, roots, &base, shown_line, indexed);
+    let declared = declared_rows(&config.coverage.candidates);
+    let (candidates, tally) = scan_files_with(&files, roots, &base, shown_line, indexed, &declared);
     let bound = match_sites(&candidates, &graph_sites(graph))
         .iter()
         .map(Option::is_some)
@@ -770,7 +1040,7 @@ fn changed_note(changed: usize) -> String {
 /// most `max_bytes` long, whatever the number of candidates.
 pub(crate) fn unbound_section(
     scan: &WorkspaceScan,
-    ignores: &[CoverageIgnore],
+    coverage_config: &CoverageConfig,
     files: &[PathBuf],
     name: &str,
     max_bytes: usize,
@@ -780,7 +1050,9 @@ pub(crate) fn unbound_section(
     } else {
         String::new()
     };
-    let (ignored, _) = resolve_ignores_with(&scan.candidates, ignores, shown_line);
+    let (mut ignored, _) =
+        resolve_ignores_with(&scan.candidates, &coverage_config.ignore, shown_line);
+    resolve_rules(&scan.candidates, &mut ignored, &coverage_config.ignore_rule);
     let counted: Vec<usize> = (0..scan.candidates.len())
         .filter(|&i| !ignored[i])
         .collect();
@@ -794,7 +1066,18 @@ pub(crate) fn unbound_section(
     let (Some(coverage), true) = (coverage, total > 0) else {
         return (!changed.is_empty()).then_some(changed);
     };
-    let pct = percent(Some(coverage));
+    let mut pct = percent(Some(coverage));
+    let ignored_count = scan.candidates.len() - counted.len();
+    if too_many_ignored(ignored_count, scan.candidates.len()) {
+        let raw = ratio(
+            scan.bound.iter().filter(|b| **b).count(),
+            scan.candidates.len(),
+        );
+        pct = format!(
+            "{pct} ({})",
+            ignored_warning(ignored_count, scan.candidates.len(), raw, "this number")
+        );
+    }
     let totals_line = format!(
         "\n*coverage {pct}: {total} unbound message-like calls in the workspace (scan reads JS, TS, Python, C#, Go, Rust, Java source; tests and generated files excluded); read the unbound calls with `mesh-mcp coverage`, or grep the event name.*\n{changed}"
     );
@@ -888,7 +1171,7 @@ pub(crate) fn unbound_section(
     Some(out)
 }
 
-/// [`unbound_section`] over the cached scan of `snapshot` and the config's `[[coverage.ignore]]`.
+/// [`unbound_section`] over the cached scan of `snapshot` and the config's ignores and rules.
 pub(crate) fn unbound_section_for(
     state: &AppState,
     snapshot: &MeshSnapshot,
@@ -897,7 +1180,7 @@ pub(crate) fn unbound_section_for(
     max_bytes: usize,
 ) -> Option<String> {
     let scan = cached_scan(state, snapshot);
-    unbound_section(&scan, &state.config.coverage.ignore, files, name, max_bytes)
+    unbound_section(&scan, &state.config.coverage, files, name, max_bytes)
 }
 
 #[cfg(test)]
@@ -912,6 +1195,7 @@ mod section_tests {
                 file: PathBuf::from("/w/svc/a.ts"),
                 line: i + 1,
                 text: text.to_string(),
+                declared: None,
             })
             .collect();
         WorkspaceScan {
@@ -927,14 +1211,17 @@ mod section_tests {
     fn at_most_ten_lines_and_never_more_than_the_byte_budget() {
         let scan = scan_of(300, &format!("bus.publish({})", "x".repeat(60)));
         let files = [PathBuf::from("/w/svc/a.ts")];
-        let full = unbound_section(&scan, &[], &files, "", 10_000).expect("section");
+        let full = unbound_section(&scan, &CoverageConfig::default(), &files, "", 10_000)
+            .expect("section");
         assert_eq!(full.matches("\n- svc/a.ts:").count(), 10, "{full}");
         assert!(full.contains("(300 in the files of this answer, 300 in the workspace"));
-        let tight = unbound_section(&scan, &[], &files, "", 400).expect("section");
+        let tight =
+            unbound_section(&scan, &CoverageConfig::default(), &files, "", 400).expect("section");
         assert!(tight.len() <= 400, "{}", tight.len());
         assert!(tight.matches("\n- svc/a.ts:").count() < 10, "{tight}");
         // Too small for one line: the totals line stands in.
-        let tiny = unbound_section(&scan, &[], &files, "", 100).expect("section");
+        let tiny =
+            unbound_section(&scan, &CoverageConfig::default(), &files, "", 100).expect("section");
         assert!(
             tiny.starts_with("\n*coverage 0.0 %: 300 unbound message-like calls in the workspace"),
             "{tiny}"
@@ -948,9 +1235,11 @@ mod section_tests {
     #[test]
     fn names_match_on_word_boundaries_and_a_short_name_matches_nothing() {
         let scan = scan_of(3, "bus.publish(ab)");
-        let none = unbound_section(&scan, &[], &[], "ab", 3000).expect("section");
+        let none =
+            unbound_section(&scan, &CoverageConfig::default(), &[], "ab", 3000).expect("section");
         assert!(!none.contains("svc/a.ts:"), "{none}");
-        let named = unbound_section(&scan, &[], &[], "bus_publish", 3000).expect("section");
+        let named = unbound_section(&scan, &CoverageConfig::default(), &[], "bus_publish", 3000)
+            .expect("section");
         assert!(named.contains("3 match the queried name"), "{named}");
         assert!(has_words(
             &tokens("invoice.paid"),
@@ -971,10 +1260,18 @@ mod section_tests {
             file: PathBuf::from("/w/svc/b.ts"),
             line: 9,
             text: "billing.invoicePaidPublish(x)".to_string(),
+            declared: None,
         });
         scan.bound.push(false);
         let files = [PathBuf::from("/w/svc/a.ts")];
-        let text = unbound_section(&scan, &[], &files, "invoice.paid", 3000).expect("section");
+        let text = unbound_section(
+            &scan,
+            &CoverageConfig::default(),
+            &files,
+            "invoice.paid",
+            3000,
+        )
+        .expect("section");
         let at = text
             .find("elsewhere, matching the queried name:\n")
             .expect("marker");
@@ -1031,13 +1328,15 @@ mod section_tests {
         let mut scan = scan_of(1, "bus.publish(name)");
         scan.changed_files = 2;
         let files = [PathBuf::from("/w/svc/a.ts")];
-        let text = unbound_section(&scan, &[], &files, "", 3000).expect("section");
+        let text =
+            unbound_section(&scan, &CoverageConfig::default(), &files, "", 3000).expect("section");
         assert!(
             text.contains("2 files changed since the last index were not scanned"),
             "{text}"
         );
         scan.bound[0] = true;
-        let alone = unbound_section(&scan, &[], &files, "", 3000).expect("note");
+        let alone =
+            unbound_section(&scan, &CoverageConfig::default(), &files, "", 3000).expect("note");
         assert_eq!(
             alone,
             "\n*2 files changed since the last index were not scanned.*\n"

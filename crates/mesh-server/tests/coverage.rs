@@ -247,3 +247,104 @@ fn four_consecutive_publishes_with_one_bound_site_are_one_of_four() {
     assert_eq!(report["status"], "below_min");
     assert_eq!(out.status.code(), Some(2));
 }
+
+/// A codebase with its own event API: `emitDomain(` has no receiver and no message verb in its
+/// name, so the built-in table does not see it.
+fn own_api_workspace(extra_config: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("domain.ts"),
+        "export function run() {\n  emitDomain('x.created', { id: 1 });\n\n\n\n  emitDomain('x.paid', { id: 2 });\n  // emitDomain('x.commented', {});\n}\n",
+    )
+    .expect("write source");
+    let config = dir.path().join("mesh-mcp.toml");
+    std::fs::write(&config, format!("{CONFIG}{extra_config}")).expect("write config");
+    (dir, config)
+}
+
+#[test]
+fn a_declared_candidate_row_adds_the_codebases_own_api_and_is_listed_with_its_count() {
+    let home = tempfile::tempdir().expect("home");
+    let (_dir, config) = own_api_workspace("");
+    let out = run(home.path(), &config, &["--json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(report["raw_candidates"], 0);
+    assert_eq!(out.status.code(), Some(3));
+
+    let (_dir, config) = own_api_workspace(
+        "\n[[coverage.candidates]]\nregex = 'emitDomain\\s*\\('\nfile_pattern = \"*.{ts,tsx}\"\nreason = \"in-house domain event API\"\n",
+    );
+    let out = run(home.path(), &config, &["--json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(report["raw_candidates"], 2);
+    assert_eq!(report["declared_candidates"][0]["added"], 2);
+    assert_eq!(report["pattern_warnings"].as_array().map(Vec::len), Some(0));
+    let out = run(home.path(), &config, &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("+2 candidates (0 bound)  reason: in-house domain event API"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("domain.ts:2  emitDomain('x.created'"), "{stderr}");
+}
+
+#[test]
+fn an_ignore_rule_prints_its_count_and_above_30_percent_the_loud_line_comes_first() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut src = String::new();
+    for i in 0..5 {
+        let receiver = if i < 3 { "audit" } else { "bus" };
+        src.push_str(&format!("{receiver}.publish(m{i});\n\n\n\n\n"));
+    }
+    std::fs::write(dir.path().join("x.ts"), src).expect("write");
+    let config = dir.path().join("mesh-mcp.toml");
+    std::fs::write(
+        &config,
+        format!("{CONFIG}\n[[coverage.ignore_rule]]\nregex = '^audit\\.'\nfile_pattern = \"x.ts\"\nreason = \"audit log, not a message\"\n"),
+    )
+    .expect("write config");
+    let home = tempfile::tempdir().expect("home");
+    let out = run(home.path(), &config, &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("3 removed by rule: audit log, not a message"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("WARNING: 3 of 5 candidates ignored: the number below rests on them; raw coverage 0.0 %"),
+        "{stderr}"
+    );
+    let warning = stderr.find("WARNING").expect("warning");
+    assert!(warning < stderr.find("TOTAL").expect("total"), "{stderr}");
+    let out = run(home.path(), &config, &["--json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(report["ignore_rules"][0]["removed"], 3);
+    assert_eq!(report["raw_coverage"], 0.0);
+    assert_eq!(report["roots"][0]["raw_candidates"], 5);
+    assert_eq!(report["roots"][0]["ignored"], 3);
+}
+
+#[test]
+fn a_brace_list_selects_both_extensions_and_a_pattern_matching_no_file_is_warned() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("a.ts"), "emitDomain('a');\n").expect("write");
+    std::fs::write(dir.path().join("b.tsx"), "emitDomain('b');\n").expect("write");
+    let config = dir.path().join("mesh-mcp.toml");
+    std::fs::write(
+        &config,
+        format!("{CONFIG}\n[[coverage.candidates]]\nregex = 'emitDomain\\('\nfile_pattern = \"*.{{ts,tsx}}\"\nreason = \"r\"\n\n[[coverage.candidates]]\nregex = 'emitDomain\\('\nfile_pattern = \"*.{{go,rs}}\"\nreason = \"r\"\n"),
+    )
+    .expect("write config");
+    let home = tempfile::tempdir().expect("home");
+    let out = run(home.path(), &config, &["--json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(report["raw_candidates"], 2);
+    assert_eq!(report["declared_candidates"][0]["added"], 2);
+    assert_eq!(report["declared_candidates"][1]["added"], 0);
+    let warnings = report["pattern_warnings"].as_array().expect("warnings");
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(
+        warnings[0],
+        "[[coverage.candidates]] `emitDomain\\(`: file_pattern `*.{go,rs}` matches no indexed file"
+    );
+}

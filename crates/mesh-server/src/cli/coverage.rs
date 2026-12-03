@@ -5,7 +5,7 @@
 
 use crate::coverage_scan::*;
 use crate::indexer::WorkspaceIndexer;
-use mesh_core::config::CoverageIgnore;
+use mesh_core::config::CoverageConfig;
 use mesh_core::config_values::mask_placeholder_defaults;
 use mesh_core::member_consts::name_is_printable;
 use serde::Serialize;
@@ -47,6 +47,22 @@ struct RootReport {
     distinct_topics: usize,
     /// `None` with no candidate: nothing to compare.
     coverage: Option<f64>,
+    /// Before the ignores of `[coverage]`: what the scan found in this root.
+    raw_candidates: usize,
+    raw_coverage: Option<f64>,
+    ignored: usize,
+}
+
+/// One `[[coverage.candidates]]` row and what it added.
+#[derive(Debug, Serialize)]
+struct DeclaredOut {
+    regex: String,
+    file_pattern: Option<String>,
+    reason: String,
+    /// Candidates only this row found (the built-in table did not).
+    added: usize,
+    /// Of those, how many the graph binds.
+    bound: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -86,11 +102,17 @@ struct Report {
     raw_bound: usize,
     raw_coverage: Option<f64>,
     ignored_count: usize,
+    /// Set when the ignores remove more than 30 % of the candidates.
+    ignored_warning: Option<String>,
     roots: Vec<RootReport>,
     unbound_total: usize,
     unbound_shown: usize,
     unbound: Vec<SiteOut>,
     ignored: Vec<IgnoredOut>,
+    ignore_rules: Vec<RuleOut>,
+    declared_candidates: Vec<DeclaredOut>,
+    /// A `file_pattern` that matches no indexed file.
+    pattern_warnings: Vec<String>,
     topic_warnings_total: usize,
     topic_warnings: Vec<TopicWarning>,
     graph_sites_outside_scan: usize,
@@ -114,13 +136,25 @@ fn build_report(
     candidates: &[Candidate],
     sites: &[GraphSite],
     root_names: &[String],
-    ignores: &[CoverageIgnore],
+    cov: &CoverageConfig,
     limit: usize,
     min: f64,
     tally: &ScanTally,
 ) -> Report {
     let bound = match_sites(candidates, sites);
-    let (is_ignored, ignored) = resolve_ignores(candidates, ignores);
+    let (mut is_ignored, ignored) = resolve_ignores(candidates, &cov.ignore);
+    let ignore_rules = resolve_rules(candidates, &mut is_ignored, &cov.ignore_rule);
+    let mut declared_candidates: Vec<DeclaredOut> = cov
+        .candidates
+        .iter()
+        .map(|c| DeclaredOut {
+            regex: c.regex.clone(),
+            file_pattern: c.file_pattern.clone(),
+            reason: c.reason.clone(),
+            added: 0,
+            bound: 0,
+        })
+        .collect();
 
     let mut roots: Vec<RootReport> = root_names
         .iter()
@@ -132,14 +166,27 @@ fn build_report(
             bound_heuristic: 0,
             distinct_topics: 0,
             coverage: None,
+            raw_candidates: 0,
+            raw_coverage: None,
+            ignored: 0,
         })
         .collect();
+    let mut root_raw_bound = vec![0usize; roots.len()];
     let mut root_topics: Vec<BTreeSet<&str>> = vec![BTreeSet::new(); roots.len()];
     let mut all_topics: BTreeSet<&str> = BTreeSet::new();
     let mut topic_sites: BTreeMap<&str, usize> = BTreeMap::new();
     let (mut counted, mut counted_bound, mut exact) = (0, 0, 0);
     let mut unbound_all = Vec::new();
     for (ci, c) in candidates.iter().enumerate() {
+        if let Some(r) = roots.get_mut(c.root) {
+            r.raw_candidates += 1;
+            r.ignored += usize::from(is_ignored[ci]);
+            root_raw_bound[c.root] += usize::from(bound[ci].is_some());
+        }
+        if let Some(d) = c.declared.and_then(|i| declared_candidates.get_mut(i)) {
+            d.added += 1;
+            d.bound += usize::from(bound[ci].is_some());
+        }
         if is_ignored[ci] {
             continue;
         }
@@ -170,8 +217,9 @@ fn build_report(
             }),
         }
     }
-    for (r, topics) in roots.iter_mut().zip(&root_topics) {
+    for ((r, topics), raw_bound) in roots.iter_mut().zip(&root_topics).zip(&root_raw_bound) {
         r.coverage = ratio(r.bound, r.candidates);
+        r.raw_coverage = ratio(*raw_bound, r.raw_candidates);
         r.distinct_topics = topics.len();
     }
     let mut shared: Vec<TopicWarning> = topic_sites
@@ -199,6 +247,16 @@ fn build_report(
     };
     let unbound_total = unbound_all.len();
     unbound_all.truncate(limit);
+    let ignored_count = candidates.len() - counted;
+    let raw_coverage = ratio(raw_bound, candidates.len());
+    let ignored_warning = too_many_ignored(ignored_count, candidates.len()).then(|| {
+        ignored_warning(
+            ignored_count,
+            candidates.len(),
+            raw_coverage,
+            "the number below",
+        )
+    });
     Report {
         min,
         status,
@@ -210,13 +268,17 @@ fn build_report(
         coverage,
         raw_candidates: candidates.len(),
         raw_bound,
-        raw_coverage: ratio(raw_bound, candidates.len()),
-        ignored_count: candidates.len() - counted,
+        raw_coverage,
+        ignored_count,
+        ignored_warning,
         roots,
         unbound_total,
         unbound_shown: unbound_all.len(),
         unbound: unbound_all,
         ignored,
+        ignore_rules,
+        declared_candidates,
+        pattern_warnings: Vec::new(),
         topic_warnings_total,
         topic_warnings: shared,
         graph_sites_outside_scan: matched_sites.iter().filter(|m| !**m).count(),
@@ -234,6 +296,9 @@ fn render(report: &Report) -> String {
         out,
         "Event coverage: publish/consume-like sites found in the source vs sites the graph binds"
     );
+    if let Some(w) = &report.ignored_warning {
+        let _ = writeln!(out, "WARNING: {w}");
+    }
     let line = |name: &str, c: usize, b: usize, e: usize, t: usize, cov: Option<f64>| {
         format!(
             "  {name:<40} candidates {c:>5}  bound {b:>5} ({e} exact, {} heuristic)  {t} distinct topics  coverage {}",
@@ -242,9 +307,19 @@ fn render(report: &Report) -> String {
         )
     };
     for r in &report.roots {
+        let raw = if r.ignored > 0 {
+            format!(
+                " (raw {} before {} ignored of {})",
+                percent(r.raw_coverage),
+                r.ignored,
+                r.raw_candidates
+            )
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             out,
-            "{}",
+            "{}{raw}",
             line(
                 &r.root,
                 r.candidates,
@@ -270,6 +345,9 @@ fn render(report: &Report) -> String {
         report.ignored_count,
         report.raw_candidates
     );
+    for w in &report.pattern_warnings {
+        let _ = writeln!(out, "warning: {w}");
+    }
     for w in &report.topic_warnings {
         let _ = writeln!(
             out,
@@ -307,6 +385,40 @@ fn render(report: &Report) -> String {
                 .as_ref()
                 .map_or(String::new(), |s| format!("  [stale, still counted: {s}]"));
             let _ = writeln!(out, "  {}:{}  reason: {}{stale}", i.path, i.line, i.reason);
+        }
+    }
+    if !report.ignore_rules.is_empty() {
+        let _ = writeln!(out, "\nIgnored by [[coverage.ignore_rule]]:");
+        for r in &report.ignore_rules {
+            let _ = writeln!(
+                out,
+                "  {} removed by rule: {}  [regex `{}`{}]",
+                r.removed,
+                r.reason,
+                r.regex,
+                r.file_pattern
+                    .as_ref()
+                    .map_or(String::new(), |f| format!(", file_pattern `{f}`"))
+            );
+        }
+    }
+    if !report.declared_candidates.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nDeclared by [[coverage.candidates]] (only add to the denominator):"
+        );
+        for d in &report.declared_candidates {
+            let _ = writeln!(
+                out,
+                "  +{} candidates ({} bound)  reason: {}  [regex `{}`{}]",
+                d.added,
+                d.bound,
+                d.reason,
+                d.regex,
+                d.file_pattern
+                    .as_ref()
+                    .map_or(String::new(), |f| format!(", file_pattern `{f}`"))
+            );
         }
     }
     let _ = writeln!(
@@ -395,17 +507,19 @@ impl CoverageCommand {
         let snapshot =
             WorkspaceIndexer::build_snapshot_from_files(&config, &roots, &files, None, None, None);
         let sites = graph_sites(&snapshot.contract_graph);
-        let (candidates, tally) = scan_files(&files, &roots, &base);
+        let declared = declared_rows(&config.coverage.candidates);
+        let (candidates, tally) = scan_files(&files, &roots, &base, &declared);
         let root_names: Vec<String> = roots.iter().map(|r| display_path(&base, r)).collect();
-        let report = build_report(
+        let mut report = build_report(
             &candidates,
             &sites,
             &root_names,
-            &config.coverage.ignore,
+            &config.coverage,
             limit,
             min,
             &tally,
         );
+        report.pattern_warnings = unmatched_file_patterns(&config, &files);
         if json {
             // Commandment 3 exemption: a CLI subcommand, never the JSON-RPC loop.
             let mut stdout = std::io::stdout();
@@ -421,6 +535,8 @@ impl CoverageCommand {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
+    use mesh_core::config::{Config, CoverageCandidate, CoverageIgnore, CoverageIgnoreRule};
+    use regex::Regex;
 
     fn lines(src: &str, lang: Lang) -> Vec<usize> {
         scan_source(src.as_bytes(), lang).into_keys().collect()
@@ -483,6 +599,7 @@ mod tests {
             file: PathBuf::from(format!("/w/{path}")),
             line,
             text: format!("call at {line}"),
+            declared: None,
         }
     }
 
@@ -500,7 +617,10 @@ mod tests {
             cands,
             sites,
             &["svc".to_string()],
-            ign,
+            &CoverageConfig {
+                ignore: ign.to_vec(),
+                ..CoverageConfig::default()
+            },
             50,
             0.9,
             &ScanTally::default(),
@@ -683,12 +803,162 @@ mod tests {
             &cands,
             &[],
             &["svc".to_string()],
-            &[],
+            &CoverageConfig::default(),
             2,
             0.9,
             &ScanTally::default(),
         );
         assert_eq!((r.unbound_total, r.unbound_shown), (5, 2));
         assert!(render(&r).contains("5 total, 2 shown"));
+    }
+
+    #[test]
+    fn noise_rows_drop_their_calls_and_keep_the_decoys() {
+        // Row 1, stream / process / socket lifecycle: dropped. Decoys: a domain event, and the
+        // lifecycle names that can carry a message (`connect`, `message`).
+        let src = "stream.on('data', f)\nproc.once(\"SIGTERM\", f)\nsock.on('close', f)\nbus.on('order.created', f)\nsock.on('message', f)\nsock.on('connect', f)\n";
+        assert_eq!(lines(src, Lang::JsTs), vec![4, 5, 6]);
+        // Row 2, BullMQ worker lifecycle: dropped. Decoy: a job event with a domain name.
+        let src = "worker.on('completed', f)\nworker.on('failed', f)\nqueue.on('stalled', f)\nbus.on('order.failed', f)\nbus.on('failed.order', f)\n";
+        assert_eq!(lines(src, Lang::JsTs), vec![4, 5]);
+        // Row 3, rxjs `.subscribe()` with no argument: dropped. Decoy: a subscribe with a topic.
+        let src = "obs$.subscribe()\nobs$.subscribe( )\nbus.subscribe('orders')\n";
+        assert_eq!(lines(src, Lang::JsTs), vec![3]);
+        // Row 4, a function or arrow observer after `.pipe(...)`: dropped. Decoys: the same
+        // arrow on a receiver that is not a pipe chain (a bus), and a pipe chain with a string.
+        let src = "src$.pipe(map(x => x)).subscribe(v => use(v))\nsrc$\n  .pipe(filter((a) => a), take(1))\n  .subscribe(async function (v) { use(v); })\nbus.subscribe(msg => handle(msg))\nsrc$.pipe(take(1)).subscribe('orders')\n";
+        assert_eq!(lines(src, Lang::JsTs), vec![5, 6]);
+        // The noise rows are JS and TS only: the same text in Python stays.
+        assert_eq!(lines("worker.on('failed', f)\n", Lang::Python), vec![1]);
+        // A lifecycle line that also publishes stays: the second call is its own match.
+        assert_eq!(
+            lines("stream.on('data', d => bus.publish(d))\n", Lang::JsTs),
+            vec![1]
+        );
+    }
+
+    #[test]
+    fn every_noise_row_compiles() {
+        assert_eq!(NOISE_COMPILED.len(), NOISE_ROWS.len());
+    }
+
+    fn declared(regex: &str) -> Vec<DeclaredRow> {
+        declared_rows(&[CoverageCandidate {
+            regex: regex.to_string(),
+            file_pattern: None,
+            reason: "own bus".to_string(),
+        }])
+    }
+
+    #[test]
+    fn a_declared_row_adds_candidates_after_masking_and_the_table_keeps_its_own() {
+        let src = "emitDomain('order.created', a);\n// emitDomain('commented', b);\nconst s = \"emitDomain(\";\nbus.publish(x); emitDomain('p', c);\n";
+        assert!(lines(src, Lang::JsTs) == vec![4]);
+        let rows = declared(r"\bemitDomain\s*\(");
+        let regexes: Vec<(usize, &Regex)> = rows.iter().map(|r| (r.idx, &r.re)).collect();
+        let found = scan_source_with(src.as_bytes(), Lang::JsTs, clip, &regexes);
+        let by_line: Vec<(usize, Option<usize>)> =
+            found.iter().map(|(l, (_, d))| (*l, *d)).collect();
+        // Line 4 is found by the table first: it is not credited to the declared row.
+        assert_eq!(by_line, vec![(1, Some(0)), (4, None)]);
+    }
+
+    #[test]
+    fn ignore_rules_count_what_they_remove_and_never_count_a_candidate_twice() {
+        let mut cands: Vec<Candidate> = (0..5).map(|i| cand("a.ts", i * 10)).collect();
+        for c in &mut cands[..3] {
+            c.text = "audit.publish(x)".to_string();
+        }
+        let rule = |regex: &str, fp: Option<&str>, reason: &str| CoverageIgnoreRule {
+            regex: regex.to_string(),
+            file_pattern: fp.map(str::to_string),
+            reason: reason.to_string(),
+        };
+        let cov = CoverageConfig {
+            ignore: vec![],
+            candidates: vec![],
+            ignore_rule: vec![
+                rule("audit", None, "audit log"),
+                rule("audit", None, "again"),
+                rule("call", Some("*.go"), "wrong files"),
+            ],
+        };
+        let r = build_report(
+            &cands,
+            &[],
+            &["svc".to_string()],
+            &cov,
+            50,
+            0.9,
+            &ScanTally::default(),
+        );
+        let removed: Vec<usize> = r.ignore_rules.iter().map(|x| x.removed).collect();
+        assert_eq!(removed, vec![3, 0, 0]);
+        assert_eq!((r.candidates, r.ignored_count), (2, 3));
+        let text = render(&r);
+        assert!(text.contains("3 removed by rule: audit log"), "{text}");
+        assert!(text.contains("0 removed by rule: wrong files"), "{text}");
+        // 3 of 5 is above 30 %: the loud line, with the raw coverage (nothing binds: 0.0 %).
+        assert_eq!(
+            r.ignored_warning.as_deref(),
+            Some("3 of 5 candidates ignored: the number below rests on them; raw coverage 0.0 %")
+        );
+        assert!(
+            text.contains("WARNING: 3 of 5 candidates ignored"),
+            "{text}"
+        );
+        assert!(text.contains("(raw 0.0 % before 3 ignored of 5)"), "{text}");
+    }
+
+    #[test]
+    fn thirty_percent_exactly_is_not_loud_and_declared_rows_are_listed_with_their_count() {
+        let mut cands: Vec<Candidate> = (0..10).map(|i| cand("a.ts", i * 10)).collect();
+        for c in &mut cands[..3] {
+            c.text = "audit.publish(x)".to_string();
+        }
+        cands[9].declared = Some(0);
+        let cov = CoverageConfig {
+            ignore: vec![],
+            candidates: vec![CoverageCandidate {
+                regex: "emitDomain".to_string(),
+                file_pattern: Some("*.ts".to_string()),
+                reason: "own bus".to_string(),
+            }],
+            ignore_rule: vec![CoverageIgnoreRule {
+                regex: "audit".to_string(),
+                file_pattern: None,
+                reason: "audit log".to_string(),
+            }],
+        };
+        let r = build_report(
+            &cands,
+            &[site("a.ts", 90)],
+            &["svc".to_string()],
+            &cov,
+            50,
+            0.9,
+            &ScanTally::default(),
+        );
+        assert_eq!(r.ignored_warning, None);
+        let text = render(&r);
+        assert!(!text.contains("WARNING"), "{text}");
+        assert!(
+            text.contains("+1 candidates (1 bound)  reason: own bus  [regex `emitDomain`, file_pattern `*.ts`]"),
+            "{text}"
+        );
+        assert_eq!(r.declared_candidates[0].added, 1);
+    }
+
+    #[test]
+    fn a_pattern_with_no_matching_file_is_warned_and_brace_lists_match() {
+        let config = Config::load_from_str(
+            "[workspace]\nname = \"w\"\nroots = [\".\"]\n[[coverage.candidates]]\nregex = 'x'\nfile_pattern = \"*.{ts,tsx}\"\nreason = \"r\"\n[[coverage.candidates]]\nregex = 'y'\nfile_pattern = \"*.{go,rs}\"\nreason = \"r\"\n[[coverage.ignore_rule]]\nregex = 'z'\nfile_pattern = \"*.kt, *.tsx\"\nreason = \"r\"\n",
+        )
+        .expect("config");
+        let files = [(0, PathBuf::from("/w/ui/button.tsx"))];
+        assert_eq!(
+            unmatched_file_patterns(&config, &files),
+            vec!["[[coverage.candidates]] `y`: file_pattern `*.{go,rs}` matches no indexed file"]
+        );
     }
 }
