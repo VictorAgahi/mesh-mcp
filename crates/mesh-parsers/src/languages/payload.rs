@@ -1627,12 +1627,22 @@ mod tests {
         let (fs, fj) = (ts(&s), java(&j));
         let took = t0.elapsed();
         assert_eq!((fs.sites.len(), fj.sites.len()), (512, 512));
-        // `a0` is a parameter of the outermost of the 2,000 arrows: beyond the climb cap.
-        assert_eq!(
-            fs.sites.last().map(|x| &x.shape),
-            Some(&PayloadShape::Untyped)
-        );
         assert!(took < std::time::Duration::from_secs(10), "took {took:?}");
+    }
+
+    /// A lookup climbs at most `MAX_SCOPE_CLIMB` enclosing scopes.
+    #[test]
+    fn a_declaration_beyond_the_climb_cap_stays_unresolved() {
+        let nested = |d: usize| {
+            let mut s = String::from("const f = (o: P) =>\n");
+            for i in 1..d {
+                s.push_str(&format!("a{i} =>\n"));
+            }
+            s.push_str("t.emit('a', o);\n");
+            ts(&s).sites[0].shape.clone()
+        };
+        assert_eq!(nested(MAX_SCOPE_CLIMB), named("P"));
+        assert_eq!(nested(MAX_SCOPE_CLIMB + 1), PayloadShape::Untyped);
     }
 
     #[test]
