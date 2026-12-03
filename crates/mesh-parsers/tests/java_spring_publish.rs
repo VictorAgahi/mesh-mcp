@@ -187,11 +187,13 @@ fn with_template(members: &str) -> String {
 #[test]
 fn a_self_referential_or_cyclic_local_terminates_and_names_nothing() {
     for members in [
-        "String y = \"field\";\n  void m() { String x = y; template.send(x, \"v\"); { String y = x; } }",
         "void m() { String a = a; template.send(a, \"v\"); }",
         "void m() { String x = y; String y = x; template.send(x, \"v\"); }",
     ] {
-        assert!(producers(&file("", &with_template(members))).is_empty(), "{members}");
+        assert!(
+            producers(&file("", &with_template(members))).is_empty(),
+            "{members}"
+        );
     }
 }
 
@@ -276,11 +278,17 @@ fn a_field_bound_at_runtime_is_not_its_initializer() {
 }
 
 #[test]
-fn a_local_declared_twice_in_a_method_names_nothing() {
-    let code = with_template(
+fn a_local_declared_twice_in_view_names_nothing() {
+    // Sibling blocks: each name is in view only in its own block.
+    let siblings = with_template(
         "  void m(boolean b) { if (b) { String t = \"a.topic\"; } else { String t = \"b.topic\"; template.send(t, \"v\"); } }",
     );
-    assert!(producers(&file("", &code)).is_empty());
+    assert_eq!(producers(&file("", &siblings)), vec!["b.topic"]);
+    // A nested block declaring the name again while the outer one is in view: ambiguous.
+    let nested = with_template(
+        "  void m() { String t = \"a.topic\"; { String t = \"b.topic\"; template.send(t, \"v\"); } }",
+    );
+    assert!(producers(&file("", &nested)).is_empty());
 }
 
 #[test]
@@ -346,4 +354,300 @@ fn only_a_comment_that_is_all_annotations_disables_a_class() {
     ] {
         assert!(consumers(&file(header, listener)).is_empty(), "{header:?}");
     }
+}
+
+// ---- ticket 78: block scoping of locals, @Value in anonymous classes, the dead-letter cap ----
+
+/// A local is the variable only where it is in scope: a same-named local of a sibling block, or
+/// one declared after the call, does not hide the field.
+#[test]
+fn a_local_out_of_scope_does_not_hide_the_field() {
+    let sibling = with_template(
+        "  String topic = \"field.topic\";\n  void m(boolean b) { if (b) { String topic = \"other.topic\"; } else { template.send(topic, \"v\"); } }",
+    );
+    assert_eq!(
+        producers(&file("", &sibling)),
+        vec!["field.topic"],
+        "sibling block"
+    );
+    let later = with_template(
+        "  String topic = \"field.topic\";\n  void m() { template.send(topic, \"v\"); String topic = \"later.topic\"; }",
+    );
+    assert_eq!(
+        producers(&file("", &later)),
+        vec!["field.topic"],
+        "declared after the call"
+    );
+    let loop_var = with_template(
+        "  String topic = \"field.topic\";\n  void m(java.util.List<String> l) { for (String topic : l) { } template.send(topic, \"v\"); }",
+    );
+    assert_eq!(
+        producers(&file("", &loop_var)),
+        vec!["field.topic"],
+        "after the loop"
+    );
+    // The cyclic local of an earlier ticket: `x` reads the field `y`, a later nested `y` is not it.
+    let nested_later = with_template(
+        "  String y = \"field.y\";\n  void m() { String x = y; template.send(x, \"v\"); { String y = x; } }",
+    );
+    assert_eq!(
+        producers(&file("", &nested_later)),
+        vec!["field.y"],
+        "later nested local"
+    );
+}
+
+/// Decoys: where the local is in scope it still hides the field, and a local that cannot be
+/// pinned names nothing (never the field's value).
+#[test]
+fn a_local_in_scope_still_hides_the_field() {
+    let own_block = with_template(
+        "  String topic = \"field.topic\";\n  void m(boolean b) { if (b) { String topic = \"local.topic\"; template.send(topic, \"v\"); } }",
+    );
+    assert_eq!(
+        producers(&file("", &own_block)),
+        vec!["local.topic"],
+        "own block"
+    );
+    let nested = with_template(
+        "  String topic = \"field.topic\";\n  void m(String p) { String topic = p; { template.send(topic, \"v\"); } }",
+    );
+    assert!(
+        producers(&file("", &nested)).is_empty(),
+        "outer block local, no literal"
+    );
+    let param = with_template(
+        "  String topic = \"field.topic\";\n  void m(String topic) { template.send(topic, \"v\"); }",
+    );
+    assert!(producers(&file("", &param)).is_empty(), "parameter");
+    let loop_body = with_template(
+        "  String topic = \"field.topic\";\n  void m(java.util.List<String> l) { for (String topic : l) { template.send(topic, \"v\"); } }",
+    );
+    assert!(producers(&file("", &loop_body)).is_empty(), "loop variable");
+    let catch_param = with_template(
+        "  String topic = \"field.topic\";\n  void m() { try { run(); } catch (RuntimeException topic) { template.send(topic, \"v\"); } }",
+    );
+    assert!(
+        producers(&file("", &catch_param)).is_empty(),
+        "catch parameter"
+    );
+}
+
+#[test]
+fn a_value_field_read_in_an_anonymous_class_of_a_field_initializer_is_found() {
+    let code = with_template(
+        "  @Value(\"${orders.topic}\") String topic;\n  Runnable r = new Runnable() { public void run() { template.send(topic, \"v\"); } };",
+    );
+    assert_eq!(producers(&file("", &code)), vec!["${orders.topic}"]);
+}
+
+#[test]
+fn an_anonymous_class_member_that_shadows_the_value_field_names_nothing() {
+    let own_field = with_template(
+        "  @Value(\"${orders.topic}\") String topic;\n  Runnable r = new Runnable() { String topic = \"anon.topic\"; public void run() { template.send(topic, \"v\"); } };",
+    );
+    assert!(producers(&file("", &own_field)).is_empty(), "own field");
+    let param = with_template(
+        "  @Value(\"${orders.topic}\") String topic;\n  Consumer<String> c = new Consumer<String>() { public void accept(String topic) { template.send(topic, \"v\"); } };",
+    );
+    assert!(producers(&file("", &param)).is_empty(), "parameter");
+    // A plain field of the outer class stays unread from an anonymous class.
+    let plain = with_template(
+        "  String topic = \"outer.topic\";\n  Runnable r = new Runnable() { public void run() { template.send(topic, \"v\"); } };",
+    );
+    assert!(producers(&file("", &plain)).is_empty(), "plain field");
+}
+
+fn recoverer_after(statements: usize) -> String {
+    let filler: String = (0..statements)
+        .map(|i| format!("    audit(\"s{i}\", {i});\n"))
+        .collect();
+    let body = format!(
+        "  @Value(\"${{topics.dlt}}\") private String dlt;\n  @Autowired KafkaTemplate template;\n  public DeadLetterPublishingRecoverer recoverer() {{\n{filler}    return new DeadLetterPublishingRecoverer(template, (r, e) -> new TopicPartition(dlt, r.partition()));\n  }}"
+    );
+    file("@Configuration\n", &body)
+}
+
+/// The 4,096-node walk of a method for its recoverers stops silently no more: the file is counted
+/// in `jvm_brokers_capped` (`IndexHealth::files_jvm_brokers_capped`).
+#[test]
+fn a_dead_letter_walk_cut_by_the_node_cap_is_counted() {
+    let big = extract(&recoverer_after(1200));
+    assert!(big.jvm_brokers_capped, "cut walk must be counted");
+    assert!(
+        big.producers.is_empty(),
+        "the destination past the cap is not claimed"
+    );
+    let small = extract(&recoverer_after(20));
+    assert!(
+        !small.jvm_brokers_capped,
+        "a walk that finishes is not counted"
+    );
+    assert_eq!(
+        small
+            .producers
+            .iter()
+            .map(|(_, t)| t.to_string())
+            .collect::<Vec<_>>(),
+        vec!["${topics.dlt}"]
+    );
+}
+
+/// Hostile shapes: a file at the size guard whose one method redeclares a field's name in
+/// thousands of sibling blocks, and blocks nested to the depth guard on a 2 MB stack. Both
+/// finish in bounded time and never name the field's value for a shadowed read.
+#[test]
+fn hostile_scope_shapes_stay_bounded() {
+    let blocks: String = (0..12_300)
+        .map(|_| "    { String topic = \"local.x\"; }\n".to_string())
+        .collect();
+    let body = with_template(&format!(
+        "  String topic = \"field.topic\";\n  void m() {{\n    template.send(topic, \"v\");\n{blocks}  }}"
+    ));
+    let code = file("", &body);
+    assert!(code.len() > 380_000, "probe is {} bytes", code.len());
+    let started = std::time::Instant::now();
+    let found = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || producers(&code))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(found, vec!["field.topic"]);
+
+    let depth = 55;
+    let open = "{ ".repeat(depth);
+    let close = "} ".repeat(depth);
+    let nested = with_template(&format!(
+        "  String topic = \"field.topic\";\n  void m() {{ template.send(topic, \"w\"); {open} String topic = \"deep.local\"; template.send(topic, \"v\"); {close} }}"
+    ));
+    let code = file("", &nested);
+    let found = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || producers(&code))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(found, vec!["field.topic"]);
+}
+
+const VALUE_T: &str = "  @Value(\"${orders.topic}\") String topic;\n";
+
+/// Review round 1, item 1: a parameter, local or lambda parameter around the anonymous class
+/// hides the outer `@Value` field from the class's members.
+#[test]
+fn a_name_the_enclosing_method_or_lambda_declares_hides_the_value_field_from_an_anonymous_class() {
+    let param = with_template(&format!(
+        "{VALUE_T}  void m(final String topic) {{ Runnable r = new Runnable() {{ public void run() {{ template.send(topic, \"v\"); }} }}; }}"
+    ));
+    assert!(producers(&file("", &param)).is_empty(), "method parameter");
+    let local = with_template(&format!(
+        "{VALUE_T}  void m() {{ final String topic = \"local.topic\"; Runnable r = new Runnable() {{ public void run() {{ template.send(topic, \"v\"); }} }}; }}"
+    ));
+    assert_eq!(
+        producers(&file("", &local)),
+        vec!["local.topic"],
+        "method local, never the field"
+    );
+    let lambda = with_template(&format!(
+        "{VALUE_T}  java.util.function.Consumer<String> c = topic -> new Thread(new Runnable() {{ public void run() {{ template.send(topic, \"v\"); }} }}).start();"
+    ));
+    assert!(producers(&file("", &lambda)).is_empty(), "lambda parameter");
+    let ctor = with_template(&format!(
+        "{VALUE_T}  C(String topic) {{ Runnable r = new Runnable() {{ public void run() {{ template.send(topic, \"v\"); }} }}; }}"
+    ));
+    assert!(
+        producers(&file("", &ctor)).is_empty(),
+        "constructor parameter"
+    );
+    // Decoys: a name the enclosing method does not declare, or declares after the class, is the field.
+    let other = with_template(&format!(
+        "{VALUE_T}  void m(String other) {{ Runnable r = new Runnable() {{ public void run() {{ template.send(topic, \"v\"); }} }}; }}"
+    ));
+    // The outer method and the anonymous class's member both carry the site.
+    assert_eq!(
+        producers(&file("", &other)),
+        vec!["${orders.topic}", "${orders.topic}"],
+        "unrelated parameter"
+    );
+    let after = with_template(&format!(
+        "{VALUE_T}  void m() {{ Runnable r = new Runnable() {{ public void run() {{ template.send(topic, \"v\"); }} }}; String topic = \"later\"; }}"
+    ));
+    assert_eq!(
+        producers(&file("", &after)),
+        vec!["${orders.topic}", "${orders.topic}"],
+        "declared after the class"
+    );
+}
+
+/// Review round 1, item 2: a local declared in one `case` group is in scope in the next.
+#[test]
+fn a_local_of_an_earlier_switch_group_is_in_scope_in_a_later_one() {
+    let code = with_template(
+        "  @Value(\"${orders.topic}\") String t;\n  void m(int k) { switch (k) { case 1: String t = \"a\"; break; case 2: t = \"b\"; template.send(t, \"v\"); } }",
+    );
+    assert!(producers(&file("", &code)).is_empty(), "later group");
+    // Decoy: a local of a block inside one group does not reach the next group.
+    let block = with_template(
+        "  @Value(\"${orders.topic}\") String t;\n  void m(int k) { switch (k) { case 1: { String t = \"a\"; break; } case 2: template.send(t, \"v\"); } }",
+    );
+    assert_eq!(
+        producers(&file("", &block)),
+        vec!["${orders.topic}"],
+        "block in a group"
+    );
+}
+
+/// Review round 1, item 3: a pattern variable is scoped to its block, not to the `for` it sits in.
+#[test]
+fn a_pattern_variable_of_a_for_condition_hides_the_field_after_the_loop() {
+    let code = with_template(
+        "  String s = \"field.s\";\n  void m(Object o) { for (; !(o instanceof String s); ) { break; } template.send(s, \"v\"); }",
+    );
+    assert!(producers(&file("", &code)).is_empty(), "after the loop");
+    // Decoy: the same name in another method is not in view.
+    let other = with_template(
+        "  String s = \"field.s\";\n  void a(Object o) { if (o instanceof String s) { } }\n  void m() { template.send(s, \"v\"); }",
+    );
+    assert_eq!(
+        producers(&file("", &other)),
+        vec!["field.s"],
+        "other method"
+    );
+}
+
+/// Review round 1, item 4: only a cut method that mentions the recoverer is counted.
+#[test]
+fn a_big_method_without_a_recoverer_is_not_counted_as_a_cut_search() {
+    let filler: String = (0..1200)
+        .map(|i| format!("    audit(\"s{i}\", {i});\n"))
+        .collect();
+    let body = format!(
+        "  @Autowired KafkaTemplate template;\n  void big() {{\n{filler}  }}\n  public DeadLetterPublishingRecoverer recoverer() {{ return new DeadLetterPublishingRecoverer(template); }}"
+    );
+    let fi = extract(&file("@Configuration\n", &body));
+    assert!(!fi.jvm_brokers_capped);
+}
+
+/// Many anonymous classes in one method read their enclosing method's facts once, not each.
+#[test]
+fn many_anonymous_classes_in_one_method_stay_bounded() {
+    let anon: String = (0..1500)
+        .map(|_| "    new Runnable() { public void run() { template.send(topic, \"v\"); } };\n")
+        .collect();
+    let body = with_template(&format!("{VALUE_T}  void m(String other) {{\n{anon}  }}"));
+    let started = std::time::Instant::now();
+    let found = producers(&file("", &body));
+    assert_eq!(found.len(), 1501);
+    assert!(found.iter().all(|t| t == "${orders.topic}"));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
 }
