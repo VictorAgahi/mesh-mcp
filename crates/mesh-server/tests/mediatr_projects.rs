@@ -212,7 +212,10 @@ fn a_handler_in_another_project_of_the_repository_binds_the_convention_and_a_rel
     WorkspaceIndexer::reload_paths(&state, &[root.join("App/Handler.cs")]);
     assert_eq!(
         rows(&state),
-        ["App/Handler.cs sub orderpaid", "Domain/Order.cs pub orderplaced"]
+        [
+            "App/Handler.cs sub orderpaid",
+            "Domain/Order.cs pub orderplaced"
+        ]
     );
 
     std::fs::remove_file(root.join("App/Handler.cs")).unwrap();
