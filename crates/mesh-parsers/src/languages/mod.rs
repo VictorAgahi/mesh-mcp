@@ -9,6 +9,7 @@ mod go_calls;
 mod inproc_java;
 pub mod java;
 mod java_calls;
+mod java_topics;
 mod js_frameworks;
 mod jvm_brokers;
 pub mod kotlin;

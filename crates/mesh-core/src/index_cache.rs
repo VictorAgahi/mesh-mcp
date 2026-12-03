@@ -170,7 +170,8 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// v40: no topic for an email address, a generic Python `send` / `publish` without a broker import, or a Spring lifecycle event (L18, L19).
 /// v41: the legacy Spring Cloud Stream `source.output().send(..)` producer on a `Source` / `Processor` (ticket 73); the same ticket changed `is_test_path` (a directory under `src/main/<jvm source root>/` is production).
 /// v42: Python `CFG["section"]["key"]` topics read from a `configparser` mapping are the placeholder `${section.key}` (ticket 71); `.ini` files are read as configuration values.
-const SCHEMA_VERSION: u8 = 42;
+/// v43: Spring Kafka `send(record)` through a same-class helper, `DeadLetterPublishingRecoverer` destinations, and no site for a class whose stereotype is commented out (ticket 72).
+const SCHEMA_VERSION: u8 = 43;
 
 /// How long a cache statement waits for another connection's lock (other processes of the
 /// same workspace share the database) before failing with `SQLITE_BUSY`.

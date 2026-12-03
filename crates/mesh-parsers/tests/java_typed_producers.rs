@@ -190,9 +190,25 @@ fn a_dynamic_topic_is_unresolved_never_guessed() {
          \x20 void a(String t) { template.send(t, \"x\"); }\n\
          \x20 void b(String s) { template.send(\"prefix.\" + s, \"x\"); }\n\
          \x20 void c() { template.send(topicOf(), \"x\"); }\n\
-         \x20 void d() { template.send(CONST, \"x\"); logger.info(\"later.string\"); }",
+         \x20 void d() { logger.info(\"later.string\"); }",
     );
     assert!(topics(&code).is_empty());
+}
+
+/// Ticket 72: a `static final` string of the class is a topic the call writes (it was read as
+/// nothing before); one reassigned or declared twice still is not.
+#[test]
+fn a_string_constant_of_the_class_is_the_topic() {
+    let code = class(
+        "  private KafkaTemplate<String, String> template;\n  private static final String CONST = \"const.topic\";\n\
+         \x20 void d() { template.send(CONST, \"x\"); logger.info(\"later.string\"); }",
+    );
+    assert_eq!(topics(&code), vec!["const.topic"]);
+    let twice = class(
+        "  private KafkaTemplate<String, String> template;\n  String t = \"a.topic\";\n  String t = \"b.topic\";\n\
+         \x20 void d() { template.send(t, \"x\"); }",
+    );
+    assert!(topics(&twice).is_empty());
 }
 
 // ---- placeholders ------------------------------------------------------------------------

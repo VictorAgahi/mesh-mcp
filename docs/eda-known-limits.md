@@ -55,7 +55,7 @@ Columns: lost = truth sites not found, anchor = one site to open (`repo:path:lin
 | L14 | NestJS events raised by `this.apply(new X)` inside aggregate models | 2 | nest-cqrs-example:src/heroes/models/hero.model.ts:12 | partly read | not needed | read `apply(new X)` in aggregate classes as producers | S |
 | L15 | Redis pub/sub with a variable channel; `bus.handle(cmd)` with a variable | 2 | cosmicpython-code:src/allocation/adapters/redis_eventpublisher.py:16 | not read | not tried | variable-channel resolution through same-file constants | S |
 | L17 | Kafka producer wrapper classes with a custom type (`KafkaMessageSender kafkaSender`): read by variable name before T21, not read since | n/a (no truth site in the 16 repos) | none in the corpus (reported by the T21 worker) | not read | not tried | recognise project wrapper types by a declared pattern or by a `KafkaTemplate` field inside the wrapper | S |
-| L16 | Topic names behind constants, env vars or runtime-built strings (any language) | cross-cutting | eventuate-customers-and-orders:.../CustomerServiceProxy.java:16 (`CHANNEL`) | reported as unresolved | n/a | cross-file constant resolution for Java/C#/Go (TS has it) | L |
+| L16 | Topic names behind constants of another file, env vars or runtime-built strings (any language; a same-file constant or field of a Java Kafka call is read since ticket 72) | cross-cutting | eventuate-customers-and-orders:.../CustomerServiceProxy.java:16 (`CHANNEL`) | reported as unresolved | n/a | cross-file constant resolution for Java/C#/Go (TS has it) | L |
 
 Mesh-side precision defects found by the benchmark (sites mesh-mcp reports that the truth does not contain):
 

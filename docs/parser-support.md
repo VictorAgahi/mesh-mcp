@@ -137,20 +137,38 @@ another type hides a field of that name. A variable declared with any other type
 named `kafkaTemplate` (a `RabbitTemplate` is read as RabbitMQ, 3.7). Only a receiver the file does not declare
 (inherited from a superclass) or declares without an explicit type (`var x = factory.make()`, a lambda parameter) falls
 back to the earlier rule: its name contains "kafka". The topic is the first argument: a string literal,
-`new ProducerRecord<>("t", ..)` with a literal first argument, or an `@Value("${a.b}")` field or parameter; a variable,
-constant, concatenation or method result stays unresolved. One producer per method (the first topic found), and a
-`send` in a constructor belongs to its class. Comments and strings are not call sites. A placeholder default that is
-not a plain name is dropped like any other (section 3.6); a plain default stays the weak fallback of the key.
+`new ProducerRecord<>("t", ..)` with a literal first argument, or an `@Value("${a.b}")` field or parameter, and
+since ticket 72 also what the file pins to one literal: a string field or constant of the class that nothing in the
+class assigns (not on a `@ConfigurationProperties`, `@Setter` or `@Data` class unless `final`, and not a field
+carrying `@Value`, `@Autowired`, `@Inject` or `@Resource`), a local of the method declared once with an initializer and
+assigned nowhere, and the topic a same-class helper returns (`send(buildRecord(k, v, topic))`, `String norm(String t)
+{ return t; }`: same name and arity, a helper that assigns the parameter names nothing, two helpers deep at most).
+A bare name that a parameter, a lambda parameter, a pattern variable or a second declaration of the method hides is that
+variable; a member of an anonymous class does not see the fields of the enclosing class; a variable the file does not
+pin, a concatenation, a method result on another object or a constant of another file stays unresolved. One producer per
+method for `send` (the first topic found; every dead-letter destination is its own), and a `send` in a constructor belongs to its class. Comments and strings are not call
+sites. A placeholder default that is not a plain name is dropped like any other (section 3.6); a plain default stays the
+weak fallback of the key.
+Spring Kafka dead-letter routing: in a file that names `DeadLetterPublishingRecoverer` and spring-kafka's `listener`
+package, every `new TopicPartition(topic, ..)` inside the arguments of `new DeadLetterPublishingRecoverer(..)` (the
+destination resolver) is a producer of the method that builds it, the topic read as above (a retry / dead-letter topic
+injected with `@Value("${topics.dlt}")` resolves against the configuration). The one-argument form, which routes to
+`<topic>.DLT` at runtime, names nothing.
+A Kafka listener or send in a class whose bean stereotype is commented out (`//@Component`, `/* @Service */`, a comment
+that is nothing but annotations) is not a site, unless the class carries a live annotation the rule does not know
+(`@Named`, a custom annotation): only Lombok and a few inert annotations are ignored. The gate covers Kafka sites only; a
+`@RabbitListener` in such a class is still read.
 Limits: a receiver whose type comes from another file (an inherited field, a getter result, a wrapper class such as
-`KafkaMessageSender`) is not typed; a `ProducerRecord` built in a local variable is not followed; kafka-clients'
-`Producer` needs a real import (the name is too common to trust without one).
+`KafkaMessageSender`) is not typed; a recoverer built in a field initializer or with a method-reference resolver is not
+read; a field another class assigns is still read as its literal; a method or class walk past 200,000 nodes leaves its names unresolved, and the recoverer search stops at 4,096 nodes
+without a counter; kafka-clients' `Producer` needs a real import (the name is too common to trust without one).
 
 **You will not get:** Spring Cloud Stream (including `StreamBridge`), ActiveMQ / Artemis native clients, Kinesis,
 EventBridge, Pulsar or Service Bus; Feign / RestTemplate / WebClient links to routes; WebFlux
-functional routes; a Kafka topic given as a constant or enum (the other brokers of 3.7 do read a
+functional routes; a Kafka topic given as an enum or a constant of another file (the other brokers of 3.7 do read a
 constant of the same file).
 
-Stops: the Kafka extractor has no constant propagation (a topic built in code is not resolved; use
+Stops: the Kafka extractor follows only the same-file literals above (a topic built in code or taken from another file is not resolved; use
 Spring properties), and it reads only the Kafka, HTTP, in-process and 3.7 idioms named above. `@Value` is read by
 field or parameter name inside the declaring class (nested type declarations are not part of it;
 a parameter or local of the same name hides the field, `this.name` is the field); `@ConfigurationProperties` classes, SpEL
