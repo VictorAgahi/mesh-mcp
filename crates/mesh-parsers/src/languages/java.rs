@@ -1,5 +1,6 @@
 use super::java_topics::{annotation_names, ClassFacts, MethodFacts, TopicScope};
 use mesh_core::{CompactStr, ContractNode, FilePath, NodeKind, RepoId};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -56,6 +57,18 @@ impl JavaExtractor {
         repo_id: RepoId,
         tree: &Tree,
     ) -> ExtractedRelations {
+        Self::extract_relations_capped(file_path, content, repo_id, tree).0
+    }
+
+    /// [`Self::extract_relations`], and whether a bounded walk of the file stopped short (the
+    /// dead-letter destination search of a method): the caller counts the file in
+    /// `IndexHealth::files_jvm_brokers_capped`.
+    pub fn extract_relations_capped(
+        file_path: &Path,
+        content: &str,
+        repo_id: RepoId,
+        tree: &Tree,
+    ) -> (ExtractedRelations, bool) {
         let file_path: FilePath = Arc::from(file_path);
         let mut nodes = Vec::new();
         let mut producers = Vec::new();
@@ -69,6 +82,7 @@ impl JavaExtractor {
         // `new DeadLetterPublishingRecoverer(..)` of spring-kafka's `listener` package.
         let dead_letters = content.contains("DeadLetterPublishingRecoverer")
             && content.contains("org.springframework.kafka.listener");
+        let walk_cut = Cell::new(false);
         let mut class_facts = HashMap::new();
         if !kafka_sends.is_empty() || dead_letters {
             Self::collect_class_facts(root, source_bytes, &mut class_facts);
@@ -87,6 +101,7 @@ impl JavaExtractor {
             &class_facts,
             &kafka_sends,
             dead_letters,
+            &walk_cut,
             None,
             0,
         );
@@ -109,7 +124,7 @@ impl JavaExtractor {
             }
         }
 
-        (nodes, dependencies, producers, rpc_calls)
+        ((nodes, dependencies, producers, rpc_calls), walk_cut.get())
     }
 
     /// Walks the tree collecting `import_declaration` nodes into
@@ -221,25 +236,35 @@ impl JavaExtractor {
         class_facts: &HashMap<usize, ClassFacts<'t>>,
         sends: &HashSet<(usize, usize)>,
         dead_letters: bool,
+        walk_cut: &Cell<bool>,
     ) -> Vec<String> {
         if sends.is_empty() && !dead_letters {
             return Vec::new();
         }
         let class = Self::enclosing_class(decl);
-        let no_fields = HashMap::new();
+        // In an anonymous class the outer class's `@Value` fields are still read, except the
+        // names the anonymous class declares itself. shortcut: a field the anonymous class
+        // inherits from its supertype is not seen, upgrade to a supertype lookup if that shows up.
+        let (outer, shadowed) = match class {
+            Some(c) => (Some(c), HashSet::new()),
+            None => Self::outer_class_of_anonymous(decl, source),
+        };
+        let mut visible: HashMap<String, String> = outer
+            .and_then(|c| value_fields.get(&c.id()))
+            .cloned()
+            .unwrap_or_default();
+        visible.retain(|name, _| !shadowed.contains(name));
         let method = MethodFacts::of(decl, source);
         let scope = TopicScope {
             source,
             method: &method,
             class: class.and_then(|c| class_facts.get(&c.id())),
-            fields: class
-                .and_then(|c| value_fields.get(&c.id()))
-                .unwrap_or(&no_fields),
+            fields: &visible,
         };
         let mut out: Vec<String> = Vec::new();
         out.extend(Self::kafka_producer_topic(decl, sends, &scope));
         if dead_letters {
-            out.extend(Self::dead_letter_topics(decl, &scope));
+            out.extend(Self::dead_letter_topics(decl, &scope, walk_cut));
         }
         out.sort();
         out.dedup();
@@ -280,7 +305,14 @@ impl JavaExtractor {
     /// publish to: every `new TopicPartition(topic, ...)` its arguments write (the destination
     /// resolver lambda), the topic read like a `send` topic. The one-argument form routes to
     /// `<topic>.DLT` of the failed record at runtime and names nothing here.
-    fn dead_letter_topics<'t>(method: Node<'t>, scope: &TopicScope<'_, 't>) -> Vec<String> {
+    ///
+    /// The walk visits at most `MAX_NODES` nodes; a method that is cut sets `walk_cut` (the file is
+    /// counted in `IndexHealth::files_jvm_brokers_capped`), it is never read as having no recoverer.
+    fn dead_letter_topics<'t>(
+        method: Node<'t>,
+        scope: &TopicScope<'_, 't>,
+        walk_cut: &Cell<bool>,
+    ) -> Vec<String> {
         const MAX_NODES: usize = 4096;
         let source = scope.source;
         let mut out = Vec::new();
@@ -289,6 +321,7 @@ impl JavaExtractor {
         while let Some(n) = stack.pop() {
             seen += 1;
             if seen > MAX_NODES {
+                walk_cut.set(true);
                 break;
             }
             if n.kind() == "object_creation_expression"
@@ -298,6 +331,7 @@ impl JavaExtractor {
                 while let Some(m) = inner.pop() {
                     seen += 1;
                     if seen > MAX_NODES {
+                        walk_cut.set(true);
                         break;
                     }
                     if m.id() != n.id()
@@ -449,6 +483,7 @@ impl JavaExtractor {
         class_facts: &HashMap<usize, ClassFacts<'t>>,
         kafka_sends: &HashSet<(usize, usize)>,
         dead_letters: bool,
+        walk_cut: &Cell<bool>,
         enclosing_class_idx: Option<usize>,
         depth: usize,
     ) {
@@ -549,6 +584,7 @@ impl JavaExtractor {
                     class_facts,
                     kafka_sends,
                     dead_letters,
+                    walk_cut,
                 );
                 // A class whose stereotype is commented out is no bean: it has no sites.
                 let dead_class = (is_listener || !producer_topics.is_empty())
@@ -634,6 +670,7 @@ impl JavaExtractor {
                         class_facts,
                         kafka_sends,
                         dead_letters,
+                        walk_cut,
                     );
                     if !topics.is_empty() && !Self::in_disabled_bean(node, source) {
                         for topic in topics {
@@ -664,6 +701,7 @@ impl JavaExtractor {
                 class_facts,
                 kafka_sends,
                 dead_letters,
+                walk_cut,
                 child_enclosing_class_idx,
                 depth + 1,
             );
@@ -768,6 +806,48 @@ impl JavaExtractor {
             cur = n.parent();
         }
         None
+    }
+
+    /// For a node inside an anonymous class body (`new T() { .. }`): the class declaration around
+    /// that body, and the names of the fields the anonymous class bodies in between declare. None
+    /// when no class declaration surrounds it, or an enum constant body does.
+    fn outer_class_of_anonymous<'t>(
+        node: Node<'t>,
+        source: &[u8],
+    ) -> (Option<Node<'t>>, HashSet<String>) {
+        let mut shadowed = HashSet::new();
+        let mut cur = node.parent();
+        while let Some(n) = cur {
+            if matches!(n.kind(), "class_declaration" | "record_declaration") {
+                return (Some(n), shadowed);
+            }
+            if n.kind() == "class_body" {
+                let owner = n.parent().map(|p| p.kind());
+                if owner == Some("enum_constant") {
+                    return (None, HashSet::new());
+                }
+                if owner != Some("object_creation_expression") {
+                    cur = n.parent();
+                    continue;
+                }
+                let mut cursor = n.walk();
+                for field in n
+                    .named_children(&mut cursor)
+                    .filter(|m| m.kind() == "field_declaration")
+                {
+                    let mut inner = field.walk();
+                    shadowed.extend(
+                        field
+                            .children_by_field_name("declarator", &mut inner)
+                            .filter_map(|d| d.child_by_field_name("name"))
+                            .filter_map(|name| name.utf8_text(source).ok())
+                            .map(str::to_string),
+                    );
+                }
+            }
+            cur = n.parent();
+        }
+        (None, HashSet::new())
     }
 
     /// Fills `out` with [`Self::value_placeholder_fields`] of every class declaration's own

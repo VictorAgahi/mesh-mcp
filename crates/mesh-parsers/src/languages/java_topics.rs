@@ -9,7 +9,8 @@
 //! - a string field or constant of the class, declared once, that nothing in the class assigns,
 //!   on a class whose fields are not bound at runtime (`@ConfigurationProperties`, Lombok
 //!   `@Setter` / `@Data`) and that carries no `@Value` / `@Autowired` of its own;
-//! - a local of the method declared once, with an initializer, assigned nowhere;
+//! - a local of the method declared once in view of the call (block scoping), with an initializer,
+//!   assigned nowhere;
 //! - the topic of the `ProducerRecord` (or the string) a same-class helper of that name and arity
 //!   returns, with its parameters replaced by the call's arguments, at most [`MAX_HOPS`] helpers deep.
 //!
@@ -74,12 +75,44 @@ fn assigned_name<'s>(assignment: Node, source: &'s [u8]) -> Option<&'s str> {
     target.utf8_text(source).ok()
 }
 
+/// Nodes that bound the visibility of a declaration: a local reaches the end of its block, a
+/// parameter the whole method, a loop or `catch` variable its statement.
+const SCOPE_KINDS: &[&str] = &[
+    "method_declaration",
+    "constructor_declaration",
+    "block",
+    "constructor_body",
+    "class_body",
+    "lambda_expression",
+    "for_statement",
+    "enhanced_for_statement",
+    "catch_clause",
+    "try_with_resources_statement",
+    "switch_block",
+    "switch_block_statement_group",
+    "switch_rule",
+];
+
+/// The declarations of one name: scope node id -> (first byte the name is in view from, the
+/// initializer when it is a local).
+type Decls<'t> = HashMap<usize, Vec<(usize, Option<Node<'t>>)>>;
+
+/// What a bare name read at a node is in a method.
+pub(super) enum Local<'t> {
+    /// Not declared in view: a field (or nothing).
+    None,
+    /// Declared in view, but not once with an initializer: no value is known.
+    Opaque,
+    /// Declared once in view, with this initializer.
+    Init(Node<'t>),
+}
+
 /// What one method declares and does, from one walk of its tree.
 #[derive(Default)]
 pub(super) struct MethodFacts<'t> {
     /// Every name the method declares (parameters, locals, lambda parameters, `catch` and
-    /// pattern variables, loop variables) -> (times declared, the initializer when it is a local).
-    decls: HashMap<String, (usize, Option<Node<'t>>)>,
+    /// pattern variables, loop variables), by the scope node it is declared in.
+    decls: HashMap<String, Decls<'t>>,
     /// Names assigned anywhere in the method.
     assigned: HashSet<String>,
     /// The expressions of the method's own `return` statements (not of a lambda or a local class).
@@ -110,10 +143,25 @@ impl<'t> MethodFacts<'t> {
                 .map(text)
                 .collect();
         }
-        let declare = |facts: &mut MethodFacts<'t>, name: String, init: Option<Node<'t>>| {
-            let entry = facts.decls.entry(name).or_insert((0, None));
-            entry.0 += 1;
-            entry.1 = init;
+        // A local is in view after its own declarator, anything else in its whole scope.
+        let declare = |facts: &mut MethodFacts<'t>,
+                       name: String,
+                       at: Node<'t>,
+                       from_here: bool,
+                       init: Option<Node<'t>>| {
+            let scope = scope_of(at);
+            let from = if from_here {
+                at.start_byte()
+            } else {
+                scope.start_byte()
+            };
+            facts
+                .decls
+                .entry(name)
+                .or_default()
+                .entry(scope.id())
+                .or_default()
+                .push((from, init));
         };
         let mut seen = 0;
         let mut stack: Vec<(Node<'t>, bool)> = vec![(method, false)];
@@ -130,24 +178,28 @@ impl<'t> MethodFacts<'t> {
                 | "enhanced_for_statement"
                 | "resource" => {
                     if let Some(name) = n.child_by_field_name("name") {
-                        declare(&mut facts, text(name), None);
+                        declare(&mut facts, text(name), n, false, None);
                     }
                 }
                 "variable_declarator" => {
                     if let Some(name) = n.child_by_field_name("name") {
-                        declare(&mut facts, text(name), n.child_by_field_name("value"));
+                        let local = n
+                            .parent()
+                            .is_some_and(|p| p.kind() == "local_variable_declaration");
+                        let init = n.child_by_field_name("value");
+                        declare(&mut facts, text(name), n, local, init);
                     }
                 }
                 "lambda_expression" => {
                     inside = true;
                     if let Some(params) = n.child_by_field_name("parameters") {
                         if params.kind() == "identifier" {
-                            declare(&mut facts, text(params), None);
+                            declare(&mut facts, text(params), n, false, None);
                         } else if params.kind() == "inferred_parameters" {
                             let mut cursor = params.walk();
                             for p in params.named_children(&mut cursor) {
                                 if p.kind() == "identifier" {
-                                    declare(&mut facts, text(p), None);
+                                    declare(&mut facts, text(p), n, false, None);
                                 }
                             }
                         }
@@ -157,13 +209,13 @@ impl<'t> MethodFacts<'t> {
                 // `x instanceof Foo f`, `case Foo f ->`
                 "instanceof_expression" => {
                     if let Some(name) = n.child_by_field_name("name") {
-                        declare(&mut facts, text(name), None);
+                        declare(&mut facts, text(name), n, false, None);
                     }
                 }
                 "type_pattern" => {
                     let last = n.named_child(n.named_child_count().saturating_sub(1));
                     if let Some(name) = last.filter(|l| l.kind() == "identifier") {
-                        declare(&mut facts, text(name), None);
+                        declare(&mut facts, text(name), n, false, None);
                     }
                 }
                 "assignment_expression" => {
@@ -183,10 +235,47 @@ impl<'t> MethodFacts<'t> {
         facts
     }
 
-    /// The names the method declares (a bare one of them is not a field of the class).
+    /// The names the method declares anywhere (a bare one of them may not be a field of the class).
     pub(super) fn names(&self) -> HashSet<String> {
         self.decls.keys().cloned().collect()
     }
+
+    /// What the bare `name` read at `at` is: the declarations whose scope encloses `at` and that
+    /// start before it, found by climbing `at`'s ancestors (bounded by the nesting guard), never by
+    /// a walk of the method.
+    pub(super) fn local_at(&self, name: &str, at: Node<'t>) -> Local<'t> {
+        let Some(by_scope) = self.decls.get(name) else {
+            return Local::None;
+        };
+        let (mut seen, mut init) = (0, None);
+        let mut cur = Some(at);
+        while let Some(n) = cur {
+            for (from, value) in by_scope.get(&n.id()).into_iter().flatten() {
+                if *from <= at.start_byte() {
+                    seen += 1;
+                    init = *value;
+                }
+            }
+            cur = n.parent();
+        }
+        match (seen, init) {
+            (0, _) => Local::None,
+            (1, Some(init)) if !self.assigned.contains(name) => Local::Init(init),
+            _ => Local::Opaque,
+        }
+    }
+}
+
+/// The nearest node at or above `node` that bounds the visibility of a declaration.
+fn scope_of(node: Node) -> Node {
+    let mut cur = node;
+    while !SCOPE_KINDS.contains(&cur.kind()) {
+        match cur.parent() {
+            Some(p) => cur = p,
+            None => break,
+        }
+    }
+    cur
 }
 
 /// A field of a class.
@@ -329,18 +418,16 @@ impl<'a, 't> TopicScope<'a, 't> {
                 let first = self.record_topic(arg)?;
                 self.topic_arg(first, hops, steps + 1)
             }
-            // A bare name declared in the method is that variable, not the field.
+            // A bare name declared in view in the method is that variable, not the field.
             "identifier" => {
                 let name = text(arg);
                 if self.method.capped {
                     return None;
                 }
-                match self.method.decls.get(name) {
-                    Some((1, Some(init))) if !self.method.assigned.contains(name) => {
-                        self.topic_arg(*init, hops, steps + 1)
-                    }
-                    Some(_) => None,
-                    None => self.field_topic(name),
+                match self.method.local_at(name, arg) {
+                    Local::Init(init) => self.topic_arg(init, hops, steps + 1),
+                    Local::Opaque => None,
+                    Local::None => self.field_topic(name),
                 }
             }
             // `this.name` is always the field.

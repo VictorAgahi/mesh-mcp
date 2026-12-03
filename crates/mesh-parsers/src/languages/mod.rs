@@ -300,7 +300,8 @@ pub struct FileIndex {
     pub declared_capped: bool,
     /// The per-file cap on JVM broker sites (`MAX_JVM_BROKER_SITES_PER_FILE`: RabbitMQ, JMS,
     /// SQS / SNS, Redis, NATS, Pub/Sub in Java, and Kafka Streams sources and sinks in Java and
-    /// Kotlin) cut sites or declarations of this file: counted in
+    /// Kotlin) cut sites or declarations of this file, or the Java dead-letter destination search of
+    /// a method hit its node cap: counted in
     /// `IndexHealth::files_jvm_brokers_capped`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub jvm_brokers_capped: bool,
@@ -1708,13 +1709,13 @@ impl PolyglotIndexer {
                 let with_calls = Self::wants_call_facts(cfg, file_path);
                 out.calls_skipped_path = !with_calls;
                 if let Some((
-                    (((nodes, dependencies, producers, rpc_calls), calls), payload),
+                    ((((nodes, dependencies, producers, rpc_calls), walk_cut), calls), payload),
                     (inproc, brokers, axon_facts, scs_facts, streams),
                 )) = parsed!(|tree| {
                     (
                         (
                             (
-                                java::JavaExtractor::extract_relations(
+                                java::JavaExtractor::extract_relations_capped(
                                     file_path, content, repo_id, tree,
                                 ),
                                 if with_calls {
@@ -1754,6 +1755,8 @@ impl PolyglotIndexer {
                     // RabbitMQ, JMS, SQS / SNS, Redis, NATS and Pub/Sub (9.0 T8a), each under its
                     // own broker.
                     jvm_brokers::apply(brokers, &mut out);
+                    // A dead-letter destination search that hit its node cap (ticket 78).
+                    out.jvm_brokers_capped |= walk_cut;
                     // Kafka Streams sources and sinks (9.0 T30).
                     kstreams::apply(streams, &mut out, &Arc::from(file_path), repo_id);
                     // Whatever is left is Spring Kafka or `kafka-clients`.

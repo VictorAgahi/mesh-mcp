@@ -238,7 +238,8 @@ pub struct IndexHealth {
     #[serde(default)]
     pub const_members_conflicting: usize,
     /// Files where the per-file cap on JVM broker sites (Java RabbitMQ, JMS, SQS / SNS, Redis,
-    /// NATS, Pub/Sub) dropped sites: the sites past the cap are not registered. Counted like
+    /// NATS, Pub/Sub) dropped sites, or the Java dead-letter destination search of a method hit its
+    /// node cap: the sites past the cap are not registered. Counted like
     /// `files_scanned`.
     #[serde(default)]
     pub files_jvm_brokers_capped: usize,
