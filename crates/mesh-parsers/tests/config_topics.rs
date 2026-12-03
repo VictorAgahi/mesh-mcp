@@ -539,6 +539,90 @@ fn python_two_argument_sends_need_a_topic_named_local_and_credential_names_are_s
     assert!(!format!("{:?}", fi.producers).contains(&canary));
 }
 
+/// A credential-named constant or local ending in a topic word (`SECRET_KEY_STREAM`) is kept only
+/// for a plain name: a random letters-only, mixed-case or base62 value never reaches the index.
+#[test]
+fn python_credential_named_topic_constants_never_hold_a_random_value() {
+    let letters40 = ["qZkWvXrTbN", "mLpHsDjFgC", "yAeUoIxBnM", "wQtRzPlKjV"].concat();
+    let letters24 = ["aBcDeFgHiJ", "kLmNoPqRsT", "uVwX"].concat();
+    let base62 = ["q9ZkWv3XrT", "bNm7LpHsDj", "Fg1CyAe5Uo", "Ix8BnMw2Qt"].concat();
+    let dashed = format!("jobs-{letters24}");
+    let secrets = [&letters40, &letters24, &base62, &dashed];
+    let mut code = String::from("from confluent_kafka import Producer\n");
+    for (i, v) in secrets.iter().enumerate() {
+        code += &format!("SECRET_KEY_STREAM{i} = '{v}'\n");
+        code += &format!("SECRET_KEY_STREAM_{i} = '{v}'\n");
+        code += &format!(
+            "def local{i}(q):\n    secret_stream = '{v}'\n    q.send(secret_stream, b'v')\n\
+             def module{i}(q):\n    q.send(SECRET_KEY_STREAM_{i}, b'v')\n"
+        );
+    }
+    code += "PASSWORD_RESET_TOPIC = 'password-reset'\n\
+             def kept(q):\n    q.send(PASSWORD_RESET_TOPIC, b'v')\n";
+    let fi = index("svc/secret.py", &code);
+    assert_eq!(
+        recorded(&fi),
+        vec![p("password-reset")],
+        "{:?}",
+        recorded(&fi)
+    );
+    let dump = format!("{:?}", fi.producers);
+    assert!(secrets.iter().all(|v| !dump.contains(v.as_str())));
+}
+
+/// A local whose name holds a topic word anywhere (`topic_name`, `topicId`, `ordersTopicId`,
+/// `TOPIC_NAME`) names the topic of a multi-argument send; a payload name does not.
+#[test]
+fn python_two_argument_sends_accept_a_topic_word_anywhere_in_the_local_name() {
+    let code = "from confluent_kafka import Producer\n\
+         class S:\n\
+         \x20   def a(self):\n\
+         \x20       topic_name = 'a-orders'\n\
+         \x20       self.producer.send(topic_name, b'v')\n\
+         \x20   def b(self, producer, v):\n\
+         \x20       topic_id = 'e-orders'\n\
+         \x20       producer.produce(topic_id, v)\n\
+         \x20   def c(self, producer):\n\
+         \x20       topicName = 'camel-one'\n\
+         \x20       producer.produce(topicName, b'v')\n\
+         \x20   def d(self, producer):\n\
+         \x20       ordersTopicId = 'camel-two'\n\
+         \x20       producer.produce(ordersTopicId, b'v')\n\
+         \x20   def e(self, producer):\n\
+         \x20       TOPIC_NAME = 'upper-one'\n\
+         \x20       producer.produce(TOPIC_NAME, b'v')\n\
+         \x20   def f(self, producer):\n\
+         \x20       routing_key = 'rk.one'\n\
+         \x20       producer.produce(routing_key, b'v')\n\
+         \x20   def payloads(self, producer, k):\n\
+         \x20       value = 'no-value'\n\
+         \x20       msg = 'no-msg'\n\
+         \x20       payload = 'no-payload'\n\
+         \x20       data = 'no-data'\n\
+         \x20       body = 'no-body'\n\
+         \x20       key = 'no-key'\n\
+         \x20       producer.produce(value, k)\n\
+         \x20       producer.produce(msg, k)\n\
+         \x20       producer.produce(payload, k)\n\
+         \x20       producer.produce(data, k)\n\
+         \x20       producer.produce(body, k)\n\
+         \x20       producer.produce(key, k)\n";
+    let fi = index("svc/words.py", code);
+    assert_eq!(
+        recorded(&fi),
+        vec![
+            p("a-orders"),
+            p("camel-one"),
+            p("camel-two"),
+            p("e-orders"),
+            p("rk.one"),
+            p("upper-one"),
+        ],
+        "{:?}",
+        recorded(&fi)
+    );
+}
+
 #[test]
 fn java_value_injected_fields_and_listener_placeholders_are_recorded() {
     let fi = index(

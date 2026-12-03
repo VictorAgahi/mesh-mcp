@@ -146,20 +146,46 @@ impl<'t> Ctx<'_, 't> {
         })
     }
 
-    /// `topic`, `subject`, `channel`, `queue`, `stream`, `routing_key` or a name ending in one of
-    /// them after `_` (case-insensitive).
+    /// A name with a topic word anywhere in it, split on `_` and camelCase (`topic_id`,
+    /// `topicName`, `ordersTopic`, `routing_key`): `topic`, `subject`, `channel`, `queue`,
+    /// `stream` (plural too). `value`, `msg`, `payload`, `data` and `key` carry none.
     fn topic_like_name(name: &str) -> bool {
-        ends_in_word(
-            name,
-            &[
-                "topic",
-                "subject",
-                "channel",
-                "queue",
-                "stream",
-                "routing_key",
-            ],
-        )
+        let mut words: Vec<String> = Vec::new();
+        let chars: Vec<char> = name.chars().collect();
+        let mut cur = String::new();
+        for (i, &c) in chars.iter().enumerate() {
+            let boundary = c == '_'
+                || (c.is_ascii_uppercase()
+                    && i > 0
+                    && (chars[i - 1].is_ascii_lowercase()
+                        || chars[i - 1].is_ascii_digit()
+                        || chars.get(i + 1).is_some_and(char::is_ascii_lowercase)));
+            if boundary && !cur.is_empty() {
+                words.push(std::mem::take(&mut cur));
+            }
+            if c != '_' {
+                cur.push(c.to_ascii_lowercase());
+            }
+        }
+        if !cur.is_empty() {
+            words.push(cur);
+        }
+        words.windows(2).any(|w| w[0] == "routing" && w[1] == "key")
+            || words.iter().any(|w| {
+                matches!(
+                    w.as_str(),
+                    "topic"
+                        | "topics"
+                        | "subject"
+                        | "subjects"
+                        | "channel"
+                        | "channels"
+                        | "queue"
+                        | "queues"
+                        | "stream"
+                        | "streams"
+                )
+            })
     }
 
     fn assigned(&self, name: &str) -> &[Node<'t>] {
@@ -1273,7 +1299,8 @@ impl PythonExtractor {
     /// Whether a constant or a local named `name` may hold the topic `value`. A name with no
     /// credential word always may (a module constant as written, a local if the value is a name);
     /// one with a credential word (`PASSWORD_RESET_TOPIC`, `KEY_EVENTS`, `ROUTING_KEY`) only when
-    /// it ends in a topic word and the value is a name the secret-value gate accepts.
+    /// it ends in a topic word and the value is a name the secret-value gate accepts with no
+    /// token-long (20+) segment.
     fn constant_name_ok(name: &str, value: &str, value_must_be_name: bool) -> bool {
         let credential = member_is_credential_named(name);
         let topic_suffix = ends_in_word(
@@ -1293,7 +1320,14 @@ impl PythonExtractor {
                 "routing_key",
             ],
         );
-        if credential && !topic_suffix {
+        if credential
+            && (!topic_suffix
+                || literal_is_credential(value)
+                // A letters-only random value passes the name gate: no segment may be token-long.
+                || value
+                    .split(['.', '-', '_', ':', '/'])
+                    .any(|seg| seg.len() >= 20))
+        {
             return false;
         }
         (!credential && !value_must_be_name) || constant_is_a_name("", value)
