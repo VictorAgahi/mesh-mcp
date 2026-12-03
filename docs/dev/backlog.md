@@ -14,7 +14,7 @@ from [`../eda-known-limits.md`](../eda-known-limits.md) (16-repository run, olde
 | 10 | R8: installs on 8.0.1 versus a 1.0.0: decisions in the R8 section below (numbering, cache schema in the file name, daemon meta name); install script, README, SETUP and repository name already fixed | release |
 | 11 | Flaky `meshd` test `never_cross_talk` (2 of 8) | R1 |
 | 12 | `platforms.yml` has never run | R1 |
-| 17 | Value before routing (user decision 2026-12-02; arm F, #193). A free pass over the event corpus with the p9/base binary found no task where grep is weak and MeshMCP answers fully: python-kafka-microservices (topics from an `.ini` via a config dict) 0/10, kafka-for-developers-using-spring-boot (producer topic in a field, dead-letter topics) 2/5, a Kotlin spring-cloud-stream sample 0/5 by default; where MeshMCP is complete, `grep destination:` is too. No A/F run was paid: it could only show the tool's overhead. Next lever is recall on these shapes, a user decision (write-up: `~/.claude/plans/v9-TASKS17-PROPOSAL.md`, not in the repository) | T2, R9 |
+| 17 | Value before routing (user decision 2026-12-02). #195, #196, #197 made MeshMCP read the three grep-weak shapes (10/10, 5/5, 5/5); the A/F run on `scripts/bench/agent-ab/tasks-17` (#198) then gave 18/18 correct, arm A 0.077 $ and arm F 0.084 $ per run, MeshMCP called in 4 of 9 F runs: on single-repository questions a capable agent answers with a few targeted greps, with or without the tool (`tasks-17/RESULTS.md`). Next is a user decision: stop routing work, or test where the tool could matter (many repositories, hundreds of sites) | T2, R9 |
 | 15 | A `${key}` that no two files set differently stays exact when a configuration file of the site's application tree failed to parse, unless the failed file sits in the same directory (keys two files set differently are fixed by #182; found by its round 4 review) | never false |
 
 ## R8 decisions needed
@@ -53,9 +53,16 @@ self-update and no update check, so an 8.0.1 install never learns that 1.0.0 exi
 
 ## SHOULD
 
-- `repro first`: kafka-for-developers-using-spring-boot `LibraryEventsConsumerManualOffset.java:14` is read as a
-  consumer although its `@Component` is commented out, and its topic shows as `[REDACTED_SECRET: ...]` in
-  `event_anomalies`.
+- Commandment 2: `payload::java_producer_call` -> `java_declared_type` (payload.rs:903, :970, :1071) is quadratic in
+  the `send` calls of one Java method (doubling the file quadruples the time; a 384 KB file of that shape takes minutes).
+  Pre-existing; found in the #197 review.
+- Event topics are shown lower-cased (`pizza_status`, `library-events.retry`) while broker names are case-sensitive
+  (`PIZZA_STATUS`): show the name as written at the site or in the config (tasks-17 RESULTS.md).
+- `java_topics.rs`: a block-scoped local that shadows a field is read as the field (`:338-344`, false topic); a `@Value`
+  field read inside an anonymous class in a field initializer is not found; `dead_letter_topics` stops at 4,096 nodes
+  without a counter (#197 review).
+- Python topics (#196 review): a function-local rebinding still reads the module value; a yaml/json config loader is not
+  read; a camelCase yaml key read via the loader stays unresolved.
 - Recall: framework pattern packs detected from manifests: Eventuate Tram (L03, 52), Debezium, SmallRye, Pulsar,
   Camel (L13, 30), Kafka Streams rest (L02, 23), Dapr (L10, 21), Wolverine (L09, 14).
 - `doctor` suggests patterns for messaging-looking code nothing matched.
