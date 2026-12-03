@@ -2892,9 +2892,17 @@ export class BillingController {
                 v.dedup();
                 v
             };
+            // One hub: the producer's and the consumer's spellings joined on one key.
+            let hubs: Vec<String> = flow
+                .topics
+                .iter()
+                .filter(|n| n.package == "event-bus")
+                .map(|n| n.name.to_string())
+                .collect();
             (
                 files(&flow.upstream_producers),
                 files(&flow.downstream_consumers),
+                hubs,
             )
         };
         let consumer = topic_pattern(
@@ -2907,13 +2915,14 @@ export class BillingController {
             "report-add",
             PatternKind::TopicProducer,
             r"\breportQueue\.add\(",
-            "report-jobs",
+            " report-jobs ",
         );
-        let (producers, consumers) = run(&[producer, consumer.clone()]);
+        let (producers, consumers, hubs) = run(&[producer, consumer.clone()]);
+        assert_eq!(hubs, ["report-jobs"]);
         assert_eq!(producers, ["w/b.ts:1:produce:report-jobs"]);
         assert_eq!(consumers, ["w/c.ts:1:consume:Report-Jobs"]);
         // Negative control: without the producer pattern b.ts is no producer.
-        let (producers, consumers) = run(&[consumer]);
+        let (producers, consumers, _) = run(&[consumer]);
         assert!(producers.is_empty(), "{producers:?}");
         assert_eq!(consumers, ["w/c.ts:1:consume:Report-Jobs"]);
     }
