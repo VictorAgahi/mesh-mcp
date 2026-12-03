@@ -974,7 +974,8 @@ fn callee<'t>(call: Node<'t>, source: &[u8]) -> Option<Callee<'t>> {
 
 /// Reads the broker facts of a C# file. Cheap for a file that names none of the libraries.
 pub(crate) fn scan(tree: &Tree, content: &str) -> Scan {
-    const MEDIATR_MARKERS: [&str; 5] = [
+    const MEDIATR_MARKERS: [&str; 6] = [
+        "Projector",
         "MediatR",
         "NotificationHandler",
         "IMediator",
@@ -1017,6 +1018,7 @@ pub(crate) fn scan(tree: &Tree, content: &str) -> Scan {
         match node.kind() {
             "class_declaration" | "record_declaration" | "struct_declaration" => {
                 consumer_classes(node, &ctx, &mut found);
+                projector_class(node, &ctx, &mut found);
             }
             "attribute" => attribute_sites(node, &mut ctx, &mut found),
             "invocation_expression" => call_sites(node, &mut ctx, &mut found),
@@ -1237,6 +1239,85 @@ fn consumer_classes(class: Node, ctx: &Ctx, found: &mut Vec<Site>) {
             producer: false,
             key,
             bk: Bk::File(lib),
+        });
+    }
+}
+
+/// Base types that mark a class as an aggregate or entity: it rebuilds its own state in `When`.
+const AGGREGATE_BASES: &[&str] = &["Entity", "AggregateRoot", "Aggregate"];
+
+/// A read-model projector: a class named `*Projector` whose `When(E)` methods (one parameter of
+/// an event class, any visibility) consume `E`, dispatched by reflection (`When((dynamic)e)`).
+/// A class that raises events itself (`AddDomainEvent` / `Apply`) or derives from an entity or
+/// aggregate base is not one: its `When` rebuilds its own state. Read like the `AddDomainEvent`
+/// convention it pairs with: its project must use MediatR.
+// shortcut: Marten `Apply(E)` / `Project(E, ..)` and EventStore subscriptions are not read, `Apply`
+// also names an aggregate's own state change; read them with a gate on the projection base type.
+fn projector_class(class: Node, ctx: &Ctx, found: &mut Vec<Site>) {
+    let source = ctx.source;
+    if class.kind() != "class_declaration" {
+        return;
+    }
+    let Some(name) = class.child_by_field_name("name").map(|n| text(n, source)) else {
+        return;
+    };
+    let Some(body) = class.child_by_field_name("body") else {
+        return;
+    };
+    if !name.ends_with("Projector") {
+        return;
+    }
+    let mut c = class.walk();
+    let aggregate = class
+        .named_children(&mut c)
+        .filter(|b| b.kind() == "base_list")
+        .flat_map(|l| l.named_children(&mut l.walk()).collect::<Vec<_>>())
+        .any(|b| named_type(b, source).is_some_and(|n| AGGREGATE_BASES.contains(&n.as_str())));
+    let mut raises = false;
+    walk(body, |n| {
+        if n.kind() == "invocation_expression" {
+            let callee = n.child_by_field_name("function").map(|f| text(f, source));
+            raises |= callee.is_some_and(|f| {
+                let bare = f.rsplit('.').next().unwrap_or(f);
+                matches!(bare, "AddDomainEvent" | "AddDomainEvents" | "Apply")
+            });
+        }
+        !raises
+    });
+    if aggregate || raises {
+        return;
+    }
+    let mut c = body.walk();
+    let methods: Vec<Node> = body
+        .named_children(&mut c)
+        .filter(|m| m.kind() == "method_declaration")
+        .take(MAX_PARAMS)
+        .collect();
+    for m in methods {
+        let is_when = m
+            .child_by_field_name("name")
+            .is_some_and(|n| text(n, source) == "When");
+        let Some(params) = m.child_by_field_name("parameters") else {
+            continue;
+        };
+        if !is_when || params.named_child_count() != 1 {
+            continue;
+        }
+        let Some(ty) = params
+            .named_child(0)
+            .and_then(|p| p.child_by_field_name("type"))
+        else {
+            continue;
+        };
+        let Some(event) = mediatr_event_type(ty, ty, ctx) else {
+            continue;
+        };
+        found.push(Site::Mediatr {
+            owner: Some((m.start_position().row + 1, "When".to_string())),
+            event,
+            lines: lines(m),
+            convention: true,
+            bound: false,
         });
     }
 }
