@@ -53,6 +53,13 @@ self-update and no update check, so an 8.0.1 install never learns that 1.0.0 exi
 
 ## SHOULD
 
+- `java.rs` topics (#201 review round 2): `enclosing_class` / `outer_class_of_anonymous` (java.rs:834, :861) climb past a
+  nested `enum` / `interface`, so their methods read the outer class's instance `@Value` fields (false topic,
+  pre-existing); one `send` in nested anonymous classes is reported by every enclosing `run()` (300 chains of 30: 3,601
+  rows vs 1); the anonymous-class shadow check clones the visible map and calls `local_at` per `@Value` name per frame
+  (3-4.5x slower on hostile shapes, bounded); `jvm_brokers.rs:676` `names()` is still method-wide (same shadow shape).
+- Hostile Java tests call `extract()` with the 2 s wall-clock parse budget and fail "must parse" under load
+  (`java_spring_publish.rs:11`, :500): use `extract_with_budget` with a large budget in hostile tests.
 - Event topics are shown lower-cased (`pizza_status`, `library-events.retry`) while broker names are case-sensitive
   (`PIZZA_STATUS`): show the name as written at the site or in the config (tasks-17 RESULTS.md).
 - Python topics (#196 review): a function-local rebinding still reads the module value; a yaml/json config loader is not
