@@ -19,6 +19,9 @@ pub enum ConfigError {
     #[error("Invalid regex in [[{0}]] `{1}`: {2}")]
     InvalidRegex(&'static str, String, String),
 
+    #[error("Invalid file_pattern in [[{0}]] `{1}`: {2}")]
+    InvalidFilePattern(&'static str, String, &'static str),
+
     #[error("Invalid glob pattern '{0}': {1}")]
     GlobPatternError(String, String),
 
@@ -247,6 +250,22 @@ where
     Ok(patterns)
 }
 
+/// The secret-related defaults an explicit `exclude_patterns` (which replaces the default list)
+/// no longer holds, by the name the guide gives them. Empty for the default list.
+pub fn missing_secret_excludes(patterns: &[String]) -> Vec<&'static str> {
+    [
+        (".env", ".env*"),
+        (".pem", "*.pem"),
+        (".key", "*.key"),
+        ("id_rsa", "id_rsa*"),
+        ("secrets", "secrets/"),
+    ]
+    .into_iter()
+    .filter(|(token, _)| !patterns.iter().any(|p| p.contains(token)))
+    .map(|(_, name)| name)
+    .collect()
+}
+
 fn default_exclude_patterns() -> Vec<String> {
     vec![
         "**/.env*".to_string(),
@@ -471,12 +490,31 @@ fn split_top_level(text: &str) -> Vec<&str> {
     parts
 }
 
+/// Why a `file_pattern` is refused at load, if it is: braces that nest or do not close.
+/// Accepted: one level of braces (`*.{ts,tsx}`), comma lists (`*.ts,*.tsx`), whitespace around
+/// an alternative trimmed.
+pub fn file_pattern_error(fp: &str) -> Option<&'static str> {
+    let mut depth = 0usize;
+    for c in fp.chars() {
+        match c {
+            '{' if depth == 1 => return Some("nested braces are not supported"),
+            '{' => depth += 1,
+            '}' if depth == 0 => return Some("a `}` has no opening `{`"),
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    (depth != 0).then_some("a `{` is never closed")
+}
+
 /// The alternatives of a `file_pattern`: a comma list (`*.ts,*.tsx`) and braces
-/// (`*.{ts,tsx}`) expanded, each trimmed and without its leading `*`. At most 256.
-///
-/// shortcut: no nested braces inside a group; upgrade if a real config needs them.
+/// (`*.{ts,tsx}`) expanded, each trimmed and without its leading `*`. At most 256. An
+/// alternative that is empty (`*.ts,`, `*.{ts,}`) is dropped, so it cannot match every file;
+/// only a pattern that is `*` alone selects all. Braces that nest are refused at load
+/// ([`file_pattern_error`]).
 fn file_pattern_alternatives(fp: &str) -> Vec<String> {
     const MAX_ALTERNATIVES: usize = 256;
+    let select_all = !fp.trim().is_empty() && fp.trim().chars().all(|c| c == '*');
     let mut work: Vec<String> = split_top_level(fp)
         .into_iter()
         .rev()
@@ -498,7 +536,12 @@ fn file_pattern_alternatives(fp: &str) -> Vec<String> {
                         .map(|alt| format!("{head}{alt}{tail}")),
                 );
             }
-            _ => out.push(text.trim().trim_start_matches('*').to_string()),
+            _ => {
+                let alt = text.trim().trim_start_matches('*');
+                if select_all || !alt.trim_start_matches('.').is_empty() {
+                    out.push(alt.to_string());
+                }
+            }
         }
     }
     out
@@ -815,6 +858,26 @@ impl Config {
 
     pub fn load_from_str(content: &str) -> Result<Self, ConfigError> {
         let cfg: Config = toml::from_str(content)?;
+        let contract_patterns = cfg.engines.contracts.iter().flat_map(|c| &c.patterns);
+        let patterns = contract_patterns
+            .map(|p| ("engines.contracts.patterns", &p.file_pattern))
+            .chain(
+                cfg.coverage
+                    .candidates
+                    .iter()
+                    .map(|c| ("coverage.candidates", &c.file_pattern)),
+            )
+            .chain(
+                cfg.coverage
+                    .ignore_rule
+                    .iter()
+                    .map(|r| ("coverage.ignore_rule", &r.file_pattern)),
+            );
+        for (table, fp) in patterns {
+            if let Some(why) = fp.as_deref().and_then(|fp| file_pattern_error(fp).map(|w| (fp, w))) {
+                return Err(ConfigError::InvalidFilePattern(table, why.0.to_string(), why.1));
+            }
+        }
         for (table, regex) in cfg
             .coverage
             .candidates
@@ -896,6 +959,48 @@ mod tests {
         assert!(file_pattern_selects("outbox", "/w/svc/outbox/a.ts"));
         // Without braces or commas nothing changes.
         assert!(file_pattern_matches("outbox.ts", "/w/outbox.ts"));
+    }
+
+    #[test]
+    fn empty_alternatives_select_nothing_and_nested_braces_are_refused() {
+        for fp in ["*.ts,", "*.{ts,}", "*.ts, ", ",*.ts", "*.ts,,"] {
+            assert!(file_pattern_selects(fp, "/w/a.ts"), "{fp}");
+            assert!(!file_pattern_selects(fp, "/w/a.py"), "{fp}");
+            assert!(!file_pattern_matches(fp, "/w/a.py"), "{fp}");
+        }
+        // `*` alone is the one pattern that selects everything.
+        assert!(file_pattern_selects("*", "/w/a.py"));
+        assert_eq!(file_pattern_error("*.{ts,tsx}"), None);
+        assert_eq!(
+            file_pattern_error("*.{a,{b,c}}"),
+            Some("nested braces are not supported")
+        );
+        assert_eq!(file_pattern_error("*.{ts"), Some("a `{` is never closed"));
+        assert_eq!(file_pattern_error("*.ts}"), Some("a `}` has no opening `{`"));
+        let base = "[workspace]\nname = \"w\"\nroots = [\".\"]\n";
+        let nested = format!(
+            "{base}[[coverage.candidates]]\nregex = 'a'\nfile_pattern = \"*.{{a,{{b,c}}}}\"\nreason = \"r\"\n"
+        );
+        let err = Config::load_from_str(&nested).expect_err("nested").to_string();
+        assert!(err.contains("[[coverage.candidates]]") && err.contains("nested braces"), "{err}");
+        let pattern = format!(
+            "{base}[engines.contracts]\nenabled = true\n[[engines.contracts.patterns]]\nname = \"p\"\nkind = \"saga\"\nregex = 'x'\nfile_pattern = \"*.{{ts\"\n"
+        );
+        assert!(Config::load_from_str(&pattern).is_err());
+    }
+
+    #[test]
+    fn an_explicit_exclude_list_is_checked_for_the_secret_defaults() {
+        let list = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(missing_secret_excludes(&default_exclude_patterns()).is_empty());
+        assert_eq!(
+            missing_secret_excludes(&list(&["**/node_modules/**", "**/dist/**"])),
+            vec![".env*", "*.pem", "*.key", "id_rsa*", "secrets/"]
+        );
+        assert_eq!(
+            missing_secret_excludes(&list(&[".env*", "**/*.pem", "**/*.key", "**/id_rsa*"])),
+            vec!["secrets/"]
+        );
     }
 
     #[test]

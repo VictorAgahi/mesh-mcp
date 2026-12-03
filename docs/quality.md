@@ -1353,7 +1353,7 @@ ignores was 35.6 %: the agent wrote 929 per-line `[[coverage.ignore]]` entries b
 | TOTAL | 2.2 % | 95.1 % | 35.6 % | 929 entries (928 effective, 1 stale) |
 
 Figures from the init agent's own report. The noise rows of T90 reduce the baseline candidates
-1485 -> 1121 (novu 640 -> 498, vendure 717 -> 495).
+1485 -> 1238 (novu 640 -> 499, vendure 717 -> 611).
 
 `tool_check.py` mention recall on the six tasks, control (no init) against init:
 
@@ -1368,9 +1368,12 @@ Figures from the init agent's own report. The noise rows of T90 reduce the basel
 
 Note on E5: the row names of that task end in the queue name, which the tool prints in its own
 heading ("Impact Matrix for `trigger-handler`"), so all 8 mentions come from that echo and the real
-recall is 0. `tool_check.py` is not changed here.
+recall is 0. Verified 2026-12-03: all 10 matching lines of the control output
+(`~/bench-results/eda/tool-check-init/ctrl/E5.md` lines 7-46) are the tool's own headings or "No
+entry matched" lines for the queried name. `tool_check.py` is not changed here.
 
-Only E6 (vendure) moved. Two causes of the flat rest, both addressed by ticket 90:
+Only E6 (vendure) moved. Two causes of the flat rest. Ticket 90 gives the agent the means (declared
+candidates, rules, less noise); the recall effect is not measured yet:
 
 1. The generic-verb candidate scan does not see a codebase's own dispatch API (saleor
    `manager.order_updated(...)` hooks, novu queue wrappers), so the 95.1 % was measured on the
@@ -1380,16 +1383,18 @@ Only E6 (vendure) moved. Two causes of the flat rest, both addressed by ticket 9
    pushes an agent to mass-ignore. The table now drops those (JS and TS only), and
    `[[coverage.ignore_rule]]` replaces per-line entries for a class.
 
-Candidate counts of the scan with and without the three noise rows, same binary and config
-(`meta/eda.baseline.toml` copied, isolated `HOME`):
+Candidate counts of the scan with and without the noise rows (`.on` lifecycle names unless the
+receiver name holds bus, event, emitter, consumer, subscriber, queue, kafka, broker or channel;
+`.subscribe()` with no argument), same binary and config (`meta/eda.baseline.toml` copied,
+isolated `HOME`). A `.pipe(...).subscribe(fn)` is NOT dropped (vendure `eventBus.ofType(X)` consumers):
 
-| Root | Before | After |
+| Root | Before | After (dropped as noise) |
 |---|---|---|
-| saleor | 128 | 128 |
-| novu | 640 | 498 |
-| vendure | 717 | 495 |
-| TOTAL | 1485 | 1121 |
-| `examples/` (all example configs, summed) | 314 | 314 |
+| saleor | 128 | 128 (0) |
+| novu | 640 | 499 (141) |
+| vendure | 717 | 611 (106) |
+| TOTAL | 1485 | 1238 (247) |
+| `examples/` (all example configs, summed) | 314 | 314 (0) |
 
 Config-language gaps the agent hit and that are NOT closed by this ticket: a topic held in a
 variable or a field; a constant-keyed producer against a literal-keyed consumer; `.ofType(X)` to

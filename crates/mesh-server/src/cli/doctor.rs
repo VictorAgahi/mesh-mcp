@@ -386,6 +386,11 @@ impl DoctorCommand {
 
         Self::pattern_checks(&cfg, checks);
         Self::producer_call_checks(&cfg, checks);
+        // Silent for the default list and for an explicit one that keeps the secret excludes.
+        checks.extend(
+            crate::coverage_scan::exclude_secret_warning(&cfg)
+                .map(|w| DoctorCheck::warn("Exclude patterns", w)),
+        );
 
         let Ok(roots) = expand_roots(
             &cfg.workspace.roots,

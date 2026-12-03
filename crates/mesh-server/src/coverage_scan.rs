@@ -4,7 +4,7 @@
 
 use crate::indexer::WorkspaceIndexer;
 use mesh_core::config::{
-    file_pattern_matches, file_pattern_selects, Config, CoverageCandidate, CoverageConfig,
+    file_pattern_matches, file_pattern_selects, missing_secret_excludes, Config, CoverageCandidate, CoverageConfig,
     CoverageIgnore, CoverageIgnoreRule,
 };
 use mesh_core::config_values::mask_placeholder_defaults;
@@ -112,36 +112,46 @@ pub(crate) const NOISE_WORDS: &[&str] = &["exception", "error"];
 
 /// A call the table matches that is noise, not a message site. `pattern` is anchored at the
 /// start of the match and tested on the ORIGINAL source (the masked copy has the string
-/// contents blanked, and a lifecycle name is one). `after_pipe` also requires the receiver to
-/// end in a `.pipe(...)` call. JavaScript and TypeScript only; a decoy that must stay a
+/// contents blanked, and a lifecycle name is one). With `exempt_receivers`, a receiver whose name
+/// holds one of [`MESSAGE_RECEIVER_WORDS`] keeps the call a candidate: `consumer.on('data', ...)`
+/// is a Kafka consumer, not a stream. JavaScript and TypeScript only; a decoy that must stay a
 /// candidate is tested next to every row (`noise_rows_drop_their_calls_and_keep_the_decoys`).
 pub(crate) struct NoiseRow {
     pattern: &'static str,
-    after_pipe: bool,
+    exempt_receivers: bool,
 }
 
 pub(crate) const NOISE_ROWS: &[NoiseRow] = &[
-    // stream / process / socket lifecycle: `stream.on('data', ...)`, `process.once('SIGTERM', ...)`.
+    // stream / process / socket lifecycle: `readStream.on('data', ...)`, `process.once('SIGTERM', ...)`.
     // `connect`, `disconnect` and `message` are not listed: they can carry a message.
     NoiseRow {
         pattern: r#"^(?:\?\.|\.)\s*(?:on|once)\s*\(\s*['"`](?:data|end|error|close|finish|drain|readable|exit|SIGINT|SIGTERM|timeout)['"`]"#,
-        after_pipe: false,
+        exempt_receivers: true,
     },
     // BullMQ / Bull worker and queue lifecycle: `worker.on('completed', ...)`
     NoiseRow {
         pattern: r#"^(?:\?\.|\.)\s*(?:on|once)\s*\(\s*['"`](?:completed|failed|progress|active|stalled|drained|waiting)['"`]"#,
-        after_pipe: false,
+        exempt_receivers: true,
     },
-    // rxjs: a `.subscribe()` with no argument only starts the stream
+    // rxjs: a `.subscribe()` with no argument only starts the stream. A `.subscribe(fn)` is NOT
+    // dropped: `eventBus.ofType(X).pipe(...).subscribe(e => ...)` is a real consumer.
     NoiseRow {
         pattern: r"^(?:\?\.|\.)\s*subscribe\s*\(\s*\)",
-        after_pipe: false,
+        exempt_receivers: false,
     },
-    // rxjs: `source$.pipe(...).subscribe(x => ...)`, a function or arrow as the observer
-    NoiseRow {
-        pattern: r"^(?:\?\.|\.)\s*subscribe\s*\(\s*(?:async\s+)?(?:function\b|(?:\([^()]*\)|[\w$]+)\s*=>)",
-        after_pipe: true,
-    },
+];
+
+/// Words that make a receiver a message carrier (matched case-insensitively inside its name).
+pub(crate) const MESSAGE_RECEIVER_WORDS: &[&str] = &[
+    "bus",
+    "event",
+    "emitter",
+    "consumer",
+    "subscriber",
+    "queue",
+    "kafka",
+    "broker",
+    "channel",
 ];
 
 pub(crate) static NOISE_COMPILED: LazyLock<Vec<(&'static NoiseRow, Regex)>> = LazyLock::new(|| {
@@ -152,62 +162,25 @@ pub(crate) static NOISE_COMPILED: LazyLock<Vec<(&'static NoiseRow, Regex)>> = La
         .collect()
 });
 
-/// Longest stretch read back from a call to see whether its receiver ends in `.pipe(...)`;
-/// a longer chain is not recognised and stays a candidate.
-const PIPE_LOOKBACK: usize = 4096;
 /// Source read from the start of a match to test a [`NoiseRow`].
 const NOISE_LOOKAHEAD: usize = 200;
 
-/// Whether the call whose `.` sits at `at` is called on the result of a `.pipe(...)` call.
-fn receiver_is_pipe_call(masked: &[u8], at: usize) -> bool {
-    let floor = at.saturating_sub(PIPE_LOOKBACK);
-    let mut i = at;
-    while i > floor && masked[i - 1].is_ascii_whitespace() {
-        i -= 1;
-    }
-    if i == floor || masked[i - 1] != b')' {
-        return false;
-    }
-    let mut depth = 0usize;
-    while i > floor {
-        i -= 1;
-        match masked[i] {
-            b')' => depth += 1,
-            b'(' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    if depth != 0 {
-        return false;
-    }
-    while i > floor && masked[i - 1].is_ascii_whitespace() {
-        i -= 1;
-    }
-    let end = i;
-    while i > floor && (masked[i - 1].is_ascii_alphanumeric() || b"_$".contains(&masked[i - 1])) {
-        i -= 1;
-    }
-    &masked[i..end] == b"pipe"
-}
-
 /// Whether the match at `at` is a [`NoiseRow`] call (JavaScript and TypeScript only).
-fn is_noise(src: &[u8], masked: &[u8], at: usize) -> bool {
+fn is_noise(src: &[u8], masked: &str, at: usize) -> bool {
     // Offsets come from the lossy text of the masked copy: out of range only for invalid UTF-8.
     let Some(ahead) = src.get(at..src.len().min(at + NOISE_LOOKAHEAD)) else {
         return false;
     };
-    if at > masked.len() {
-        return false;
-    }
     let ahead = String::from_utf8_lossy(ahead);
-    NOISE_COMPILED.iter().any(|(row, re)| {
-        re.is_match(&ahead) && (!row.after_pipe || receiver_is_pipe_call(masked, at))
-    })
+    let carrier = || {
+        receiver_before(masked, at).is_some_and(|r| {
+            let lower = r.to_ascii_lowercase();
+            MESSAGE_RECEIVER_WORDS.iter().any(|w| lower.contains(w))
+        })
+    };
+    NOISE_COMPILED
+        .iter()
+        .any(|(row, re)| re.is_match(&ahead) && !(row.exempt_receivers && carrier()))
 }
 
 pub(crate) static COMPILED: LazyLock<Vec<(&'static Row, Regex)>> = LazyLock::new(|| {
@@ -381,20 +354,25 @@ pub(crate) type Shape = fn(&str) -> String;
 #[cfg(test)]
 pub(crate) fn scan_source(src: &[u8], lang: Lang) -> BTreeMap<usize, String> {
     scan_source_with(src, lang, clip, &[])
+        .0
         .into_iter()
         .map(|(line, (text, _))| (line, text))
         .collect()
 }
 
+/// Candidate lines of one file: line to its text and the declared row that found it.
+pub(crate) type FoundLines = BTreeMap<usize, (String, Option<usize>)>;
+
 /// Candidate lines of one file with the declared row that found each (`None`: the built-in
-/// table). `declared` are the rows whose `file_pattern` selects this file; a line the table
-/// finds is never credited to a declared row.
+/// table), and how many lines only a noise row matched (dropped, never candidates). `declared`
+/// are the rows whose `file_pattern` selects this file; a line the table finds is never credited
+/// to a declared row.
 pub(crate) fn scan_source_with(
     src: &[u8],
     lang: Lang,
     shape: Shape,
     declared: &[(usize, &Regex)],
-) -> BTreeMap<usize, (String, Option<usize>)> {
+) -> (FoundLines, usize) {
     let masked_bytes = mask(src, lang);
     let masked = String::from_utf8_lossy(&masked_bytes);
     let mut starts = vec![0usize];
@@ -402,6 +380,7 @@ pub(crate) fn scan_source_with(
     let original = String::from_utf8_lossy(src);
     let lines: Vec<&str> = original.split('\n').collect();
     let mut out = BTreeMap::new();
+    let mut dropped: BTreeSet<usize> = BTreeSet::new();
     for (row, re) in COMPILED.iter() {
         if !row.langs.is_empty() && !row.langs.contains(&lang) {
             continue;
@@ -418,10 +397,11 @@ pub(crate) fn scan_source_with(
             {
                 continue;
             }
-            if lang == Lang::JsTs && is_noise(src, &masked_bytes, m.start()) {
+            let line = starts.partition_point(|&s| s <= m.start());
+            if lang == Lang::JsTs && is_noise(src, &masked, m.start()) {
+                dropped.insert(line);
                 continue;
             }
-            let line = starts.partition_point(|&s| s <= m.start());
             let shown = lines.get(line - 1).map_or("", |l| l.trim());
             out.entry(line).or_insert_with(|| (shape(shown), None));
         }
@@ -434,7 +414,8 @@ pub(crate) fn scan_source_with(
                 .or_insert_with(|| (shape(shown), Some(*idx)));
         }
     }
-    out
+    let noise = dropped.iter().filter(|l| !out.contains_key(*l)).count();
+    (out, noise)
 }
 
 /// The identifier right before the `.` / `::` / `->` that starts a call match at `at`.
@@ -448,6 +429,7 @@ pub(crate) fn receiver_before(masked: &str, at: usize) -> Option<&str> {
     (start < head.len()).then(|| &head[start..])
 }
 
+#[cfg(test)]
 pub(crate) fn clip(line: &str) -> String {
     let mut chars = line.chars();
     let head: String = chars.by_ref().take(TEXT_CHARS).collect();
@@ -477,6 +459,9 @@ pub(crate) struct ScanTally {
     pub(crate) not_scanned: usize,
     /// Edited since the index read them: their lines no longer match the graph's.
     pub(crate) changed: usize,
+    /// Candidate lines only a noise row matched (lifecycle names, rxjs), per root index: dropped,
+    /// and said so in every report.
+    pub(crate) noise_by_root: BTreeMap<usize, usize>,
 }
 
 pub(crate) enum Scanned {
@@ -485,7 +470,12 @@ pub(crate) enum Scanned {
     Generated,
     Capped,
     Changed,
-    Found(Vec<Candidate>),
+    /// The candidates of one file of root `root`, and the lines the noise rows dropped from it.
+    Found {
+        root: usize,
+        candidates: Vec<Candidate>,
+        noise: usize,
+    },
 }
 
 /// `(mtime_nanos, size)` of the files the last index read (`DifferentialVfs::stats`).
@@ -541,8 +531,10 @@ pub(crate) fn scan_one(
         })
         .map(|r| (r.idx, &r.re))
         .collect();
-    Scanned::Found(
-        scan_source_with(&src, lang, shape, &rows)
+    let (found, noise) = scan_source_with(&src, lang, shape, &rows);
+    Scanned::Found {
+        root: repo as usize,
+        candidates: found
             .into_iter()
             .map(|(line, (text, declared))| Candidate {
                 root: repo as usize,
@@ -553,16 +545,8 @@ pub(crate) fn scan_one(
                 declared,
             })
             .collect(),
-    )
-}
-
-pub(crate) fn scan_files(
-    files: &[(mesh_core::types::RepoId, PathBuf)],
-    roots: &[PathBuf],
-    base: &Path,
-    declared: &[DeclaredRow],
-) -> (Vec<Candidate>, ScanTally) {
-    scan_files_with(files, roots, base, clip, None, declared)
+        noise,
+    }
 }
 
 pub(crate) fn scan_files_with(
@@ -589,7 +573,16 @@ pub(crate) fn scan_files_with(
             Scanned::Generated => tally.generated_files += 1,
             Scanned::Capped => tally.not_scanned += 1,
             Scanned::Changed => tally.changed += 1,
-            Scanned::Found(found) => out.extend(found),
+            Scanned::Found {
+                root,
+                candidates,
+                noise,
+            } => {
+                out.extend(candidates);
+                if noise > 0 {
+                    *tally.noise_by_root.entry(root).or_default() += noise;
+                }
+            }
         }
     }
     out.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
@@ -677,14 +670,7 @@ pub(crate) struct IgnoredOut {
 }
 
 /// Which candidate each `[[coverage.ignore]]` entry takes out, and why an entry did nothing.
-pub(crate) fn resolve_ignores(
-    candidates: &[Candidate],
-    ignores: &[CoverageIgnore],
-) -> (Vec<bool>, Vec<IgnoredOut>) {
-    resolve_ignores_with(candidates, ignores, clip)
-}
-
-/// [`resolve_ignores`] for candidates whose text was made by `shape`.
+/// Entry text is compared in the shape `shape` gave the candidates.
 pub(crate) fn resolve_ignores_with(
     candidates: &[Candidate],
     ignores: &[CoverageIgnore],
@@ -764,6 +750,18 @@ pub(crate) fn resolve_rules(
         .collect()
 }
 
+/// The warning for an explicit `exclude_patterns` that no longer holds the secret defaults: it
+/// replaces the default list, so files such as `.env*` or `*.pem` would be indexed.
+pub(crate) fn exclude_secret_warning(config: &Config) -> Option<String> {
+    let missing = missing_secret_excludes(&config.workspace.exclude_patterns);
+    (!missing.is_empty()).then(|| {
+        format!(
+            "[workspace] exclude_patterns replaces the default list and no longer excludes {}: files of these kinds are indexed; copy the default list (see docs/agent-setup.md) and append",
+            missing.join(", ")
+        )
+    })
+}
+
 /// A `file_pattern` that selects none of `files`, one line each, for the patterns, candidate
 /// rows and ignore rules of `config`: such an entry does nothing, and nothing else says so. Each
 /// construct is tested with the matcher that applies it: contract patterns with the legacy
@@ -812,6 +810,16 @@ pub(crate) fn unmatched_file_patterns(
         .collect()
 }
 
+/// What the scan says about the lines its noise rows dropped.
+pub(crate) fn noise_sentence(n: usize) -> String {
+    format!(" {n} dropped as noise (stream/process/worker lifecycle, rxjs).")
+}
+
+/// What the scan says about the candidates `[[coverage.candidates]]` rows added.
+pub(crate) fn declared_sentence(added: usize, bound: usize) -> String {
+    format!(" {added} added by declared candidate rows, {bound} of them bound.")
+}
+
 /// Share of the candidates above which ignores are said loudly (see [`ignored_warning`]).
 const IGNORED_LOUD_PERCENT: usize = 30;
 
@@ -848,6 +856,8 @@ pub struct WorkspaceScan {
     pub(crate) bound: Vec<bool>,
     /// Files edited since the index read them, left out: their lines no longer match the graph.
     pub(crate) changed_files: usize,
+    /// Candidate lines the noise rows dropped (lifecycle names, rxjs), over every root.
+    pub(crate) noise_dropped: usize,
 }
 
 /// The directory candidate paths print relative to, the CLI's: `workspace_root` when it
@@ -887,6 +897,7 @@ pub fn scan_workspace(
         candidates,
         bound,
         changed_files: tally.changed,
+        noise_dropped: tally.noise_by_root.values().sum(),
     }
 }
 
@@ -1069,24 +1080,52 @@ pub(crate) fn unbound_section(
         .collect();
     let total = unbound.len();
     let coverage = ratio(counted.len() - total, counted.len());
+    let ignored_count = scan.candidates.len() - counted.len();
+    let raw = ratio(
+        scan.bound.iter().filter(|b| **b).count(),
+        scan.candidates.len(),
+    );
+    let loud = too_many_ignored(ignored_count, scan.candidates.len());
     let (Some(coverage), true) = (coverage, total > 0) else {
-        return (!changed.is_empty()).then_some(changed);
+        // Nothing unbound left, but a number that rests on ignores is still said.
+        let warning = loud.then(|| {
+            let w = ignored_warning(
+                ignored_count,
+                scan.candidates.len(),
+                raw,
+                "the coverage number",
+            );
+            format!("\n*{w}.*\n")
+        });
+        let out = format!("{}{changed}", warning.unwrap_or_default());
+        return (!out.is_empty()).then_some(out);
     };
     let mut pct = percent(Some(coverage));
-    let ignored_count = scan.candidates.len() - counted.len();
-    if too_many_ignored(ignored_count, scan.candidates.len()) {
-        let raw = ratio(
-            scan.bound.iter().filter(|b| **b).count(),
-            scan.candidates.len(),
-        );
-        pct = format!(
-            "{pct} ({})",
-            ignored_warning(ignored_count, scan.candidates.len(), raw, "this number")
-        );
+    if loud {
+        let w = ignored_warning(ignored_count, scan.candidates.len(), raw, "this number");
+        pct = format!("{pct} ({w})");
+    } else if ignored_count > 0 {
+        pct = format!("{pct} (raw {} before {ignored_count} ignored)", percent(raw));
+    }
+    let declared_added = scan.candidates.iter().filter(|c| c.declared.is_some()).count();
+    let declared_bound = (0..scan.candidates.len())
+        .filter(|&i| scan.candidates[i].declared.is_some() && scan.bound[i])
+        .count();
+    let mut facts = String::new();
+    if scan.noise_dropped > 0 {
+        facts.push_str(&noise_sentence(scan.noise_dropped));
+    }
+    if declared_added > 0 {
+        facts.push_str(&declared_sentence(declared_added, declared_bound));
     }
     let totals_line = format!(
-        "\n*coverage {pct}: {total} unbound message-like calls in the workspace (scan reads JS, TS, Python, C#, Go, Rust, Java source; tests and generated files excluded); read the unbound calls with `mesh-mcp coverage`, or grep the event name.*\n{changed}"
+        "\n*coverage {pct}: {total} unbound message-like calls in the workspace (scan reads JS, TS, Python, C#, Go, Rust, Java source; tests and generated files excluded); read the unbound calls with `mesh-mcp coverage`, or grep the event name.{facts}*\n{changed}"
     );
+    let facts_line = if facts.is_empty() {
+        String::new()
+    } else {
+        format!("*{}*\n", facts.trim())
+    };
 
     let wanted = tokens(name);
     let name_ok = wanted.concat().chars().count() >= NAME_MIN_CHARS;
@@ -1131,7 +1170,7 @@ pub(crate) fn unbound_section(
     }
     header.push_str("):\n");
     const CLOSING: &str = "These may publish or consume events this answer does not show: read them, or grep the event name.\n";
-    let room = max_bytes.saturating_sub(CLOSING.len() + changed.len());
+    let room = max_bytes.saturating_sub(CLOSING.len() + facts_line.len() + changed.len());
     let mut out = header;
     let mut shown = 0;
     let mut full = false;
@@ -1173,6 +1212,7 @@ pub(crate) fn unbound_section(
         return Some(totals_line);
     }
     out.push_str(CLOSING);
+    out.push_str(&facts_line);
     out.push_str(&changed);
     Some(out)
 }
@@ -1208,6 +1248,7 @@ mod section_tests {
             candidates,
             bound: vec![false; n],
             changed_files: 0,
+            noise_dropped: 0,
         }
     }
 
@@ -1347,5 +1388,69 @@ mod section_tests {
             alone,
             "\n*2 files changed since the last index were not scanned.*\n"
         );
+    }
+
+    fn rule(regex: &str) -> CoverageConfig {
+        CoverageConfig {
+            ignore_rule: vec![CoverageIgnoreRule {
+                regex: regex.to_string(),
+                file_pattern: None,
+                reason: "r".to_string(),
+            }],
+            ..CoverageConfig::default()
+        }
+    }
+
+    #[test]
+    fn the_totals_line_says_what_was_dropped_as_noise_and_added_by_declared_rows() {
+        let mut scan = scan_of(3, "bus.publish(x)");
+        scan.noise_dropped = 4;
+        scan.candidates[0].declared = Some(0);
+        scan.candidates[1].declared = Some(0);
+        scan.bound[1] = true;
+        let text = unbound_section(&scan, &CoverageConfig::default(), &[], "", 3000).expect("section");
+        assert!(
+            text.contains("4 dropped as noise (stream/process/worker lifecycle, rxjs). 2 added by declared candidate rows, 1 of them bound.*"),
+            "{text}"
+        );
+        // Listing an answer's own files: the same facts, once, after the list.
+        let files = [PathBuf::from("/w/svc/a.ts")];
+        let text = unbound_section(&scan, &CoverageConfig::default(), &files, "", 3000).expect("section");
+        assert_eq!(text.matches("dropped as noise").count(), 1, "{text}");
+        let quiet = scan_of(3, "bus.publish(x)");
+        let text = unbound_section(&quiet, &CoverageConfig::default(), &[], "", 3000).expect("section");
+        assert!(!text.contains("dropped as noise") && !text.contains("declared"), "{text}");
+    }
+
+    #[test]
+    fn ignores_that_empty_the_unbound_list_still_say_the_number_rests_on_them() {
+        // 5 candidates: 3 ignored by a rule, 2 bound. Nothing unbound is left to list.
+        let mut scan = scan_of(5, "bus.publish(x)");
+        for i in 0..3 {
+            scan.candidates[i].text = "audit.publish(x)".to_string();
+        }
+        scan.bound[3] = true;
+        scan.bound[4] = true;
+        let text = unbound_section(&scan, &rule("^audit"), &[], "", 3000).expect("section");
+        assert!(
+            text.contains("3 of 5 candidates ignored: the coverage number rests on them; raw coverage 40.0 %"),
+            "{text}"
+        );
+        // 1 ignored of 5 is not loud and says nothing when nothing is left to list.
+        let mut few = scan_of(5, "bus.publish(x)");
+        few.candidates[0].text = "audit.publish(x)".to_string();
+        few.bound = vec![false, true, true, true, true];
+        assert_eq!(unbound_section(&few, &rule("^audit"), &[], "", 3000), None);
+    }
+
+    #[test]
+    fn whenever_ignores_removed_something_the_coverage_shows_the_raw_number_too() {
+        let mut scan = scan_of(10, "bus.publish(x)");
+        scan.candidates[0].text = "audit.publish(x)".to_string();
+        scan.bound[1] = true;
+        let text = unbound_section(&scan, &rule("^audit"), &[], "", 3000).expect("section");
+        // 1 of 10 ignored: below the loud line, but the raw coverage is there.
+        assert!(text.contains("coverage 11.1 % (raw 10.0 % before 1 ignored)"), "{text}");
+        assert!(!text.contains("rests on them"), "{text}");
     }
 }

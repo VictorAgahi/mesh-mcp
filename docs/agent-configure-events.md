@@ -18,11 +18,12 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    ```toml
    [[coverage.candidates]]
    regex = 'emitDomain\s*\('          # matched on source with comments and string contents blanked
-   file_pattern = "*.{ts,tsx}"          # optional: brace lists and comma lists are accepted
+   file_pattern = "*.{ts,tsx}"          # optional: one level of braces and comma lists
    reason = "in-house domain event API"
    ```
-   A candidate row only adds to the denominator (it never removes or binds anything) and is listed
-   in the report with the number of candidates it added. A measure taken without this step can read
+   A candidate row adds candidates to the denominator (they can be bound by a graph site, and can
+   take a nearer site from a built-in candidate) and is listed in the report with the number of
+   candidates it added and how many are bound. A measure taken without this step can read
    95 % on the wrong denominator.
 2. **Measure.** From the workspace root run `mesh-mcp coverage` (it reports on stderr; add `--json`
    for a machine readable report on stdout, `> report.json` to keep it, `--limit 200` for a longer
@@ -67,7 +68,7 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
      the printed text, not one entry per line. Never write per-line entries by script.
      ```toml
      [[coverage.ignore_rule]]
-     regex = '^(?:logger|metrics)\.'      # tested on the candidate text as printed
+     regex = '^(?:logger|metrics)\.'      # tested on the line exactly as printed (secrets masked)
      file_pattern = "*.ts"                # optional
      reason = "logging and metrics calls"
      ```
@@ -77,7 +78,9 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
      carries both numbers. Quote the raw coverage in `mesh-coverage.md` too.
    - tests: the graph indexes test files but the scan skips them, so a test call is never a
      candidate. Do not ignore test code; exclude it from the index with `exclude_patterns` in
-     `[workspace]` when it should not be in the graph either.
+     `[workspace]` when it should not be in the graph either. `exclude_patterns` REPLACES the
+     default list: copy the default list (`docs/agent-setup.md`) and append, or you drop `.env*`,
+     `*.pem`, `*.key`, `id_rsa*` and `secrets/`. `coverage` and `doctor` warn when they are missing.
 5. **Re-run `mesh-mcp coverage`** and repeat from step 3 until coverage is at least 0.90, or until
    what remains cannot be expressed in the config language (a topic built at runtime, a broker
    behind a registry, a language without a pattern hook for it). Then, before declaring success,
@@ -103,7 +106,8 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
 
 Limits you should know: the scan is a regex over source with comments and string contents
 blanked, for JavaScript, TypeScript, C#, Go, Rust, Java and Python only; `file_pattern` takes
-`*.ts`, `*.{ts,tsx}` and `*.ts,*.tsx`; a candidate and a graph
+`*.ts`, one level of braces (`*.{ts,tsx}`) and comma lists (`*.ts,*.tsx`), whitespace trimmed,
+empty alternatives dropped, nested braces refused at load; a candidate and a graph
 site can pair only when they are in the same file at most 3 lines apart, nearest first, so two
 message calls within 3 lines of each other compete for one site; test files, generated files and
 files over the indexer's size, line or binary caps are not scanned (the report says how many).

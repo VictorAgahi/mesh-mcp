@@ -51,6 +51,8 @@ struct RootReport {
     raw_candidates: usize,
     raw_coverage: Option<f64>,
     ignored: usize,
+    /// Candidate lines only a noise row matched (lifecycle names, rxjs): dropped.
+    noise_dropped: usize,
 }
 
 /// One `[[coverage.candidates]]` row and what it added.
@@ -104,6 +106,10 @@ struct Report {
     ignored_count: usize,
     /// Set when the ignores remove more than 30 % of the candidates.
     ignored_warning: Option<String>,
+    /// Whether the ignores remove more than 30 % of the candidates: the coverage rests on them.
+    ignores_dominate: bool,
+    /// Candidate lines only a noise row matched (lifecycle names, rxjs), over every root: dropped.
+    noise_dropped: usize,
     roots: Vec<RootReport>,
     unbound_total: usize,
     unbound_shown: usize,
@@ -142,7 +148,7 @@ fn build_report(
     tally: &ScanTally,
 ) -> Report {
     let bound = match_sites(candidates, sites);
-    let (mut is_ignored, ignored) = resolve_ignores(candidates, &cov.ignore);
+    let (mut is_ignored, ignored) = resolve_ignores_with(candidates, &cov.ignore, shown_line);
     let ignore_rules = resolve_rules(candidates, &mut is_ignored, &cov.ignore_rule);
     let mut declared_candidates: Vec<DeclaredOut> = cov
         .candidates
@@ -158,7 +164,8 @@ fn build_report(
 
     let mut roots: Vec<RootReport> = root_names
         .iter()
-        .map(|name| RootReport {
+        .enumerate()
+        .map(|(idx, name)| RootReport {
             root: name.clone(),
             candidates: 0,
             bound: 0,
@@ -169,6 +176,7 @@ fn build_report(
             raw_candidates: 0,
             raw_coverage: None,
             ignored: 0,
+            noise_dropped: tally.noise_by_root.get(&idx).copied().unwrap_or(0),
         })
         .collect();
     let mut root_raw_bound = vec![0usize; roots.len()];
@@ -249,7 +257,8 @@ fn build_report(
     unbound_all.truncate(limit);
     let ignored_count = candidates.len() - counted;
     let raw_coverage = ratio(raw_bound, candidates.len());
-    let ignored_warning = too_many_ignored(ignored_count, candidates.len()).then(|| {
+    let ignores_dominate = too_many_ignored(ignored_count, candidates.len());
+    let ignored_warning = ignores_dominate.then(|| {
         ignored_warning(
             ignored_count,
             candidates.len(),
@@ -271,6 +280,8 @@ fn build_report(
         raw_coverage,
         ignored_count,
         ignored_warning,
+        ignores_dominate,
+        noise_dropped: tally.noise_by_root.values().sum(),
         roots,
         unbound_total,
         unbound_shown: unbound_all.len(),
@@ -375,7 +386,7 @@ fn render(report: &Report) -> String {
     if !report.ignored.is_empty() {
         let _ = writeln!(
             out,
-            "\nIgnored by [[coverage.ignore]] ({} entries, {} candidates not counted):",
+            "\nIgnored (per-line entries and rules; {} per-line entries, {} candidates not counted in all):",
             report.ignored.len(),
             report.ignored_count
         );
@@ -385,6 +396,16 @@ fn render(report: &Report) -> String {
                 .as_ref()
                 .map_or(String::new(), |s| format!("  [stale, still counted: {s}]"));
             let _ = writeln!(out, "  {}:{}  reason: {}{stale}", i.path, i.line, i.reason);
+        }
+    }
+    if report.noise_dropped > 0 {
+        let _ = writeln!(
+            out,
+            "\n{}",
+            noise_sentence(report.noise_dropped).trim_start()
+        );
+        for r in report.roots.iter().filter(|r| r.noise_dropped > 0) {
+            let _ = writeln!(out, "  {}: {}", r.root, r.noise_dropped);
         }
     }
     if !report.ignore_rules.is_empty() {
@@ -403,9 +424,12 @@ fn render(report: &Report) -> String {
         }
     }
     if !report.declared_candidates.is_empty() {
+        let added: usize = report.declared_candidates.iter().map(|d| d.added).sum();
+        let bound: usize = report.declared_candidates.iter().map(|d| d.bound).sum();
         let _ = writeln!(
             out,
-            "\nDeclared by [[coverage.candidates]] (only add to the denominator):"
+            "\nDeclared by [[coverage.candidates]]:{}",
+            declared_sentence(added, bound)
         );
         for d in &report.declared_candidates {
             let _ = writeln!(
@@ -441,7 +465,7 @@ fn render(report: &Report) -> String {
         Status::NothingMeasured => {
             let _ = writeln!(
                 out,
-                "\nnothing measured: all {} candidates are ignored by [[coverage.ignore]]; read them again",
+                "\nnothing measured: all {} candidates are ignored (per-line entries and rules); read them again",
                 report.raw_candidates
             );
         }
@@ -508,7 +532,7 @@ impl CoverageCommand {
             WorkspaceIndexer::build_snapshot_from_files(&config, &roots, &files, None, None, None);
         let sites = graph_sites(&snapshot.contract_graph);
         let declared = declared_rows(&config.coverage.candidates);
-        let (candidates, tally) = scan_files(&files, &roots, &base, &declared);
+        let (candidates, tally) = scan_files_with(&files, &roots, &base, shown_line, None, &declared);
         let root_names: Vec<String> = roots.iter().map(|r| display_path(&base, r)).collect();
         let mut report = build_report(
             &candidates,
@@ -520,6 +544,7 @@ impl CoverageCommand {
             &tally,
         );
         report.pattern_warnings = unmatched_file_patterns(&config, &files);
+        report.pattern_warnings.extend(exclude_secret_warning(&config));
         if json {
             // Commandment 3 exemption: a CLI subcommand, never the JSON-RPC loop.
             let mut stdout = std::io::stdout();
@@ -814,20 +839,19 @@ mod tests {
 
     #[test]
     fn noise_rows_drop_their_calls_and_keep_the_decoys() {
-        // Row 1, stream / process / socket lifecycle: dropped. Decoys: a domain event, and the
-        // lifecycle names that can carry a message (`connect`, `message`).
-        let src = "stream.on('data', f)\nproc.once(\"SIGTERM\", f)\nsock.on('close', f)\nbus.on('order.created', f)\nsock.on('message', f)\nsock.on('connect', f)\n";
-        assert_eq!(lines(src, Lang::JsTs), vec![4, 5, 6]);
-        // Row 2, BullMQ worker lifecycle: dropped. Decoy: a job event with a domain name.
-        let src = "worker.on('completed', f)\nworker.on('failed', f)\nqueue.on('stalled', f)\nbus.on('order.failed', f)\nbus.on('failed.order', f)\n";
-        assert_eq!(lines(src, Lang::JsTs), vec![4, 5]);
-        // Row 3, rxjs `.subscribe()` with no argument: dropped. Decoy: a subscribe with a topic.
-        let src = "obs$.subscribe()\nobs$.subscribe( )\nbus.subscribe('orders')\n";
-        assert_eq!(lines(src, Lang::JsTs), vec![3]);
-        // Row 4, a function or arrow observer after `.pipe(...)`: dropped. Decoys: the same
-        // arrow on a receiver that is not a pipe chain (a bus), and a pipe chain with a string.
-        let src = "src$.pipe(map(x => x)).subscribe(v => use(v))\nsrc$\n  .pipe(filter((a) => a), take(1))\n  .subscribe(async function (v) { use(v); })\nbus.subscribe(msg => handle(msg))\nsrc$.pipe(take(1)).subscribe('orders')\n";
-        assert_eq!(lines(src, Lang::JsTs), vec![5, 6]);
+        // Row 1, stream / process / socket lifecycle: dropped. Decoys: a domain event, the
+        // lifecycle names that can carry a message (`connect`, `message`), and receivers that
+        // carry messages (a node-rdkafka consumer, an event bus).
+        let src = "readStream.on('data', f)\nprocess.once(\"SIGTERM\", f)\nsock.on('close', f)\nbus.on('order.created', f)\nsock.on('message', f)\nsock.on('connect', f)\nconsumer.on('data', msg => handle(msg))\nthis.kafkaClient.on('error', f)\neventBus.on('end', f)\nfoo().on('data', f)\n";
+        assert_eq!(lines(src, Lang::JsTs), vec![4, 5, 6, 7, 8, 9]);
+        // Row 2, BullMQ worker lifecycle: dropped. Decoys: a job event with a domain name, and
+        // queue-side receivers (`queueEvents`, `bus`, `queue`).
+        let src = "worker.on('completed', f)\nthis.worker.on('failed', f)\nbus.on('order.failed', f)\nqueueEvents.on('completed', f)\nbus.on('failed', f)\nqueue.on('stalled', f)\n";
+        assert_eq!(lines(src, Lang::JsTs), vec![3, 4, 5, 6]);
+        // Row 3, rxjs `.subscribe()` with no argument: dropped. Decoys: a subscribe with a topic,
+        // and a function observer, which is a real consumer (`ofType(X).pipe(...).subscribe(fn)`).
+        let src = "obs$.subscribe()\nobs$.subscribe( )\nbus.subscribe('orders')\nthis.eventBus.ofType(X).pipe(filter(e => e.ok)).subscribe(({ entity }) => run(entity))\nsrc$.subscribe(v => use(v))\n";
+        assert_eq!(lines(src, Lang::JsTs), vec![3, 4, 5]);
         // The noise rows are JS and TS only: the same text in Python stays.
         assert_eq!(lines("worker.on('failed', f)\n", Lang::Python), vec![1]);
         // A lifecycle line that also publishes stays: the second call is its own match.
@@ -835,6 +859,15 @@ mod tests {
             lines("stream.on('data', d => bus.publish(d))\n", Lang::JsTs),
             vec![1]
         );
+    }
+
+    #[test]
+    fn dropped_noise_lines_are_counted_and_a_kept_line_is_not() {
+        let src = "readStream.on('data', f)\nobs$.subscribe()\nstream.on('data', d => bus.publish(d))\nconsumer.on('data', f)\n";
+        let (found, noise) = scan_source_with(src.as_bytes(), Lang::JsTs, clip, &[]);
+        assert_eq!(found.keys().copied().collect::<Vec<_>>(), vec![3, 4]);
+        // Lines 1 and 2 were dropped; line 3 was also matched by a noise row but stays.
+        assert_eq!(noise, 2);
     }
 
     #[test]
@@ -858,7 +891,7 @@ mod tests {
         let regexes: Vec<(usize, &Regex)> = rows.iter().map(|r| (r.idx, &r.re)).collect();
         let found = scan_source_with(src.as_bytes(), Lang::JsTs, clip, &regexes);
         let by_line: Vec<(usize, Option<usize>)> =
-            found.iter().map(|(l, (_, d))| (*l, *d)).collect();
+            found.0.iter().map(|(l, (_, d))| (*l, *d)).collect();
         // Line 4 is found by the table first: it is not credited to the declared row.
         assert_eq!(by_line, vec![(1, Some(0)), (4, None)]);
     }
@@ -979,5 +1012,29 @@ mod tests {
             unmatched_file_patterns(&config, &[(0, PathBuf::from("/w/a.py"))]).len(),
             2
         );
+    }
+
+    #[test]
+    fn dropped_noise_is_printed_per_root_and_in_the_json() {
+        let tally = ScanTally {
+            noise_by_root: BTreeMap::from([(0, 7)]),
+            ..ScanTally::default()
+        };
+        let r = build_report(
+            &[cand("a.ts", 1)],
+            &[],
+            &["svc".to_string()],
+            &CoverageConfig::default(),
+            50,
+            0.9,
+            &tally,
+        );
+        assert_eq!((r.noise_dropped, r.roots[0].noise_dropped), (7, 7));
+        let text = render(&r);
+        assert!(
+            text.contains("7 dropped as noise (stream/process/worker lifecycle, rxjs).\n  svc: 7"),
+            "{text}"
+        );
+        assert!(!render(&report(&[cand("a.ts", 1)], &[], &[])).contains("dropped as noise"));
     }
 }

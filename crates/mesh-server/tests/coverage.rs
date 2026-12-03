@@ -351,3 +351,42 @@ fn a_brace_list_selects_both_extensions_and_a_pattern_matching_no_file_is_warned
         "[[coverage.candidates]] `emitDomain\\(`: file_pattern `*.{go,rs}` matches no indexed file"
     );
 }
+
+#[test]
+fn lifecycle_noise_is_dropped_counted_and_said_and_the_exclude_list_is_checked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("w.ts"),
+        "export function wire(stream: S, consumer: C) {\n  stream.on('data', f);\n\n\n\n  worker.on('completed', f);\n\n\n\n  consumer.on('data', g);\n}\n",
+    )
+    .expect("write");
+    let config = dir.path().join("mesh-mcp.toml");
+    std::fs::write(&config, CONFIG).expect("write config");
+    let home = tempfile::tempdir().expect("home");
+    let out = run(home.path(), &config, &["--json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).expect("json");
+    // `consumer.on('data', ...)` stays; the stream and worker lifecycle lines are dropped.
+    assert_eq!(report["raw_candidates"], 1);
+    assert_eq!(report["noise_dropped"], 2);
+    assert_eq!(report["roots"][0]["noise_dropped"], 2);
+    assert_eq!(report["ignores_dominate"], false);
+    let out = run(home.path(), &config, &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("2 dropped as noise (stream/process/worker lifecycle, rxjs)."),
+        "{stderr}"
+    );
+    // An explicit exclude list that drops the secret defaults is warned about, naming them.
+    let text = std::fs::read_to_string(&config).expect("read");
+    std::fs::write(
+        &config,
+        text.replacen("roots = [\".\"]", "roots = [\".\"]\nexclude_patterns = [\"**/dist/**\"]", 1),
+    )
+    .expect("rewrite");
+    let out = run(home.path(), &config, &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("warning: [workspace] exclude_patterns replaces the default list and no longer excludes .env*, *.pem, *.key, id_rsa*, secrets/"),
+        "{stderr}"
+    );
+}
