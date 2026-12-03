@@ -53,9 +53,6 @@ self-update and no update check, so an 8.0.1 install never learns that 1.0.0 exi
 
 ## SHOULD
 
-- Commandment 2: `payload::java_producer_call` -> `java_declared_type` (payload.rs:903, :970, :1071) is quadratic in
-  the `send` calls of one Java method (doubling the file quadruples the time; a 384 KB file of that shape takes minutes).
-  Pre-existing; found in the #197 review.
 - Event topics are shown lower-cased (`pizza_status`, `library-events.retry`) while broker names are case-sensitive
   (`PIZZA_STATUS`): show the name as written at the site or in the config (tasks-17 RESULTS.md).
 - `java_topics.rs`: a block-scoped local that shadows a field is read as the field (`:338-344`, false topic); a `@Value`
