@@ -3,8 +3,7 @@
 Four read-only questions over two systems split into one git repository per module or library: an exact set (MM1, DR1)
 and an inventory scored by F1 (MM2, DR2) for each system. Truth: sources read at the pinned commits, without mesh-mcp
 (evidence per item: `DERIVATION.md`). Purpose: arm A (no tool) against arm F (the prompt names MeshMCP), as `tasks-17`,
-on questions whose answer spans several repositories and tens of sites. **Nothing has been run with an agent**: this
-directory is preparation and free checks only.
+on questions whose answer spans several repositories and tens of sites. One pilot (MM2, arms A and F) has been run, results outside the repository; the full matrix has not.
 
 ## Workspace
 
@@ -41,12 +40,12 @@ with that in mind.
 | task | system | answer | expected lines | success |
 | :-- | :-- | :-- | --: | :-- |
 | MM1 | mmddd | `AnnouncingModule EventClassName ReactingModule`: events one module announces to the others and a different module reacts to (integration events published on the bus, subscribed and handled) | 8 | exact set |
-| MM2 | mmddd | `EventClassName record Module` (events the module's aggregates record, `AddDomainEvent`) and `EventClassName react Module` (classes with a notification handler, `INotificationHandler<T>`, and the domain events a read-model projector's `When(X)` methods receive, `Payments` only) | 99 (56 raise, 43 handle) | F1 >= 0.9 |
+| MM2 | mmddd | `EventClassName record Module` (events the module's aggregates record, `AddDomainEvent`) and `EventClassName react Module` (classes with a notification handler, `INotificationHandler<T>`, and the domain events a read-model projector's `When(X)` methods receive, `Payments` only) | 99 (56 raise, 43 handle) | F1 >= 0.95 |
 | DR1 | drestaurant | `ProducerRepository EventClassName ReactorRepository`: events produced in one repository and reacted to in a different one (the application repository counts as a reactor) | 21 | exact set |
-| DR2 | drestaurant | `EventClassName produce Repository` / `EventClassName react Repository` for every event class produced or reacted to somewhere | 52 (22 publish, 30 handle) | F1 >= 0.9 |
+| DR2 | drestaurant | `EventClassName produce Repository` / `EventClassName react Repository` for every event class produced or reacted to somewhere | 52 (22 publish, 30 handle) | F1 >= 0.95 |
 
 `check` normalises case, bullets, backticks, `./` and trailing `/`, and reads `raise` as `publish`; precision, recall and F1
-are over the set of lines. The threshold `F1_THRESHOLD = 0.9` is fixed here, before any run (it was the proposal's figure).
+are over the set of lines. The threshold is `F1_THRESHOLD = 0.95` (ticket 82; it was 0.9, the proposal's figure, fixed before any run). Reason, from the pilot: an arm F answer for MM2 that missed exactly the 17 `Payments` projector lines (precision 1.0, recall 0.828, F1 0.906) passed at 0.9 and fails at 0.95, so an answer that skips a whole family of lines no longer counts as a success. The tool alone (below) sits at F1 0.900 on MM2, so it does not pass MM2 by itself either: the agent has to find the projectors by reading.
 
 Edge cases the prompts state by behaviour, so that one reading is possible: MM1 counts a module as reacting only if it both
 registered its interest in the message and has code that runs on arrival (so `Payments` subscribing to
@@ -95,7 +94,7 @@ branch binary the paid run will use):
 Re-run after the 17 projector lines were added, binary `mesh-mcp 8.0.1` of the #81 branch (`mesh-mcp-p9-81-85b3808`; the
 `5e7c7d5` build named in the review no longer exists): MM1 0 of 8 (consumer side 8 of 8), **MM2 81 of 99, precision 1.0, recall
 0.818, F1 0.900** (the same 81 lines it found before, 81 of the then 82; none of the 17 projector lines, whose `When(X)` receivers the
-tool does not list; F1 sits exactly on `F1_THRESHOLD`, so the tool alone passes MM2 by equality, not by margin), DR1 21 of 21, DR2 F1 0.874.
+tool does not list; F1 sat exactly on the old threshold 0.9 and passed by equality; at 0.95 the tool alone fails MM2), DR1 21 of 21, DR2 F1 0.874.
 
 **Split effect on MM (measured, cause confirmed on one repository).** The same binary on the unsplit monorepo has 58 `Produces` and
 30 `Consumes` edges; on the split workspace 0 and 30. The `AddDomainEvent(new E(..))` convention is read only when the project
@@ -109,6 +108,12 @@ matching: `Meetings` alone also gives 0 `Produces`. Separately, MM1's publish si
 These figures give the event class names as queries; finding which classes exist is a first step the tool does not do for
 the reader (the DR graph has 96 event-stream nodes, commands included). The tasks were not changed after this run and the
 expected answers were frozen before it (`git log` of this directory): the check is information, not tuning.
+
+Expectations for the paid run, measured with the binary `mesh-mcp-4e9da39` (`origin/p9/base` 4e9da39, free `tool_check.py`, 2026-12-03):
+MM1 0 of 8 (consumer side 8 of 8), MM2 81 of 99 (precision 1.0, recall 0.818, F1 0.900, fails the 0.95 threshold), DR1 21 of 21 (passes),
+DR2 52 of 52 with 15 extra lines (precision 0.776, F1 0.874, fails). Read for arm T (no Grep, Glob or Bash): rows alone give a pass
+on DR1 only; MM1, MM2 and DR2 need the agent to read the files a row names (MM2: the 17 projector lines, DR2: drop the
+`@EventSourcingHandler` rows). A T failure on those three is a tool limit, not a protocol fault; a T success is the tool plus Read.
 
 ## Second pass
 
@@ -145,11 +150,13 @@ the same definitions (handler, publish, test exclusion), so a wrong definition w
 
 ## Cost bounds
 
-`--max-budget-usd` is a cap per run, not per matrix. Full matrix: 4 tasks x 2 arms x 3 repetitions = 24 runs at `--max-budget-usd 1.0`
-= at most **24 USD**, under the 25 USD cap approved for this set. Pilot (before the full run): 2 runs (one task, arms A and F, 1
-repetition) at `--max-budget-usd 1.5` = at most **3 USD**. Pilot and full run together are bounded by 27 USD, so a pilot is not
-free against the 25 USD cap unless its runs are reused or the cap is read as the full run alone; `run.py` prints the upper bound
-(`runs x cap`) before it starts. Nothing here has been run with `claude -p`.
+`--max-budget-usd` is a cap per run, not per matrix. Arms are A (no tool), F (MeshMCP loaded, prompt names it) and T (as F, with
+Grep, Glob and Bash removed). Full matrix: 4 tasks x 3 arms x 3 repetitions = 36 runs at `--max-budget-usd 1.0` = cap **36 USD**;
+the pilot (MM2, arms A and F) observed 0.18 USD per run, so the expected cost is about **7 USD** (36 x 0.18 = 6.5). The user's
+approved envelope is **25 USD**, which the cap alone exceeds: slice the run or reduce it, for example `--reps 2` = 24 runs (cap
+24 USD, expected about 4.5 USD), or one task at a time; `run.py` resumes and prints the upper bound (`runs x cap`) before it
+starts. A T run may cost more than F (reading files one by one): watch the first rows. Pilot rows (2 runs) are in
+`~/bench-results/multi2/results.jsonl`; they predate `verdict` and `disallowed_tools` in the row.
 
 ## Run
 
@@ -159,9 +166,9 @@ python3 tasks.py prepare ~/bench-ws/multi2/ws              # refuses existing di
 python3 -I second_pass.py ~/bench-ws/multi2/ws             # 0 missing, 0 extra
 python3 -I tool_check.py --binary PATH/mesh-mcp --workspace ~/bench-ws/multi2/ws
 mkdir -p ~/bench-results/multi2                            # outside the workspace's parent (run.py refuses it there)
-# full matrix: 24 runs x 1.0 = at most 24 USD (pilot: 2 runs x --max-budget-usd 1.5 = at most 3 USD, see Cost bounds)
+# full matrix: 36 runs x 1.0 = cap 36 USD, expected about 7 USD; the approved envelope is 25 USD, so slice it or use --reps 2 (see Cost bounds)
 # DRY RUN only (no --execute); a paid run needs the user's approval and MESH_AB_APPROVED_RUNS=<N>
-python3 ../run.py --tasks ~/bench-ws/multi2/ws/tasks.json --arms A F --reps 3 --results ~/bench-results/multi2/results.jsonl \
+python3 ../run.py --tasks ~/bench-ws/multi2/ws/tasks.json --arms A F T --reps 3 --results ~/bench-results/multi2/results.jsonl \
   --exclude-claude-md "$HOME/.claude/**" --mesh-binary PATH/mesh-mcp --mesh-config UNUSED_EACH_TASK_HAS_ITS_OWN --model MODEL \
   --max-budget-usd 1.0 --reset-worktree --claude-arg=--allowedTools --claude-arg=mcp__mesh-mcp
 ```
