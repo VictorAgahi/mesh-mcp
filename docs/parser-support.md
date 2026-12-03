@@ -1193,18 +1193,25 @@ A package reference alone puts no name in scope. A type the file declares or ali
 `AddDomainEvent` is **not a MediatR API**. It is a common convention: the aggregate keeps the event and the application
 later publishes the collection through MediatR. The publishing loop itself names no class, so the call that adds the
 event is read as the producer. It needs the file to import MediatR or its project to use it: a `PackageReference` to
-`MediatR`, `MediatR.Contracts` or `MediatR.Extensions.Microsoft.DependencyInjection`, or a global using. A repository
-whose manifest sits outside it (a polyrepo, or a monorepo split per module, with `Directory.Packages.props` above the
-repository root) is also bound when **a file of the same repository** declares a MediatR notification handler:
-`INotificationHandler<E>` or `NotificationHandler<E>` bound by `using MediatR;` or the qualified name, with a usable
-event type. A bare `using MediatR;` and an `IRequestHandler<..>` are **not** evidence (a project that only sends
-requests keeps its `AddDomainEvent` unread). The evidence is per repository: a handler elsewhere binds nothing. Nothing
+`MediatR`, `MediatR.Contracts` or `MediatR.Extensions.Microsoft.DependencyInjection`, or a global using. **Fallback**: a
+repository whose manifest sits outside it (a polyrepo, or a monorepo split per module, with `Directory.Packages.props`
+above the repository root) shows MediatR only through its sources. When **no `.csproj` or props file of the repository
+names MediatR** and **a file of that repository declares a MediatR notification handler** (`INotificationHandler<E>` or
+`NotificationHandler<E>`, bound by `using MediatR;` or the qualified name, with a usable event type, outside test
+paths), every `AddDomainEvent` of the repository is bound. As soon as one manifest of the repository names MediatR, the
+per-project rule alone applies (another project may use another bus). A bare `using MediatR;`, a `global using` of
+the project, an `IRequestHandler<..>` and a handler in a test file are **not** evidence. The evidence is per
+repository: a handler in another repository binds nothing. Residual: a repository whose manifest sits above its root
+and that also uses another bus with its own `AddDomainEvent` gets false producers from the fallback. Nothing
 checks that the collection is really published.
 
 **Project**: the nearest directory above a file that holds a `.csproj`. It takes that file and the nearest
 `Directory.Build.props` and `Directory.Packages.props` at or above it (`PackageReference`, `GlobalPackageReference`,
 `Using`; a `PackageVersion` references nothing). A change to one of these files, or to a global using, reloads the
-files that wait on it. `diff_mesh` resolves both versions of a file against the **working tree's** projects.
+files that wait on it; so does a notification handler appearing or disappearing in the repository, and a manifest of
+the repository starting or ceasing to name MediatR (it ends or restores the fallback). `diff_mesh` resolves both
+versions of a file against the **working tree's** projects and handlers: a branch that adds the repository's first
+handler shows no new producers for the unchanged `AddDomainEvent` files, both sides use the same table.
 
 **You will not get**: `IRequest` / `IRequestHandler` / `Send` (request and response, not events); a publish of a
 `foreach` item, a field, a factory result or a variable typed by an interface or by `Notification`, `Event`,
@@ -1215,7 +1222,8 @@ a publisher inherited from a base class of another file or obtained from the ser
 in-house `IEventsBus.Publish(new X(..))` of a project that wraps MediatR behind its own bus (modular-monolith-with-ddd: no
 sound general rule, see L07 in `docs/eda-known-limits.md`); an
 `AddDomainEvent` in a project that gets MediatR only through a `ProjectReference` or another package (even when other
-files of that project import it); other
+files of that project import it), except under the repository fallback above (no manifest of the repository names
+MediatR and a handler is there); other
 collection names (`DomainEvents.Add(..)`, `RaiseDomainEvent`); other mediator libraries (`Mediator` source generator,
 `MassTransit.Mediator`). `ProjectReference` is not followed, MSBuild conditions are ignored, and a props file above
 every workspace root is not read; a `.csproj` the indexer refuses (size, long line: listed with the rejected files) marks
