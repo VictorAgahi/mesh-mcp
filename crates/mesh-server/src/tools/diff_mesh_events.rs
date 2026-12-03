@@ -189,6 +189,7 @@ pub(super) fn event_report(
         });
     }
     let (base, files) = base_graph(live, config, members, input);
+    let graphs = Graphs { live, base: &base };
     let paths: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     let base_sites = base.event_sites_in(&paths);
     let head_sites = live.event_sites_in(&paths);
@@ -424,8 +425,8 @@ pub(super) fn event_report(
         let more = r.sites.len().saturating_sub(MAX_SITE_ROWS);
         items.push(format!(
             "\n- renamed {} → {}: the same {} site(s): {}{}{}\n",
-            shown(&r.from),
-            shown(&r.to),
+            shown(&r.from, &graphs),
+            shown(&r.to, &graphs),
             r.sites.len(),
             sites.join(", "),
             if more > 0 {
@@ -441,7 +442,7 @@ pub(super) fn event_report(
         ));
     }
     for (ch, d) in &channels {
-        let mut item = format!("\n#### {}", shown(ch));
+        let mut item = format!("\n#### {}", shown(ch, &graphs));
         match d.link {
             Some(false) => item
                 .push_str(" — link cut: no producer on this channel reaches a consumer any more"),
@@ -465,7 +466,7 @@ pub(super) fn event_report(
                 item,
                 "- {sign} {} of {} in `{}` (`{at}`)",
                 role(s.producer),
-                shown(&s.channel),
+                shown(&s.channel, &graphs),
                 clip_line(&s.owner)
             );
         }
@@ -482,8 +483,8 @@ pub(super) fn event_report(
         for (hop, (confidence, fallback)) in list {
             items.push(format!(
                 "- {} → publishes {} _({}{})_\n",
-                end(&hop.entry, view),
-                end(&hop.publish, view),
+                end(&hop.entry, view, &graphs),
+                end(&hop.publish, view, &graphs),
                 confidence.label(),
                 if *fallback {
                     ", same-file fallback"
@@ -544,27 +545,48 @@ fn role(producer: bool) -> &'static str {
 }
 
 /// One end of a hop, on one line.
-fn end(e: &HopEnd, view: &RootView<'_>) -> String {
+fn end(e: &HopEnd, view: &RootView<'_>, graphs: &Graphs<'_>) -> String {
     let at = clip_path(&view.path(&e.file));
     match &e.channel {
         Some(ch) if e.kind == "producer" => {
-            format!("{} in `{}` (`{at}`)", shown(ch), clip_line(&e.owner))
+            format!(
+                "{} in `{}` (`{at}`)",
+                shown(ch, graphs),
+                clip_line(&e.owner)
+            )
         }
         Some(ch) => format!(
             "{} of {} in `{}` (`{at}`)",
             e.kind,
-            shown(ch),
+            shown(ch, graphs),
             clip_line(&e.owner)
         ),
         None => format!("{} `{}` (`{at}`)", e.kind, clip_line(&e.owner)),
     }
 }
 
+/// The two graphs a diff compares: a channel is spelled as the working tree spells it, and as the
+/// base does when it is gone from the working tree.
+struct Graphs<'a> {
+    live: &'a ContractGraph,
+    base: &'a ContractGraph,
+}
+
+impl Graphs<'_> {
+    fn of(&self, ch: &EventChannel) -> &ContractGraph {
+        if self.live.channel_has_sites(ch) {
+            self.live
+        } else {
+            self.base
+        }
+    }
+}
+
 /// A channel as shown, in Markdown: its broker qualifier always (`(broker unknown)` when the
 /// site's is not known), placeholder defaults stripped, and a key that may be a credential
 /// redacted.
-fn shown(ch: &EventChannel) -> String {
-    let key = shown_key(&ch.key);
+fn shown(ch: &EventChannel, graphs: &Graphs<'_>) -> String {
+    let key = shown_key(&graphs.of(ch).topic_display(&ch.key));
     match ch.broker {
         Some(b) => format!("`{}:{key}`", b.slug()),
         None => format!("`{key}` (broker unknown)"),
@@ -935,6 +957,37 @@ export class ReportListener {
             assert!(
                 line.contains("`inproc:") || line.contains("`kafka:"),
                 "{line}"
+            );
+        }
+    }
+
+    /// A channel is shown as its sites spell it (the working tree's, else the base's), though it
+    /// is joined and keyed lower case: `Orders` at both ends reads `kafka:Orders`; a consumer
+    /// that writes `orders` makes the spellings disagree, so the key is shown.
+    #[test]
+    fn a_channel_is_shown_as_its_sites_spell_it() {
+        let producer = |t: &str| {
+            format!("import {{ Producer }} from 'kafkajs';\n\nexport class OrderEvents {{\n  constructor(private readonly producer: Producer) {{}}\n\n  async placed(id: string) {{\n    await this.producer.send({{ topic: '{t}', messages: [{{ value: id }}] }});\n  }}\n}}\n")
+        };
+        let consumer = |t: &str| {
+            format!("import {{ Consumer }} from 'kafkajs';\n\nexport class OrderConsumer {{\n  constructor(private readonly consumer: Consumer) {{}}\n\n  async start() {{\n    await this.consumer.subscribe({{ topic: '{t}' }});\n  }}\n}}\n")
+        };
+        // An unchanged consumer, and a producer added by the diff.
+        for (consumer_topic, shown, other) in [
+            ("Orders", "kafka:Orders", "kafka:orders"),
+            ("orders", "kafka:orders", "kafka:Orders"),
+        ] {
+            let repo = TempRepo::new();
+            repo.write("src/kafka.consumer.ts", &consumer(consumer_topic));
+            repo.commit("base");
+            repo.git(&["checkout", "-q", "-b", "feature"]);
+            repo.write("src/kafka.producer.ts", &producer("Orders"));
+            let text = diff(&repo);
+            let ev = events(&text);
+            assert!(ev.contains(&format!("`{shown}`")), "{consumer_topic}\n{ev}");
+            assert!(
+                !ev.contains(&format!("`{other}`")),
+                "{consumer_topic}\n{ev}"
             );
         }
     }

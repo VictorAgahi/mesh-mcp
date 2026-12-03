@@ -345,7 +345,12 @@ impl Aggregate {
             } else {
                 let gi = *interned.entry((kind, name)).or_insert_with(|| {
                     groups.push(Group {
-                        name: name.to_string(),
+                        // Grouped by the key, shown as its sites spelled it.
+                        name: if kind == GroupKind::Topic {
+                            graph.hub_display(node).to_string()
+                        } else {
+                            name.to_string()
+                        },
                         kind,
                         contracts: 0,
                         by_kind: BTreeMap::new(),

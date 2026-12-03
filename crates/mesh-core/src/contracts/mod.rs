@@ -128,17 +128,23 @@ pub const MAX_WILDCARD_PRODUCERS: usize = 256;
 /// segment starts with an uppercase letter and whose last is CONSTANT_CASE is
 /// reduced; a broker literal such as `orders.created` is kept whole.
 pub fn normalize_topic_key(raw: &str) -> String {
+    topic_spelling(raw).to_lowercase()
+}
+
+/// A topic as its site wrote it: [`normalize_topic_key`] without the lowercasing (quotes and
+/// `typeof` stripped, a member reference reduced to its member). Display only: the registry
+/// still joins on the lowercase key.
+pub fn topic_spelling(raw: &str) -> &str {
     let trimmed = raw
         .trim()
         .trim_matches(|c| c == '\'' || c == '"' || c == '`')
         .trim();
     let expr = trimmed.strip_prefix("typeof ").map_or(trimmed, str::trim);
-    let key = if is_member_ref(expr) {
+    if is_member_ref(expr) {
         expr.rsplit('.').next().unwrap_or(expr)
     } else {
         expr
-    };
-    key.to_lowercase()
+    }
 }
 
 /// Whether `expr` is spelled like a code reference to an enum or constant member
@@ -507,6 +513,10 @@ pub struct ContractGraph {
     reverse_deps: HashMap<CompactStr, Vec<NodeId>>,
     topic_producers: HashMap<CompactStr, Vec<NodeId>>,
     topic_consumers: HashMap<CompactStr, Vec<NodeId>>,
+    /// Per topic key, the spelling each registered site wrote it with (see [`topic_spelling`]).
+    /// Display only, read through `topic_display`; pruned with the site by `patch_files`. A site
+    /// added by `add_edge` records none and has no say.
+    topic_spellings: HashMap<CompactStr, Vec<(NodeId, CompactStr)>>,
     /// Per topic key and site, the brokers a producer / consumer is statically known to talk
     /// to (a [`Broker::bit`] mask). A site with no entry has an unknown broker. Never read
     /// for display: the topic pass partitions a name's sites by it (see `broker`).

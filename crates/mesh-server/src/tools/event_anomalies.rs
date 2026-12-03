@@ -151,6 +151,7 @@ impl McpTool for EventAnomaliesTool {
             scope: raw_scope,
             coverage: (!coverage.is_empty()).then(|| coverage.join("; ")),
             roots: state.allowed_roots.len(),
+            graph: &snapshot.contract_graph,
         };
         let text = MarkdownFormatter::format_event_anomalies(&report, &state.allowed_roots, &view);
         Ok(ToolOutput::text(text))

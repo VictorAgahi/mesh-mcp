@@ -60,8 +60,6 @@ self-update and no update check, so an 8.0.1 install never learns that 1.0.0 exi
   (3-4.5x slower on hostile shapes, bounded); `jvm_brokers.rs:676` `names()` is still method-wide (same shadow shape).
 - Hostile Java tests call `extract()` with the 2 s wall-clock parse budget and fail "must parse" under load
   (`java_spring_publish.rs:11`, :500): use `extract_with_budget` with a large budget in hostile tests.
-- Event topics are shown lower-cased (`pizza_status`, `library-events.retry`) while broker names are case-sensitive
-  (`PIZZA_STATUS`): show the name as written at the site or in the config (tasks-17 RESULTS.md).
 - Python topics (#196 review): a function-local rebinding still reads the module value; a yaml/json config loader is not
   read; a camelCase yaml key read via the loader stays unresolved.
 - Recall: framework pattern packs detected from manifests: Eventuate Tram (L03, 52), Debezium, SmallRye, Pulsar,

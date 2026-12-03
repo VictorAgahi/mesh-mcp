@@ -529,7 +529,10 @@ impl MarkdownFormatter {
                             !matches!(o.outcome, FlowOutcome::NoCounterpart)
                                 && mesh_core::is_subject_pattern(&o.topic)
                                 && !mesh_core::is_subject_pattern(&nx.topic)
-                                && mesh_core::subject_matches(&o.topic, &nx.topic)
+                                && mesh_core::subject_matches(
+                                    &o.topic.to_lowercase(),
+                                    &nx.topic.to_lowercase(),
+                                )
                         });
                         match covering {
                             Some(w) => format!(
