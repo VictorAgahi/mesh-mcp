@@ -51,7 +51,7 @@ function `Until` of `k8s.io/apimachinery/pkg/util/wait` (callers of one exported
 ## Fixed definitions
 
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0, default tags, go 1.27.4, `GOFLAGS=-mod=vendor`. Non-test package: at least one built
-`.go` file not ending in `_test.go`. vendor/ and testdata/ ignored. Edges: imports of those files only.
+`.go` file not ending in `_test.go`. vendor/ and testdata/ ignored. Nested modules (a library directory with its own `go.mod`, e.g. `code-generator/examples`) are outside the library (the `./staging/src/k8s.io/<m>/...` pattern never entered them; the prompt sentence saying so was added after review, 2026-12-03, expected answers unchanged). Edges: imports of those files only.
 
 ## Extension 1 (written after the first answer sizes, still before any mesh-mcp action)
 

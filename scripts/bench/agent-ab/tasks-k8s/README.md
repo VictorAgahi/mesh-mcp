@@ -90,8 +90,9 @@ and mark a T row valid only if mesh-mcp loaded and at least one mesh call happen
 - Report per task and pooled; a pooled WIN that flips when one task is removed is "not robust"; a WIN licenses only "forced onto
   the tool, an agent answers large-scale questions better/cheaper". Kill criterion: `v9-DECISIVE-TEST.md` (mean dF1 >= 0.10,
   or |dF1| < 0.03 and cost(T) <= 0.5 x cost(A)).
-- The tool-alone check (what the frozen binary reconstructs of each answer, published before the run) is a separate step; it
-  is NOT in this directory because it requires reading mesh-mcp output, which the task-design step forbids.
+- The tool-alone check (what the frozen binary reconstructs of each answer, published before the run) was run after the task
+  design was frozen: [`TOOL_CHECK.md`](TOOL_CHECK.md), `tool_check.py`.
+- A row whose transcript touches `tasks.json`, the `tasks-k8s` directory or `expected/` (run.py `outside_paths`) is invalid.
 
 ## Limits
 
@@ -102,7 +103,10 @@ and mark a T row valid only if mesh-mcp loaded and at least one mesh call happen
 - M1/M2: the shipped `go.mod` and `staging/publishing/rules.yaml` describe module dependencies approximately and help every arm.
 - T1 and T2 answers are almost entirely inside `kubernetes` (253 of 264, 544 of 544), so they stress depth, not cross-repository
   reach; T3, S1, M1 and M2 cross repositories (11, 21, 25, 11 modules).
-- Not verified here: second pass (not written), tool-alone score, a paid `run.py` run on this workspace (only its dry run was executed: 54 runs planned, shell probe ok, `--warm-home` accepted; the
+- Second pass (2026-12-03, independent agent from the prompts alone): T1 264, T2 544, S1 204, M2 22 identical; T3 and M1
+  identical once the nested module `code-generator/examples` is excluded (it counted it: +5 packages, +2 lines), which the
+  prompts now state.
+- Not verified here: a paid `run.py` run on this workspace (only its dry run was executed: 54 runs planned, shell probe ok, `--warm-home` accepted; the
   T/F arms were not started).
 
 ## Run

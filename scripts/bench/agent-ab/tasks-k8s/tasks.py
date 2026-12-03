@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The frozen large-scale A/F/T task set "tasks-k8s" (ticket 84, pre-registered decisive test, ~/.claude/plans/v9-DECISIVE-TEST.md):
-the Kubernetes source tree at one commit, the monorepo and its 33 staging modules as separate git repositories, five
+the Kubernetes source tree at one commit, the monorepo and its 33 staging modules as separate git repositories, six
 read-only questions about who depends on what (transitive dependents, direct importers, module-level blast radius).
 
 Truth: `go list -deps -json` on the unsplit tree (truth.py, first pass), then a second independent pass by another agent
@@ -89,7 +89,8 @@ INTRO = ("The current directory contains 34 separate git repositories that toget
 # What counts as a package and as a dependency: the exact rule of the truth (GOOS=linux GOARCH=amd64 CGO_ENABLED=0, no
 # extra tags, go 1.27).
 SCOPE = ("Ignore every `vendor/` directory (copies of third-party code), every `testdata/` directory, directories whose "
-         "name starts with `.` or `_`, and the separate tool modules under `kubernetes/hack/tools`; only the Go "
+         "name starts with `.` or `_`, and the separate tool modules under `kubernetes/hack/tools`, and any directory inside a library that has its own "
+         "`go.mod` (such as `code-generator/examples`): it is a separate module, not part of the library; only the Go "
          "packages of `kubernetes` and of the 33 libraries count. A package exists for this question only if at "
          "least one of its `.go` files takes part in a normal build for Linux on amd64 with cgo disabled and no extra "
          "build tags: files whose name ends in `_test.go` do not take part, nor do files that a build constraint "

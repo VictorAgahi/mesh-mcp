@@ -165,11 +165,13 @@ def callers(pk, uni, unsplit):
                     f"{root}/hack/zz-symuse/main.go"], check=True)
     exe = f"{root}/hack/zz-symuse/symuse.bin"
     subprocess.run(["go", "-C", root, "build", "-o", exe, "./hack/zz-symuse"], check=True,
-                   env={**os.environ, "GOFLAGS": "-mod=vendor"})  # host GOOS: the tool itself must run here
+                   env={**{k: v for k, v in os.environ.items() if k not in ("GOOS", "GOARCH", "CGO_ENABLED")},
+                        "GOFLAGS": "-mod=vendor"})  # host GOOS: the tool itself must run here
     imp = sorted({i for p, _ in S1 for i in direct(pk, uni, p)})
     out = subprocess.run([exe, ",".join(f"{p}:{f}" for p, f in S1), *imp], cwd=root, capture_output=True, text=True,
                          env={**os.environ, **ENV}, check=True).stdout
     res = collections.defaultdict(set)
+    subprocess.run(["rm", "-rf", f"{root}/hack/zz-symuse"], check=True)  # else a rerun's universe counts it
     for line in out.splitlines():
         key, pkg = line.split()
         res[tuple(key.split(":"))].add(pkg)

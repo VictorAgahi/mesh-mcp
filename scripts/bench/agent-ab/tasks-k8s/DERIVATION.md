@@ -103,3 +103,12 @@ property of the question, not a defect of the truth. No second variant (all tags
 
 Second pass: not written here. An independent agent derives every answer from the prompts alone (README.md); compare with
 `python3 tasks.py check TASK THEIR_FILE`.
+
+## Review notes (2026-12-03)
+
+- Nested modules: `staging/src/k8s.io/code-generator/examples` has its own `go.mod` (`module k8s.io/code-generator/examples`), so
+  the `./staging/src/k8s.io/<m>/...` pattern never listed it. The prompts did not say so; one sentence was added to SCOPE
+  after review (expected answers unchanged). Counting it would add 5 packages to T3 and `code-generator api`,
+  `code-generator client-go` to M1; T1, T2, S1, M2 are the same either way.
+- `truth.py` builds `symuse` for the host even when GOOS/GOARCH are exported as above, and removes `hack/zz-symuse` afterwards.
+
