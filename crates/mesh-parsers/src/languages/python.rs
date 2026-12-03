@@ -1219,10 +1219,10 @@ impl PythonExtractor {
             .flatten()
     }
 
-    /// Whether a local's string may name a topic: a single-token name (no whitespace, so not a
-    /// message or a statement) that is no credential, bound to a name that is no credential's.
+    /// Whether a local's string may name a topic: a single name-shaped token (no whitespace, so
+    /// not a message or a statement) that is no credential, bound to a name no credential has.
     fn local_literal_ok(name: &str, value: &str) -> bool {
-        !value.contains(char::is_whitespace) && constant_is_a_name(name, value)
+        constant_is_a_name(name, value)
     }
 
     fn string_literal_value(node: Node, source: &[u8]) -> Option<String> {
