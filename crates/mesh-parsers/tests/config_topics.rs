@@ -547,7 +547,8 @@ fn python_credential_named_topic_constants_never_hold_a_random_value() {
     let letters24 = ["aBcDeFgHiJ", "kLmNoPqRsT", "uVwX"].concat();
     let base62 = ["q9ZkWv3XrT", "bNm7LpHsDj", "Fg1CyAe5Uo", "Ix8BnMw2Qt"].concat();
     let dashed = format!("jobs-{letters24}");
-    let secrets = [&letters40, &letters24, &base62, &dashed];
+    let prefixed = ["ghp", "_", "orders"].concat();
+    let secrets = [&letters40, &letters24, &base62, &dashed, &prefixed];
     let mut code = String::from("from confluent_kafka import Producer\n");
     for (i, v) in secrets.iter().enumerate() {
         code += &format!("SECRET_KEY_STREAM{i} = '{v}'\n");
