@@ -189,3 +189,33 @@ fn project_files_are_watched() {
         Path::new("/w/a/Custom.props")
     ));
 }
+
+const BOUND_HANDLER: &str = "using MediatR;\nnamespace Svc;\npublic class Handler : INotificationHandler<OrderPaid>\n{\n    public Task Handle(OrderPaid n, CancellationToken ct) => Task.CompletedTask;\n}\n";
+
+#[test]
+fn a_handler_in_another_project_of_the_repository_binds_the_convention_and_a_reload_follows_it() {
+    // No props file and no package reference anywhere: the manifest lives outside the repository.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    write(&root, "Domain/Domain.csproj", PLAIN);
+    write(&root, "Domain/Models/Order.cs", ORDER);
+    write(&root, "App/App.csproj", PLAIN);
+    write(
+        &root,
+        "App/Requests.cs",
+        "using MediatR;\npublic class R : IRequestHandler<Get, Order> { }\n",
+    );
+    let state = state_for(&root, None);
+    assert!(rows(&state).is_empty(), "request handlers are no evidence");
+
+    write(&root, "App/Handler.cs", BOUND_HANDLER);
+    WorkspaceIndexer::reload_paths(&state, &[root.join("App/Handler.cs")]);
+    assert_eq!(
+        rows(&state),
+        ["App/Handler.cs sub orderpaid", "Domain/Order.cs pub orderplaced"]
+    );
+
+    std::fs::remove_file(root.join("App/Handler.cs")).unwrap();
+    WorkspaceIndexer::reload_paths(&state, &[root.join("App/Handler.cs")]);
+    assert!(rows(&state).is_empty());
+}

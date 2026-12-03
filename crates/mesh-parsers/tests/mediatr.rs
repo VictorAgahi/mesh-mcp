@@ -332,3 +332,75 @@ class A : INotificationHandler<Ev>
 "#;
     assert_eq!(sites(&extract(code)), vec![s('P', "Plain", 12)]);
 }
+
+const AGGREGATE: &str = "namespace Svc;\npublic class Order\n{\n    public void Place() { AddDomainEvent(new OrderPlaced()); }\n}\n";
+
+/// The sites of `AGGREGATE` (repo 0, no manifest at all) when `other` is another source file:
+/// `(path, code, repo)`.
+fn beside(other: &[(&str, &str, u16)]) -> Vec<(char, String, String, usize, bool)> {
+    let mut table = MediatrTable::default();
+    for (path, code, repo) in other {
+        let fi = PolyglotIndexer::extract(Path::new(path), code, *repo);
+        table.set_file(Path::new(path), MediatrFile::from_source(&fi.mediatr));
+    }
+    table.rebuild();
+    let mut fi = extract(AGGREGATE);
+    fi.link_mediatr(&table, Path::new(FILE));
+    sites(&fi)
+}
+
+const NOTIFY: &str = "using MediatR;\npublic class H : INotificationHandler<OrderPaid> { }\n";
+
+#[test]
+fn a_notification_handler_in_the_repository_binds_the_convention_without_a_manifest() {
+    // The manifest (a props file above the repository) is not indexed: the handler is the evidence.
+    assert_eq!(
+        beside(&[("/w/Svc/App/H.cs", NOTIFY, 0)]),
+        vec![heuristic("OrderPlaced", 4)]
+    );
+    // Qualified name, no `using`.
+    let qualified = "public class H : MediatR.INotificationHandler<OrderPaid> { }\n";
+    assert_eq!(
+        beside(&[("/w/Svc/H.cs", qualified, 0)]),
+        vec![heuristic("OrderPlaced", 4)]
+    );
+}
+
+#[test]
+fn only_a_bound_notification_handler_of_the_same_repository_counts() {
+    for (name, code, repo) in [
+        ("another repository", NOTIFY, 1),
+        (
+            "request handlers only (CQRS)",
+            "using MediatR;\npublic class H : IRequestHandler<Get, Order> { }\n",
+            0,
+        ),
+        (
+            "using only",
+            "using MediatR;\npublic class H { IMediator m; }\n",
+            0,
+        ),
+        (
+            "no MediatR import",
+            "public class H : INotificationHandler<OrderPaid> { }\n",
+            0,
+        ),
+        (
+            "another library",
+            "using Mediator;\npublic class H : INotificationHandler<OrderPaid> { }\n",
+            0,
+        ),
+        (
+            "catch-all event",
+            "using MediatR;\npublic class H : INotificationHandler<INotification> { }\n",
+            0,
+        ),
+        (
+            "hidden by a local type",
+            "using MediatR;\ninterface INotificationHandler<T> { }\npublic class H : INotificationHandler<OrderPaid> { }\n",
+            0,
+        ),
+    ] {
+        assert!(beside(&[("/w/Svc/App/H.cs", code, repo)]).is_empty(), "{name}");
+    }
+}

@@ -1788,6 +1788,7 @@ pub(crate) fn apply(
                 if owner.is_some() && node.is_none() {
                     continue;
                 }
+                out.mediatr.handler |= owner.is_some() && *bound;
                 let waiting = mesh_core::MediatrSite {
                     producer: owner.is_none(),
                     event: CompactStr::new(event),

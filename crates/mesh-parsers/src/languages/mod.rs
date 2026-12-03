@@ -419,6 +419,7 @@ impl FileIndex {
         if !other.mediatr.is_empty() {
             self.mediatr.repo_id = other.mediatr.repo_id;
             self.mediatr.global_using |= other.mediatr.global_using;
+            self.mediatr.handler |= other.mediatr.handler;
             self.mediatr
                 .sites
                 .extend(other.mediatr.sites.into_iter().map(|mut s| {
@@ -480,7 +481,7 @@ impl FileIndex {
         let repo_id = self.mediatr.repo_id;
         for site in sites {
             let bound = if site.convention {
-                project.uses
+                project.uses || table.repo_has_handler(repo_id)
             } else {
                 project.global_using
             };

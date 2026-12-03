@@ -15,7 +15,7 @@
 
 use crate::{CompactStr, RepoId};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 /// NuGet ids (compared without case) that bring MediatR itself.
@@ -47,12 +47,15 @@ pub struct MediatrSource {
     pub sites: Vec<MediatrSite>,
     /// The file holds `global using MediatR;`.
     pub global_using: bool,
+    /// The file declares a class that handles a MediatR notification: `using MediatR;` (or the
+    /// qualified name) binds it, so it is evidence that its repository uses MediatR events.
+    pub handler: bool,
     pub repo_id: RepoId,
 }
 
 impl MediatrSource {
     pub fn is_empty(&self) -> bool {
-        self.sites.is_empty() && !self.global_using
+        self.sites.is_empty() && !self.global_using && !self.handler
     }
 }
 
@@ -67,6 +70,9 @@ pub enum MediatrFile {
         global_using: bool,
         /// Sites wait on the project: the file is folded again when the projects move.
         waiting: bool,
+        /// See [`MediatrSource::handler`].
+        handler: bool,
+        repo: RepoId,
     },
 }
 
@@ -75,6 +81,8 @@ impl MediatrFile {
         (!source.is_empty()).then_some(Self::Source {
             global_using: source.global_using,
             waiting: !source.sites.is_empty(),
+            handler: source.handler,
+            repo: source.repo_id,
         })
     }
 }
@@ -149,6 +157,8 @@ pub struct MediatrTable {
     files: BTreeMap<PathBuf, MediatrFile>,
     /// By project directory, rebuilt from `files`.
     projects: BTreeMap<PathBuf, MediatrProject>,
+    /// Repositories with a MediatR notification handler in one of their files.
+    handler_repos: BTreeSet<RepoId>,
 }
 
 impl MediatrTable {
@@ -220,6 +230,25 @@ impl MediatrTable {
             }
         }
         self.projects = projects;
+        self.handler_repos = self
+            .files
+            .values()
+            .filter_map(|f| match f {
+                MediatrFile::Source {
+                    handler: true,
+                    repo,
+                    ..
+                } => Some(*repo),
+                _ => None,
+            })
+            .collect();
+    }
+
+    /// Whether a file of repository `repo` handles a MediatR notification. A repository whose
+    /// manifest sits outside it (a split polyrepo, a props file above its root) shows MediatR
+    /// only through its sources.
+    pub fn repo_has_handler(&self, repo: RepoId) -> bool {
+        self.handler_repos.contains(&repo)
     }
 
     /// The project of the source file at `path`; a file under no `.csproj` has none.
@@ -241,7 +270,7 @@ impl MediatrTable {
 
     /// Canonical text of everything resolution depends on: equal text, equal links.
     pub fn digest(&self) -> String {
-        format!("{:?}", self.projects)
+        format!("{:?}{:?}", self.projects, self.handler_repos)
     }
 
     /// Canonical lines for the snapshot fingerprint.
@@ -333,6 +362,8 @@ mod tests {
             Some(MediatrFile::Source {
                 global_using: true,
                 waiting: false,
+                handler: false,
+                repo: 0,
             }),
         );
         table.rebuild();
