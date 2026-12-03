@@ -58,8 +58,10 @@ Offered the tool and told to use it (F), the agent did not (0 MeshMCP calls in b
 tool's own coverage (MM2 0.900 against the tool alone 0.900) and no further. The only lines that discriminate on this set, the
 17 `Payments` projector `When(X)` methods, are a tool gap: no arm finds them.
 
-The full run (4 tasks x 3 arms x 3 repetitions, 24 USD envelope) was NOT run: decision recorded. Nothing in the pilots
-suggests more repetitions would close the MM2 gap, which is in the tool's readers, not in the sampling.
+The full run (24 USD envelope) was NOT run (lead's recommendation after pilot 3, 2026-12-03): on every pilot cell
+grep tied or beat the tool at about half the cost, F never called the tool, so more repetitions would confirm the same
+reading at up to 24 USD; the MM2 gap is in the tool's readers, not in the sampling, so the product fix (ticket 83) comes
+first and a single MM2 arm-T rerun (~0.5 USD) measures it.
 
 ## Limits
 
