@@ -1347,9 +1347,13 @@ ignores was 35.6 %: the agent wrote 929 per-line `[[coverage.ignore]]` entries b
 
 | Root | Start | Final | Raw (before ignores) | Ignored |
 |---|---|---|---|---|
-| TOTAL (3 roots) | 2.2 % | 95.1 % | 35.6 % | 929 entries |
+| saleor | 25.0 % | 98.3 % | 91.4 % | 9 |
+| novu | 0.0 % | 92.1 % | 34.5 % | 400 |
+| vendure | 0.1 % | 97.0 % | 26.6 % | 520 |
+| TOTAL | 2.2 % | 95.1 % | 35.6 % | 929 entries (928 effective, 1 stale) |
 
-Per root figures are not recorded here: only the TOTAL line was available to this ticket.
+Figures from the init agent's own report. The noise rows of T90 reduce the baseline candidates
+1485 -> 1121 (novu 640 -> 498, vendure 717 -> 495).
 
 `tool_check.py` mention recall on the six tasks, control (no init) against init:
 

@@ -515,6 +515,8 @@ pub fn file_pattern_needles(fp: &str) -> Vec<String> {
 
 /// Whether `path` matches any alternative of `file_pattern`, the way contract patterns read it:
 /// suffix or substring of the whole path, so `*.ts` also selects `/w/ts-utils/a.py`.
+// shortcut: `*.ts` needles `ts` and over-matches `ts-utils/a.py`, `*.{go,rs}` matches `/Users/`; kept so
+// extraction does not change, fix in a later ticket with a SCHEMA_VERSION bump.
 pub fn file_pattern_matches(file_pattern: &str, path: &str) -> bool {
     file_pattern_needles(file_pattern)
         .iter()
