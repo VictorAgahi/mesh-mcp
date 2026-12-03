@@ -420,3 +420,56 @@ fn a_handler_in_a_test_file_or_bound_by_a_global_using_is_no_evidence() {
     ])
     .is_empty());
 }
+
+#[test]
+fn a_projector_consumes_the_event_of_each_of_its_when_methods() {
+    let code = r#"namespace Svc;
+internal class FeesProjector : ProjectorBase, IProjector
+{
+    public async Task Project(IDomainEvent e) { await When((dynamic)e); }
+    private async Task When(FeeCreatedDomainEvent e) { }
+    public Task When(Svc.Events.FeePaidDomainEvent e) => Task.CompletedTask;
+    private Task When(FeeCreatedDomainEvent e, int extra) => Task.CompletedTask;
+    private Task When(IDomainEvent e) => Task.CompletedTask;
+    private Task When(int n) => Task.CompletedTask;
+    private Task Other(FeeLostDomainEvent e) => Task.CompletedTask;
+}
+"#;
+    assert_eq!(
+        in_project(code, Some((true, false))),
+        vec![
+            s('C', "FeeCreatedDomainEvent", 5),
+            s('C', "FeePaidDomainEvent", 6)
+        ]
+    );
+    // Like `AddDomainEvent`, it needs a project that uses MediatR.
+    assert!(in_project(code, Some((false, false))).is_empty());
+    assert!(in_project(code, None).is_empty());
+}
+
+#[test]
+fn an_aggregate_or_a_plain_class_with_when_methods_consumes_nothing() {
+    let project = Some((true, false));
+    // The aggregate rebuilds its own state: its `When` is not a reaction.
+    let aggregate = "namespace Svc;\npublic class Fee : Entity, IAggregateRoot\n{\n    private void When(FeeCreatedDomainEvent e) { }\n}\n";
+    assert!(in_project(aggregate, project).is_empty());
+    // A class not named `*Projector` is no projector, whatever it calls its methods.
+    let plain = "namespace Svc;\nclass FeeFolder : ProjectorBase\n{\n    private void When(FeeCreatedDomainEvent e) { }\n}\n";
+    assert!(in_project(plain, project).is_empty());
+    // A `*Projector` that raises events or derives from an aggregate base is an aggregate.
+    let raising = "namespace Svc;\nclass FeeProjector\n{\n    void Go() { AddDomainEvent(new FeeSent()); }\n    private void When(FeeCreatedDomainEvent e) { }\n}\n";
+    assert_eq!(
+        in_project(raising, project),
+        vec![heuristic("FeeSent", 4)],
+        "only the producer"
+    );
+    let based = "namespace Svc;\nclass FeeProjector : AggregateRoot\n{\n    private void When(FeeCreatedDomainEvent e) { }\n}\n";
+    assert!(in_project(based, project).is_empty());
+    let generic = "namespace Svc;\nclass FeeProjector : AggregateRoot<Guid>\n{\n    private void When(FeeCreatedDomainEvent e) { }\n}\n";
+    assert!(in_project(generic, project).is_empty());
+    let generic_entity = "namespace Svc;\nclass FeeProjector : Entity<Guid>, IAggregateRoot\n{\n    private void When(FeeCreatedDomainEvent e) { }\n}\n";
+    assert!(in_project(generic_entity, project).is_empty());
+    // `Apply(new X())` raises an event too (event-sourced aggregates).
+    let applying = "namespace Svc;\nclass FeeProjector\n{\n    void Go() { Apply(new FeeSent()); }\n    private void When(FeeCreatedDomainEvent e) { }\n}\n";
+    assert!(in_project(applying, project).is_empty());
+}

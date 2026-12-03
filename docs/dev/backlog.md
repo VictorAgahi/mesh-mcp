@@ -53,8 +53,6 @@ self-update and no update check, so an 8.0.1 install never learns that 1.0.0 exi
 
 ## SHOULD
 
-- C# read-model projector `When(XEvent)` methods are not read (MMDDD `Payments`, 17 handle lines of the 99 in MM2; no agent arm
-  found them either): ticket 83 in progress (tasks-multi2 RESULTS.md).
 - MM1 0 of 8 (tool alone, 4e9da39): the integration events go through `IEventsBus` and are not read as published, by decision L07.
 - DR2: 15 extra `handle` lines from the tool alone (4e9da39, precision 0.776, F1 0.874): the `@EventSourcingHandler` rows of the
   aggregates (`CourierCreatedEvent`, `CourierOrder{Assigned,Created,Delivered,NotAssigned}Event`, `CustomerCreatedEvent`,

@@ -1182,6 +1182,7 @@ An in-process channel named by the event class's simple name, as in [3.5](#35-in
 | a class, record or struct whose base list has `INotificationHandler<E>` (several allowed) or `NotificationHandler<E>` | consumer of `E`, at its `Handle(E, ..)` method (at the class when it declares none) |
 | `Publish(new E(..))`, `Publish<E>(..)` or `Publish(variable)` on a receiver declared `IMediator`, `IPublisher` or `Mediator` | producer of `E` |
 | `AddDomainEvent(new E(..))` / `AddDomainEvents(..)`, same argument rules, any receiver | producer of `E`, **`heuristic`** |
+| a class named `*Projector` with a method `When(E e)` (one parameter, any visibility; any class type is taken, nothing checks that it is an event) | consumer of `E`, at the `When` method, gated like `AddDomainEvent` |
 
 A variable (or parameter) argument is read only when the enclosing method or lambda declares it with an explicit class,
 or as `var x = new E(..)`.
@@ -1212,6 +1213,16 @@ files that wait on it; so does a notification handler appearing or disappearing 
 the repository starting or ceasing to name MediatR (it ends or restores the fallback). `diff_mesh` resolves both
 versions of a file against the **working tree's** projects and handlers: a branch that adds the repository's first
 handler shows no new producers for the unchanged `AddDomainEvent` files, both sides use the same table.
+
+**Projectors.** A read-model projector is reached by reflection (`When((dynamic)e)`, every `*Projector` registered by
+name), so only its name and its `When` overloads show it. A class that calls `AddDomainEvent(s)` or `Apply`, or derives
+from `Entity`, `AggregateRoot` or `Aggregate`, is no projector (an aggregate's own `When` rebuilds its state). The
+gate is the `AddDomainEvent` one: the file imports MediatR, or its project uses it, or the repository fallback applies.
+Caveats: `When(DateTime)` or `When(FeeDto)` would be taken (harmless in the corpus: only MMDDD has `*Projector`
+classes); the raise check reaches nested classes and any `.Apply(` call (`query.Apply(spec)`) skips the projector (a
+projector missed, never a wrong one); a partial class is judged per file; bases such as `*AggregateBase`, or an
+aggregate base two levels up, are not recognised (generic `AggregateRoot<T>` and `Entity<T>` are). Marten (`Apply(E)`, `Project(E, ..)`) and EventStore subscription shapes are not read: `Apply` also names an aggregate's
+own state change, and no name rule separates the two.
 
 **You will not get**: `IRequest` / `IRequestHandler` / `Send` (request and response, not events); a publish of a
 `foreach` item, a field, a factory result or a variable typed by an interface or by `Notification`, `Event`,
