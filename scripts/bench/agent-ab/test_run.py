@@ -319,6 +319,24 @@ class Isolation(unittest.TestCase):
             row = run.execute({"task": "T1", "arm": "B", "rep": 0, "order": 0}, {"id": "T1", "prompt": "Q", "repo": str(bad)}, args("claude"))
             self.assertNotIn("forced", row)
 
+    def test_an_h_run_without_context_is_a_row_and_spends_nothing(self):
+        with tempfile.TemporaryDirectory() as w:
+            row = run.execute({"task": "T1", "arm": "H", "rep": 0, "order": 0}, {"id": "T1", "prompt": "Q", "repo": w}, args("claude"))
+            self.assertEqual((row["status"], row["context_chars"]), ("error", 0))
+            self.assertIn("no `context`", row["error"])
+            self.assertNotIn("forced", row)
+
+    def test_arm_h_is_refused_for_a_task_without_context(self):
+        with tempfile.TemporaryDirectory() as w:
+            tasks = Path(w) / "t.json"
+            tasks.write_text(json.dumps({"tasks": [{"id": "T1", "prompt": "Q", "repo": w, "context": "c"}, {"id": "T2", "prompt": "Q", "repo": w}]}))
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), mock.patch.object(sys, "argv", ["run.py", "--tasks", str(tasks), "--arms", "A", "H",
+                                                                                     "--results", str(Path(w) / "r" / "x.jsonl")]):
+                with self.assertRaises(SystemExit):
+                    run.main()
+            self.assertIn("arm H needs a `context` in every task (missing: T2)", err.getvalue())
+
     def test_three_arms_rotate(self):
         runs = run.plan_runs([{"id": "T1"}], ["A", "B", "C"], 3)
         self.assertEqual("".join(r["arm"] for r in runs), "ABCBCACAB")
@@ -354,6 +372,18 @@ class Config(unittest.TestCase):
         self.assertEqual(m[2], "q" + run.M_NOTE)
         self.assertNotIn("--allowedTools", m)
         self.assertNotIn("--disallowedTools", m)
+
+    def test_arm_h_is_arm_a_plus_the_context_before_the_task(self):
+        task = {"prompt": "Do X.", "context": "CHAIN: E -> H1, H2"}
+        with tempfile.TemporaryDirectory() as w:
+            h, a = run.claude_cmd("H", args("claude"), task, w), run.claude_cmd("A", args("claude"), task, w)
+            mcp = json.loads(Path(h[h.index("--mcp-config") + 1]).read_text())
+        self.assertEqual(h[2], run.HOOK_HEADER + "CHAIN: E -> H1, H2" + run.HOOK_TASK + "Do X.")
+        self.assertEqual(a[2], "Do X.")  # arm A never sees the context
+        self.assertEqual(mcp, {"mcpServers": {}})
+        self.assertEqual(h[h.index("--allowedTools") + 1], "Bash")
+        self.assertNotIn(run.FORCED, h[2])
+        self.assertEqual(run.allowed_tools("H", "unrestricted"), run.allowed_tools("A", "unrestricted"))
 
     def test_probe_verdict(self):
         def stream(result, is_error=False):

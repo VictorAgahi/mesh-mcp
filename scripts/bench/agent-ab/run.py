@@ -11,6 +11,9 @@ line per run to a results file:
       is worth once used, apart from whether an agent chooses it
   T = F with the search tools removed from the child (--disallowedTools Grep,Glob,Bash,Agent; Read and Write stay): the agent
       cannot fall back to grep, so T against A measures what the tool alone gives, and T's rows say whether it can be used
+  H = A plus the context a coding hook would inject: the task's `context` field (the verbatim output of one MeshMCP call, generated
+      beforehand, tasks-change) is put before the task text. No MeshMCP server is loaded, the shell is as in A: H against A measures
+      what the context alone gives
   M = memorisation control: no tool at all (--tools ""), no MCP server, the answer comes from the model's memory. The runner
       writes the final message to ANSWER.txt so the task's success_cmd scores it like any arm. A task whose M row scores
       F1 >= 0.5 is dropped (protocol, tasks-eda-big README). A valid M row has tool_calls == 0.
@@ -41,7 +44,8 @@ and every row records what the child loaded (`child_loaded`, `operator_leak`).
 Tasks file (JSON, or the YAML subset of score_events.py; single-line prompts):
     {"tasks": [{"id": "T1", "prompt": "...", "repo": "/abs/path",
                 "commit": "<sha, optional>", "success_cmd": "<shell, optional>",
-                "mesh_config": "<optional, overrides --mesh-config>"}]}
+                "mesh_config": "<optional, overrides --mesh-config>",
+                "context": "<text arm H puts before the prompt, required by arm H>"}]}
 `success_cmd` runs in `repo` after the run; exit 0 = success. Without it
 `success` is null (judge by blind review, see the protocol).
 Multi-repository task: `"repos": {"child-dir": "<commit>", ...}` makes `repo` a workspace, a directory whose
@@ -144,7 +148,7 @@ def mesh_config_path(task, args, workdir):
 
 
 def mcp_config(arm, args, task, workdir):
-    if arm in ("A", "M"):
+    if arm in ("A", "M", "H"):
         cfg = {"mcpServers": {}}
     else:
         # A per-run HOME keeps the run away from the user's ~/.cache/mesh-mcp index cache and meshd.
@@ -170,11 +174,11 @@ MESH_ALLOWED = "mcp__mesh-mcp"  # an MCP tool needs a permission in headless mod
 
 
 def allowed_tools(arm, shell):
-    """The --allowedTools value of an arm, or None. `unrestricted` shell: Bash for A, B, C, F (not T: Bash is disallowed there) and
+    """The --allowedTools value of an arm, or None. `unrestricted` shell: Bash for A, B, C, F, H (not T: Bash is disallowed there) and
     the mesh-mcp tools wherever the server is loaded. Arm M has no tool at all."""
     if shell != "unrestricted" or arm == "M":
         return None
-    return ",".join(([] if arm == "T" else ["Bash"]) + ([] if arm == "A" else [MESH_ALLOWED]))
+    return ",".join(([] if arm == "T" else ["Bash"]) + ([] if arm in ("A", "H") else [MESH_ALLOWED]))
 
 
 TOOL_ARM_DISALLOWED = ("Grep", "Glob", "Bash", "Agent")  # arm T: no search, no shell, no subagent (it would bring them back); Read opens a row's file, Write makes ANSWER.txt
@@ -182,8 +186,19 @@ FORCED = (" Use the MeshMCP tools (the mcp__mesh-mcp__* tools) to answer this qu
           " your usual tools.")
 
 
+HOOK_HEADER = ("Context from the code index, generated automatically before this task (the output of one query on the event "
+               "this task is about):\n\n")
+HOOK_TASK = "\n\nTask:\n"
+
+
+def prompt_for(arm, task):
+    """The `claude -p` prompt of one arm: F and T append FORCED, M appends M_NOTE, H prepends the task's context."""
+    text = task["prompt"] + (FORCED if arm in ("F", "T") else M_NOTE if arm == "M" else "")
+    return HOOK_HEADER + task["context"] + HOOK_TASK + text if arm == "H" else text
+
+
 def claude_cmd(arm, args, task, workdir):
-    cmd = [args.claude, "-p", task["prompt"] + (FORCED if arm in ("F", "T") else M_NOTE if arm == "M" else ""), "--output-format", args.output_format,
+    cmd = [args.claude, "-p", prompt_for(arm, task), "--output-format", args.output_format,
            "--mcp-config", str(mcp_config(arm, args, task, workdir)), "--strict-mcp-config",
            "--permission-mode", args.permission_mode]
     cmd += ["--setting-sources", SETTING_SOURCES]
@@ -224,7 +239,7 @@ def parse_output(stdout):
 OUTSIDE = re.compile(r"(?:/Users|/home|/private|/tmp|/var|/etc|~|\$HOME|\$\{HOME\})(?:/[\w.\-]+)+|(?<![\w.])\.\./[\w.\-/]*"
                      # names of the harness's own files: a relative walk (`cd ..` repeated) is not a path, but reading the
                      # checker or the second pass needs one of these names
-                     r"|\b(?:tasks(?:-[\w]+)?\.json|tasks-eda-big[\w.\-/]*|tasks-k8s[\w.\-/]*|second-pass[\w.\-/]*|scout-[\w.\-/]*|eda\.toml|k8s\.toml)")
+                     r"|\b(?:tasks(?:-[\w]+)?\.json|tasks-eda-big[\w.\-/]*|tasks-change[\w.\-/]*|tasks-k8s[\w.\-/]*|second-pass[\w.\-/]*|scout-[\w.\-/]*|eda\.toml|k8s\.toml)")
 
 
 def outside_paths(stdout, repo, children=()):
@@ -412,6 +427,12 @@ def execute(run, task, args):
         row["forced"] = FORCED  # a reworded sentence must not mix with older F rows unseen
     if run["arm"] == "T":
         row["disallowed_tools"] = list(TOOL_ARM_DISALLOWED)
+    if run["arm"] == "H":
+        row["context_chars"] = len(task.get("context") or "")
+        if not row["context_chars"]:
+            row["error"] = "arm H: the task has no `context`"  # nothing was spent
+            row["wall_s"] = round(time.monotonic() - t0, 2)
+            return row
     try:
         row["commit"] = prepare_repo(task, args.reset_worktree)
     except (subprocess.SubprocessError, OSError, RuntimeError) as e:
@@ -576,7 +597,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tasks")
     ap.add_argument("--results", default="ab-results.jsonl")
-    ap.add_argument("--arms", nargs="+", default=["A", "B"], choices=["A", "B", "C", "F", "T", "M"])
+    ap.add_argument("--arms", nargs="+", default=["A", "B"], choices=["A", "B", "C", "F", "T", "M", "H"])
     ap.add_argument("--shell", choices=["unrestricted", "default"], default="unrestricted",
                     help="unrestricted: Bash fully allowed in arms A, B, C, F (Amendment 2.3); default: the pilot's permissions")
     ap.add_argument("--probe-shell", action="store_true",
@@ -610,6 +631,10 @@ def main():
         return probe_shell(args)
     if not args.tasks:
         ap.error("--tasks is required")
+    if "H" in args.arms:
+        missing = [t["id"] for t in load_tasks(args.tasks) if not t.get("context")]
+        if missing:
+            ap.error(f"arm H needs a `context` in every task (missing: {', '.join(missing)})")
     if set(args.arms) & {"B", "C", "F", "T"} and not (args.mesh_binary and args.mesh_config):
         ap.error("arms B, C, F and T need --mesh-binary and --mesh-config")
     if "C" in args.arms and not (args.routing_file and Path(args.routing_file).is_file()):
