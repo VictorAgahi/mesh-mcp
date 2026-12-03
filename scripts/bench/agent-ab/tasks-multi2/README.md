@@ -30,10 +30,10 @@ The first draft named `AddDomainEvent`, `INotificationHandler`, `@EventHandler`,
 greps reached DR1, DR2 and most of MM2 and the questions no longer needed the agent to discover how each system moves events
 (the goal of the set, as in `tasks-multi` M3 and M4). Now a prompt says what the code does: which business events a module or
 context announces or records, and which modules or contexts have code that runs when they occur. The truth is unchanged (the
-expected lists are byte-identical to the first draft); only the wording moved, and `selftest` fails if a prompt contains a
+expected lists were byte-identical to the first draft at that point; MM2 later gained 17 read-model projector lines after review, see the MM2 row below); only the wording moved, and `selftest` fails if a prompt contains a
 mechanism word (`AddDomainEvent`, `INotificationHandler`, `EventHandler`, `SagaEventHandler`, `EventSourcingHandler`, `MediatR`,
 `IntegrationEvent`, `IEventsBus`, `Publish`, `Subscribe`, `apply(`, `@`, `Axon`, ...) or spells a CamelCase class of three words
-or more. The answer verbs are behavioural too (`record`/`react`, `produce`/`react`); `check` reads `raise`, `record`, `produce`
+or more, or contains, case-insensitively, `saga`, `handler`, `projector`, `inotification`, `domainevent` or `ordersaga` (the words the README discloses stay allowed: notification, aggregate, read model). The answer verbs are behavioural too (`record`/`react`, `produce`/`react`); `check` reads `raise`, `record`, `produce`
 and `announce` as `publish` and `react` as `handle`, which is the form of the frozen expected lines. Plain words stay
 greppable ("event", "notification"): a result where an arm A agent still finds the answer quickly is read
 with that in mind.
@@ -41,7 +41,7 @@ with that in mind.
 | task | system | answer | expected lines | success |
 | :-- | :-- | :-- | --: | :-- |
 | MM1 | mmddd | `AnnouncingModule EventClassName ReactingModule`: events one module announces to the others and a different module reacts to (integration events published on the bus, subscribed and handled) | 8 | exact set |
-| MM2 | mmddd | `EventClassName record Module` (events the module's aggregates record, `AddDomainEvent`) and `EventClassName react Module` (classes with a notification handler, `INotificationHandler<T>`) | 82 (56 raise, 26 handle) | F1 >= 0.9 |
+| MM2 | mmddd | `EventClassName record Module` (events the module's aggregates record, `AddDomainEvent`) and `EventClassName react Module` (classes with a notification handler, `INotificationHandler<T>`, and the domain events a read-model projector's `When(X)` methods receive, `Payments` only) | 99 (56 raise, 43 handle) | F1 >= 0.9 |
 | DR1 | drestaurant | `ProducerRepository EventClassName ReactorRepository`: events produced in one repository and reacted to in a different one (the application repository counts as a reactor) | 21 | exact set |
 | DR2 | drestaurant | `EventClassName produce Repository` / `EventClassName react Repository` for every event class produced or reacted to somewhere | 52 (22 publish, 30 handle) | F1 >= 0.9 |
 
@@ -60,7 +60,7 @@ and not an aggregate rebuilding its own state from its past events (`@EventSourc
 | task | proposal | here | note |
 | :-- | :-- | :-- | :-- |
 | MM1 | about 10-15 lines | 8 | the system declares 7 integration events, publishes 6, and 3 modules consume them across modules; no more exist |
-| MM2 | about 60 lines | 82 | the proposal's "events and handling modules" (26 handle lines) was far below 60, so the raise side (56 lines) was added to keep the inventory at that order |
+| MM2 | about 60 lines | 99 | the proposal's "events and handling modules" (26 handle lines) was far below 60, so the raise side (56 lines) was added to keep the inventory at that order; 17 projector handle lines were added after review (below) |
 | DR1 | not sized | 21 | 5 lines to `drestaurant-order` (saga) and 16 to the application repository |
 | DR2 | about 100 lines | 52 | the system has 24 event classes in play (22 published, 30 handling pairs); the proposal's figure is about twice as large and is not reachable without counting the other application variants or `@EventSourcingHandler` |
 
@@ -70,7 +70,7 @@ DR 249 over all application variants, of which 124 in the 7 split repositories (
 ## What an agent has to read (estimate, not measured by an agent)
 
 Files that carry evidence, against production source files of the system: MM1 20 of 855 (`Publish(new` sites, `EventsBusStartup`
-of each module, integration event handlers); MM2 63 of 855 (every `AddDomainEvent` aggregate and every notification handler); DR1
+of each module, integration event handlers); MM2 68 of 855 (every `AddDomainEvent` aggregate, every notification handler and the 5 `Payments` read-model projectors); DR1
 and DR2 16 of 79 (8 aggregate and command-handler files, `OrderSaga.kt`, `CourierOrderSaga.kt`, 6 read-model handler files of the
 application). Once the mechanism is known (`apply(`, `@EventHandler`, `@SagaEventHandler` for DR) a `grep` reaches the 16 DR files at once, and
 the prompts no longer name it, so the agent has to discover it first; DR1 and DR2 stay the smaller pair (the information is spread
@@ -88,9 +88,14 @@ branch binary the paid run will use):
 | task | expected | found by the tool alone | tool lines not expected | F1 | note |
 | :-- | --: | --: | --: | --: | :-- |
 | MM1 | 8 | 0 (consumer side: 8 of 8) | 0 | n/a | no producer edge on the MM workspace (0 `Produces`, 30 `Consumes`), so every row says "No producer statically resolved"; see the split effect below |
-| MM2 | 82 | 26 | 0 | 0.481 | all 26 handle lines; none of the 56 raise lines (no `Produces` edge, same cause) |
+| MM2 | 82 | 26 | 0 | 0.481 | all 26 handle lines; none of the 56 raise lines (no `Produces` edge, same cause); measured before the 17 projector lines were added |
 | DR1 | 21 | 21 | 0 | exact set reached | 17 queries; every publisher (`apply`) and handler is listed with its repository |
 | DR2 | 52 | 52 | 15 | 0.874 | recall 1.0, precision 0.776: the 15 extra lines are `@EventSourcingHandler` rows (an aggregate replaying its own events) that the tool lists as consumers in the publisher's repository |
+
+Re-run after the 17 projector lines were added, binary `mesh-mcp 8.0.1` of the #81 branch (`mesh-mcp-p9-81-85b3808`; the
+`5e7c7d5` build named in the review no longer exists): MM1 0 of 8 (consumer side 8 of 8), **MM2 81 of 99, precision 1.0, recall
+0.818, F1 0.900** (the same 81 lines it found before, 81 of the then 82; none of the 17 projector lines, whose `When(X)` receivers the
+tool does not list; F1 sits exactly on `F1_THRESHOLD`, so the tool alone passes MM2 by equality, not by margin), DR1 21 of 21, DR2 F1 0.874.
 
 **Split effect on MM (measured, cause confirmed on one repository).** The same binary on the unsplit monorepo has 58 `Produces` and
 30 `Consumes` edges; on the split workspace 0 and 30. The `AddDomainEvent(new E(..))` convention is read only when the project
@@ -109,8 +114,9 @@ expected answers were frozen before it (`git log` of this directory): the check 
 
 `second_pass.py` re-derives all four answers from the split workspace without the regex truth files or the first-pass lists
 (own regexes over every non-test file, class-centered) and compares them with `tasks.py`: 0 missing and 0 extra on all four tasks
-(MM1 8/8, MM2 82/82, DR1 21/21, DR2 52/52). On top of that, 25 items drawn at random (seed 80: 4 MM1, 8 MM2, 5 DR1, 8 DR2, covering 18 distinct event classes)
-were read by hand in the source with `grep -n` and the code around each hit: 25 agree, 0 disagreement. Both passes share
+(MM1 8/8, MM2 99/99, DR1 21/21, DR2 52/52). On top of that, 25 items drawn at random (seed 80: 4 MM1, 8 MM2, 5 DR1, 8 DR2, covering 18 distinct event classes)
+were read by hand in the source with `grep -n` and the code around each hit: 25 agree, 0 disagreement (the draw predates the 17 projector lines, which
+were read in the 5 projector sources and are listed with file:line in `DERIVATION.md`). Both passes share
 the same definitions (handler, publish, test exclusion), so a wrong definition would be wrong in both; the README of
 `tasks-multi` has the same limit.
 
@@ -131,10 +137,19 @@ the same definitions (handler, publish, test exclusion), so a wrong definition w
   (3) MM2 (a) "record when their state changes": `MeetingFeePayment.Expire()` records the `Paid` event class (a quirk of the
   code, `DERIVATION.md`), so an agent reasoning from the method name would write a class that does not exist.
   (4) DR "repository" is the unit, so the four services of `drestaurant-microservices-rest` are one reactor; stated, not tested.
-  (5) The verbs `record`/`produce`/`react` are accepted aliases of the frozen ones; an agent writing `handle` or `publish` also passes.
+  (5) MM2 counts a read-model projector (`Payments` only: `When(X)` methods of the five `*Projector` classes) as a reaction and not an aggregate's own `When(X)` state rebuild, as DR does; the prompt says so by behaviour ("an updater of a read model" counts, "rebuilds the recording object's own state" does not), an agent may still list the aggregate rebuilds and lose precision.
+  (6) The verbs `record`/`produce`/`react` are accepted aliases of the frozen ones; an agent writing `handle` or `publish` also passes.
 - Three repetitions per arm are an indication. The inventories are scored by F1 with a fixed threshold, not by exact equality.
 - The checker is outside the workspace but readable; check each row's `outside_paths` and the transcripts before trusting a
   success. `ANSWER.txt` lives at the system directory (`WS/mmddd` or `WS/drestaurant`), which `run.py` refuses if it exists.
+
+## Cost bounds
+
+`--max-budget-usd` is a cap per run, not per matrix. Full matrix: 4 tasks x 2 arms x 3 repetitions = 24 runs at `--max-budget-usd 1.0`
+= at most **24 USD**, under the 25 USD cap approved for this set. Pilot (before the full run): 2 runs (one task, arms A and F, 1
+repetition) at `--max-budget-usd 1.5` = at most **3 USD**. Pilot and full run together are bounded by 27 USD, so a pilot is not
+free against the 25 USD cap unless its runs are reused or the cap is read as the full run alone; `run.py` prints the upper bound
+(`runs x cap`) before it starts. Nothing here has been run with `claude -p`.
 
 ## Run
 
@@ -144,8 +159,9 @@ python3 tasks.py prepare ~/bench-ws/multi2/ws              # refuses existing di
 python3 -I second_pass.py ~/bench-ws/multi2/ws             # 0 missing, 0 extra
 python3 -I tool_check.py --binary PATH/mesh-mcp --workspace ~/bench-ws/multi2/ws
 mkdir -p ~/bench-results/multi2                            # outside the workspace's parent (run.py refuses it there)
+# full matrix: 24 runs x 1.0 = at most 24 USD (pilot: 2 runs x --max-budget-usd 1.5 = at most 3 USD, see Cost bounds)
 # DRY RUN only (no --execute); a paid run needs the user's approval and MESH_AB_APPROVED_RUNS=<N>
 python3 ../run.py --tasks ~/bench-ws/multi2/ws/tasks.json --arms A F --reps 3 --results ~/bench-results/multi2/results.jsonl \
   --exclude-claude-md "$HOME/.claude/**" --mesh-binary PATH/mesh-mcp --mesh-config UNUSED_EACH_TASK_HAS_ITS_OWN --model MODEL \
-  --max-budget-usd 1.5 --reset-worktree --claude-arg=--allowedTools --claude-arg=mcp__mesh-mcp
+  --max-budget-usd 1.0 --reset-worktree --claude-arg=--allowedTools --claude-arg=mcp__mesh-mcp
 ```

@@ -54,6 +54,11 @@ class Verdict(unittest.TestCase):
         decoy = {"prompt": "Look at OrderPlacedNotificationHandler and AddDomainEvent."}  # the checks do fire
         self.assertEqual(tasks.named_classes(decoy), ["AddDomainEvent", "OrderPlacedNotificationHandler"])
         self.assertIn("AddDomainEvent", [w for w in tasks.FORBIDDEN if w in decoy["prompt"]])
+        for word in ("Saga", "handlers", "PROJECTOR", "INotification", "a domainevent", "ordersaga"):  # lower, upper, plural
+            self.assertTrue(tasks.banned_words({"prompt": f"x {word} y"}), word)
+        self.assertEqual(tasks.banned_words({"prompt": "a notification, an aggregate, a read model"}), [])
+        for t in tasks.TASKS:
+            self.assertEqual(tasks.banned_words(t), [], t["id"])
 
     def test_decoys_are_not_accepted(self):
         # a subscription without a handler and an event nobody publishes (MM1), a handler with no publisher (DR1)
@@ -71,7 +76,7 @@ class Verdict(unittest.TestCase):
         self.assertFalse(tasks.verdict(MINI, "")[0])
 
     def test_f1_on_the_real_inventories(self):
-        for tid, size in (("MM2", 82), ("DR2", 52)):
+        for tid, size in (("MM2", 99), ("DR2", 52)):
             t = BY_ID[tid]
             self.assertEqual(len(t["expected"]), size)
             full = "\n".join(t["expected"])
@@ -135,7 +140,7 @@ class Frozen(unittest.TestCase):
     def test_pinned_shas_and_sizes(self):
         self.assertEqual(tasks.SYSTEMS["mmddd"]["commit"][:7], "91c8ef2")
         self.assertEqual(tasks.SYSTEMS["drestaurant"]["commit"][:7], "920248e")
-        self.assertEqual({k: len(t["expected"]) for k, t in BY_ID.items()}, {"MM1": 8, "MM2": 82, "DR1": 21, "DR2": 52})
+        self.assertEqual({k: len(t["expected"]) for k, t in BY_ID.items()}, {"MM1": 8, "MM2": 99, "DR1": 21, "DR2": 52})
         self.assertEqual(sum(map(len, tasks.SPLIT_COMMITS.values())), 13)
 
 

@@ -121,7 +121,11 @@ EXPECTED_MM2 = ["MeetingAttendeeAddedDomainEvent raise Meetings",
     "MeetingCommentingEnabledDomainEvent raise Meetings",
     "MeetingCreatedDomainEvent handle Meetings",
     "MeetingCreatedDomainEvent raise Meetings",
+    "MeetingFeeCanceledDomainEvent handle Payments",
+    "MeetingFeeCreatedDomainEvent handle Payments",
     "MeetingFeeCreatedDomainEvent raise Payments",
+    "MeetingFeeExpiredDomainEvent handle Payments",
+    "MeetingFeePaidDomainEvent handle Payments",
     "MeetingFeePaidDomainEvent raise Payments",
     "MeetingFeePaidIntegrationEvent handle Meetings",
     "MeetingFeePaidNotification handle Payments",
@@ -161,23 +165,36 @@ EXPECTED_MM2 = ["MeetingAttendeeAddedDomainEvent raise Meetings",
     "NewUserRegisteredIntegrationEvent handle Meetings",
     "NewUserRegisteredIntegrationEvent handle Payments",
     "NewUserRegisteredNotification handle Registrations",
+    "PayerCreatedDomainEvent handle Payments",
     "PayerCreatedDomainEvent raise Payments",
+    "PriceListItemActivatedDomainEvent handle Payments",
     "PriceListItemActivatedDomainEvent raise Payments",
+    "PriceListItemAttributesChangedDomainEvent handle Payments",
     "PriceListItemAttributesChangedDomainEvent raise Payments",
+    "PriceListItemCreatedDomainEvent handle Payments",
     "PriceListItemCreatedDomainEvent raise Payments",
+    "PriceListItemDeactivatedDomainEvent handle Payments",
     "PriceListItemDeactivatedDomainEvent raise Payments",
     "ReplyToMeetingCommentAddedDomainEvent raise Meetings",
+    "SubscriptionCreatedDomainEvent handle Payments",
     "SubscriptionCreatedDomainEvent raise Payments",
     "SubscriptionCreatedNotification handle Payments",
     "SubscriptionExpirationDateChangedIntegrationEvent handle Meetings",
+    "SubscriptionExpiredDomainEvent handle Payments",
     "SubscriptionExpiredDomainEvent raise Payments",
+    "SubscriptionPaymentCreatedDomainEvent handle Payments",
     "SubscriptionPaymentCreatedDomainEvent raise Payments",
+    "SubscriptionPaymentExpiredDomainEvent handle Payments",
     "SubscriptionPaymentExpiredDomainEvent raise Payments",
+    "SubscriptionPaymentPaidDomainEvent handle Payments",
     "SubscriptionPaymentPaidDomainEvent raise Payments",
     "SubscriptionPaymentPaidNotification handle Payments",
+    "SubscriptionRenewalPaymentCreatedDomainEvent handle Payments",
     "SubscriptionRenewalPaymentCreatedDomainEvent raise Payments",
+    "SubscriptionRenewalPaymentPaidDomainEvent handle Payments",
     "SubscriptionRenewalPaymentPaidDomainEvent raise Payments",
     "SubscriptionRenewalPaymentPaidNotification handle Payments",
+    "SubscriptionRenewedDomainEvent handle Payments",
     "SubscriptionRenewedDomainEvent raise Payments",
     "SubscriptionRenewedNotification handle Payments",
     "UserCreatedDomainEvent raise UserAccess",
@@ -277,8 +294,9 @@ TASKS = [
                "ignore tests). For each module list (a) every event class that the module's own domain objects "
                "(aggregates and entities) record when their state changes, to be dispatched afterwards, and (b) every "
                "event or notification class, whether recorded in this module or announced by another one, for which "
-               "the module has code that runs when it occurs (commands and queries are not events). In (b) give the "
-               "class that the reacting code is written to receive. Write one line per pair, as "
+               "the module has code that runs when it occurs, such as an updater of a read model (commands and queries "
+               "are not events); code that merely rebuilds the recording object's own state from its past events "
+               "does not count. In (b) give the class that the reacting code is written to receive. Write one line per pair, as "
                "`EventClassName record Module` for (a) and `EventClassName react Module` for (b). The same class name "
                "may appear for two modules: one line for each.",
      "expected": EXPECTED_MM2},
@@ -391,6 +409,15 @@ FORBIDDEN = ("AddDomainEvent", "INotificationHandler", "EventHandler", "SagaEven
              "@", "AggregateLifecycle", "Axon")
 
 
+# Case-insensitive (substring) bans: the truth's vocabulary that the README does not disclose. "notification",
+# "aggregate" and "read model" are disclosed and allowed.
+BANNED_WORDS = ("saga", "handler", "projector", "inotification", "domainevent", "ordersaga")
+
+
+def banned_words(task):
+    return [w for w in BANNED_WORDS if w in task["prompt"].lower()]
+
+
 def named_classes(task):
     """CamelCase identifiers of three or more words the prompt spells out, except the answer-format placeholders."""
     ok = {"EventClassName", "AnnouncingModule", "ReactingModule", "ProducerRepository", "ReactorRepository",
@@ -407,6 +434,7 @@ def selftest():
         assert len(normalise(t["expected"])) == len(t["expected"]), t["id"]
         assert "mesh" not in t["prompt"].lower(), t["id"]
         assert not [w for w in FORBIDDEN if w in t["prompt"]], (t["id"], [w for w in FORBIDDEN if w in t["prompt"]])
+        assert not banned_words(t), (t["id"], banned_words(t))
         assert not named_classes(t), (t["id"], named_classes(t))  # behaviour, not class names
         repos = set(SYSTEMS[t["system"]]["splits"])
         for item in t["expected"]:  # the repository words of every item are real repositories

@@ -32,6 +32,8 @@ for repo,p in files("mmddd",(".cs",),SK):
     t_nocomment=re.sub(r"//[^\n]*","",t)
     if repo!="BuildingBlocks":
         for m in re.finditer(r"INotificationHandler\s*<\s*(\w+)\s*>",t_nocomment): handled.add(f"{m.group(1)} handle {repo}")
+        if re.search(r"class\s+\w+Projector\b",t_nocomment):  # read-model updater: its When(XDomainEvent) methods react
+            for m in re.finditer(r"Task\s+When\s*\(\s*(\w+DomainEvent)\b",t_nocomment): handled.add(f"{m.group(1)} handle {repo}")
         for m in re.finditer(r"new\s+(\w+DomainEvent)\s*\(",t_nocomment): raised.add((m.group(1),repo,p))
         for m in re.finditer(r"Publish\s*\(\s*new\s+(\w+)",t_nocomment): pubs.append((repo,m.group(1)))
         for m in re.finditer(r"SubscribeToIntegrationEvent<(\w+)>\(eventBus",t_nocomment): subs.append((repo,m.group(1)))
