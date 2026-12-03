@@ -12,6 +12,7 @@ against tasks-multi2's expected lines, before any mesh-mcp output was generated.
 Keep this file outside the task repositories: it holds the answers.
 """
 import argparse
+import time
 import importlib.util
 import json
 import re
@@ -237,6 +238,15 @@ def selftest(workspace=None):
     print("selftest ok")
 
 
+def keep_diff(task, workspace):
+    """The run's diff of every child repository, kept for a manual read (run.py's next --reset-worktree erases it)."""
+    out = Path.home() / "bench-change" / "results" / "diffs"
+    out.mkdir(parents=True, exist_ok=True)
+    ws = Path(workspace).resolve()
+    text = "".join(f"### {r.name}\n{git(r, 'diff', 'HEAD')}" for r in sorted(ws.iterdir()) if (r / ".git").exists())
+    (out / f"{task}-{time.strftime('%Y%m%d-%H%M%S')}.diff").write_text(text)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -261,6 +271,7 @@ def main():
         return selftest(a.workspace)
     truth = load_truth(a.task)
     result = score(truth, a.workspace)
+    keep_diff(a.task, a.workspace)
     print(json.dumps(result))
     sys.exit(0 if result["ok"] else 1)
 
