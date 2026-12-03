@@ -24,7 +24,7 @@ LIMITS = [
 ]
 PLAYBOOK_MAX_LINES = 60
 # Paths of a user's project, shown as examples in the setup guides.
-EXAMPLES = {".agents/services", ".agents/skills/proto-contract-evolution.md", ".agents/skills/mesh-mcp/SKILL.md"}
+EXAMPLES = {".agents/services", ".agents/skills/proto-contract-evolution.md", ".agents/skills/mesh-mcp/SKILL.md", ".agents/mesh-coverage.md"}
 
 
 def wrong_counts(text, count):
