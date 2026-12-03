@@ -428,11 +428,11 @@ fn python_local_literals_are_topics_only_where_a_topic_is_named() {
          \x20   sql = 'SELECT 1'\n\
          \x20   x.produce(sql)\n\
          def spaced(x):\n\
-         \x20   t = 'has space'\n\
-         \x20   x.produce(t, b'v')\n\
+         \x20   topic = 'has space'\n\
+         \x20   x.produce(topic, b'v')\n\
          def two_args(x):\n\
-         \x20   t = 'orders-out'\n\
-         \x20   x.produce(t, b'v')\n\
+         \x20   out_topic = 'orders-out'\n\
+         \x20   x.produce(out_topic, b'v')\n\
          def keyword(x):\n\
          \x20   t = 'kw-topic'\n\
          \x20   x.send(topic=t)\n\
@@ -449,8 +449,8 @@ fn python_local_literals_are_topics_only_where_a_topic_is_named() {
          def module_credential(ws):\n\
          \x20   ws.send({module_secret}, b'v')\n\
          def triple(x):\n\
-         \x20   t = \"\"\"trip\"\"\"\n\
-         \x20   x.produce(t, b'v')\n\
+         \x20   topic = \"\"\"trip\"\"\"\n\
+         \x20   x.produce(topic, b'v')\n\
          def module_triple(x):\n\
          \x20   x.produce(TRIPLE, b'v')\n\
          def unpacked(g, x):\n\
@@ -474,6 +474,69 @@ fn python_local_literals_are_topics_only_where_a_topic_is_named() {
     );
     // The canary never reaches the index, whatever the role.
     assert!(!format!("{:?}", fi.producers).contains(&token_value));
+}
+
+/// With several arguments the first may be the payload (`q.send(value, key)`): a local counts
+/// only if its own name says topic, unless the receiver is a claimed client or `topic=` is the
+/// only argument. Credential-named constants are no topics, except a name that ends in a topic
+/// word and holds a name (`PASSWORD_RESET_TOPIC`); a secret-shaped value never is.
+#[test]
+fn python_two_argument_sends_need_a_topic_named_local_and_credential_names_are_split() {
+    let canary = ["tok", "_", "abc123"].concat();
+    let api_token = ["API", "_TOKEN"].concat();
+    let code = format!(
+        "from confluent_kafka import Producer\n\
+         {api_token} = '{canary}'\n\
+         PASSWORD_RESET_TOPIC = 'password-reset'\n\
+         ROUTING_KEY = 'orders.created'\n\
+         KEY_EVENTS = 'key-events'\n\
+         def payload_pos(q):\n\
+         \x20   value = 'hello'\n\
+         \x20   q.send(value, b'k')\n\
+         def payload_kw(q):\n\
+         \x20   value = 'hello2'\n\
+         \x20   q.send(value, key=b'k')\n\
+         def named_pos(q):\n\
+         \x20   queue = 'named-pos'\n\
+         \x20   q.send(queue, b'k')\n\
+         def named_suffix(q):\n\
+         \x20   out_stream = 'named-suffix'\n\
+         \x20   q.send(out_stream, key=b'k')\n\
+         def claimed_payload_name():\n\
+         \x20   pr = Producer({{}})\n\
+         \x20   value = 'claimed-two'\n\
+         \x20   pr.send(value, b'k')\n\
+         def module_credential_topics(q):\n\
+         \x20   q.send(PASSWORD_RESET_TOPIC, b'v')\n\
+         \x20   q.send(ROUTING_KEY, b'v')\n\
+         \x20   q.send(KEY_EVENTS, b'v')\n\
+         \x20   q.send({api_token}, b'v')\n\
+         def local_credential_topic(q):\n\
+         \x20   password_reset_topic = 'pw-local'\n\
+         \x20   q.send(password_reset_topic, b'v')\n\
+         def local_secret_value(q):\n\
+         \x20   token_topic = '{canary}'\n\
+         \x20   q.send(token_topic, b'v')\n\
+         def local_credential_name(q):\n\
+         \x20   api_key = 'key-local'\n\
+         \x20   q.send(api_key, b'v')\n"
+    );
+    let fi = index("svc/two.py", &code);
+    assert_eq!(
+        recorded(&fi),
+        vec![
+            p("claimed-two"),
+            p("key-events"),
+            p("named-pos"),
+            p("named-suffix"),
+            p("orders.created"),
+            p("password-reset"),
+            p("pw-local"),
+        ],
+        "{:?}",
+        recorded(&fi)
+    );
+    assert!(!format!("{:?}", fi.producers).contains(&canary));
 }
 
 #[test]

@@ -104,21 +104,62 @@ impl Scope<'_> {
     }
 }
 
+/// Whether a local string literal may name a topic at a call site: where the call names a topic
+/// (a claimed client, a `topic=` keyword, `subscribe`), always; where it only has several
+/// positional arguments (`q.send(value, key)`: the first may be a payload), only for a local
+/// whose own name says topic; otherwise never (`ws.send(msg)` sends `msg`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    Never,
+    TopicNamed,
+    Always,
+}
+
+/// Whether `name` is, or ends after an `_` in, one of `words` (lowercase), case-insensitive.
+fn ends_in_word(name: &str, words: &[&str]) -> bool {
+    let lower = name.to_ascii_lowercase();
+    words.iter().any(|w| {
+        lower
+            .strip_suffix(w)
+            .is_some_and(|r| r.is_empty() || r.ends_with('_'))
+    })
+}
+
 /// What resolving a name at one call site reads: the module's assignments, the enclosing
-/// functions' bindings, and whether a local string literal may name a topic here (a one-argument
-/// `send(x)` on an unclaimed receiver sends `x` as a payload).
+/// functions' bindings, and the [`Gate`] for local literals.
 #[derive(Clone, Copy)]
 struct Ctx<'a, 't> {
     module: &'a Module<'t>,
     scope: &'a Scope<'a>,
-    literals: bool,
+    literals: Gate,
 }
 
 impl<'t> Ctx<'_, 't> {
     fn local(&self, name: &str) -> Option<Option<String>> {
-        self.scope
-            .get(name)
-            .map(|v| v.filter(|_| self.literals).map(str::to_string))
+        self.scope.get(name).map(|v| {
+            v.filter(|_| match self.literals {
+                Gate::Always => true,
+                Gate::TopicNamed => Self::topic_like_name(name),
+                Gate::Never => false,
+            })
+            .map(str::to_string)
+        })
+    }
+
+    /// `topic`, `subject`, `channel`, `queue`, `stream`, `routing_key` or a name ending in one of
+    /// them after `_` (case-insensitive).
+    fn topic_like_name(name: &str) -> bool {
+        ends_in_word(
+            name,
+            &[
+                "topic",
+                "subject",
+                "channel",
+                "queue",
+                "stream",
+                "routing_key",
+            ],
+        )
     }
 
     fn assigned(&self, name: &str) -> &[Node<'t>] {
@@ -731,26 +772,29 @@ impl PythonExtractor {
                         // import, or with an `@` (an email address), the string is no topic. A
                         // credential-shaped literal always passes, so the refusal counts it.
                         let generic = matches!(method, "send" | "publish");
-                        // A local string is read as the topic only where one is named: a `topic=`
-                        // keyword, a second argument (the payload), or a claimed broker client.
-                        // Otherwise `ws.send(msg)` sends `msg`.
-                        let (mut positional, mut keyword) = (0, false);
+                        // A local string is read as the topic where one is named (a claimed broker
+                        // client, or only keywords: `topic=`). With a second argument or any
+                        // keyword next to a positional one the first may be the payload
+                        // (`q.send(value, key)`), so only a topic-named local counts; with
+                        // one positional on an unclaimed receiver `ws.send(msg)` sends `msg`.
+                        let (mut positional, mut keywords) = (0, 0);
                         let mut cursor = args.walk();
                         for a in args.named_children(&mut cursor) {
                             match a.kind() {
                                 "comment" => {}
-                                "keyword_argument" => {
-                                    keyword |= a
-                                        .child_by_field_name("name")
-                                        .and_then(|n| n.utf8_text(source).ok())
-                                        == Some("topic");
-                                }
+                                "keyword_argument" => keywords += 1,
                                 _ => positional += 1,
                             }
                         }
-                        let named = claimed || keyword || positional >= 2;
-                        if let Some(topic) =
-                            Self::first_arg_value(args, source, "topic", ctx(named)).filter(|t| {
+                        let gate = if claimed || positional == 0 {
+                            Gate::Always
+                        } else if positional >= 2 || keywords > 0 {
+                            Gate::TopicNamed
+                        } else {
+                            Gate::Never
+                        };
+                        if let Some(topic) = Self::first_arg_value(args, source, "topic", ctx(gate))
+                            .filter(|t| {
                                 !generic
                                     || literal_is_credential(t)
                                     || (brokered && !t.contains('@'))
@@ -760,7 +804,7 @@ impl PythonExtractor {
                         }
                     }
                     "subscribe" => {
-                        for topic in Self::list_or_scalar_values(args, source, ctx(true)) {
+                        for topic in Self::list_or_scalar_values(args, source, ctx(Gate::Always)) {
                             consumers.push((enclosing, CompactStr::new(topic)));
                         }
                     }
@@ -770,7 +814,8 @@ impl PythonExtractor {
             "identifier" => {
                 if let Ok(name) = func.utf8_text(source) {
                     if name == "AIOKafkaConsumer" {
-                        for topic in Self::positional_string_values(args, source, ctx(true)) {
+                        for topic in Self::positional_string_values(args, source, ctx(Gate::Always))
+                        {
                             consumers.push((enclosing, CompactStr::new(topic)));
                         }
                     }
@@ -1058,14 +1103,14 @@ impl PythonExtractor {
                 names: HashMap::new(),
                 parent: None,
             },
-            literals: true,
+            literals: Gate::Always,
         };
         ctx.assigned(target_name).iter().find_map(|right| {
             if right.kind() == "string" {
-                // A credential-named constant is no topic (`API_TOKEN = '...'`).
-                return Some(target_name)
-                    .filter(|n| !member_is_credential_named(n))
-                    .and_then(|_| Self::string_literal_value(*right, source));
+                // A credential-named constant is no topic (`API_TOKEN = '...'`) unless its name
+                // says topic and its value is a name (`PASSWORD_RESET_TOPIC = 'password-reset'`).
+                let value = Self::string_literal_value(*right, source)?;
+                return Self::constant_name_ok(target_name, &value, false).then_some(value);
             }
             Self::config_value(*right, source).or_else(|| Self::ini_value(*right, source, ctx))
         })
@@ -1222,7 +1267,36 @@ impl PythonExtractor {
     /// Whether a local's string may name a topic: a single name-shaped token (no whitespace, so
     /// not a message or a statement) that is no credential, bound to a name no credential has.
     fn local_literal_ok(name: &str, value: &str) -> bool {
-        constant_is_a_name(name, value)
+        Self::constant_name_ok(name, value, true)
+    }
+
+    /// Whether a constant or a local named `name` may hold the topic `value`. A name with no
+    /// credential word always may (a module constant as written, a local if the value is a name);
+    /// one with a credential word (`PASSWORD_RESET_TOPIC`, `KEY_EVENTS`, `ROUTING_KEY`) only when
+    /// it ends in a topic word and the value is a name the secret-value gate accepts.
+    fn constant_name_ok(name: &str, value: &str, value_must_be_name: bool) -> bool {
+        let credential = member_is_credential_named(name);
+        let topic_suffix = ends_in_word(
+            name,
+            &[
+                "topic",
+                "topics",
+                "subject",
+                "subjects",
+                "queue",
+                "queues",
+                "channel",
+                "channels",
+                "stream",
+                "streams",
+                "events",
+                "routing_key",
+            ],
+        );
+        if credential && !topic_suffix {
+            return false;
+        }
+        (!credential && !value_must_be_name) || constant_is_a_name("", value)
     }
 
     fn string_literal_value(node: Node, source: &[u8]) -> Option<String> {
