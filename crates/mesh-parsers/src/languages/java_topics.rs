@@ -191,8 +191,6 @@ impl<'t> MethodFacts<'t> {
 
 /// A field of a class.
 struct FieldFacts {
-    /// Declarators of that name in the class body.
-    count: usize,
     /// The string literal it is initialized with.
     literal: Option<String>,
     is_final: bool,
@@ -280,16 +278,14 @@ impl<'t> ClassFacts<'t> {
             let literal = d
                 .child_by_field_name("value")
                 .and_then(|v| string_literal(v, source));
-            let entry = self.fields.entry(name.to_string()).or_insert(FieldFacts {
-                count: 0,
-                literal: None,
-                is_final,
-                bound,
-            });
-            entry.count += 1;
-            entry.literal = literal;
-            entry.is_final = is_final;
-            entry.bound = bound;
+            self.fields.insert(
+                name.to_string(),
+                FieldFacts {
+                    literal,
+                    is_final,
+                    bound,
+                },
+            );
         }
     }
 }
@@ -375,7 +371,7 @@ impl<'a, 't> TopicScope<'a, 't> {
         let class = self.class?;
         let field = class.fields.get(name)?;
         let fixed = field.is_final || !class.runtime_bound;
-        (field.count == 1 && fixed && !field.bound && !class.assigned.contains(name))
+        (fixed && !field.bound && !class.assigned.contains(name))
             .then(|| field.literal.clone())
             .flatten()
     }

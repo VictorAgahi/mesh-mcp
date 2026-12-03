@@ -224,6 +224,10 @@ fn a_lambda_parameter_or_pattern_variable_hides_the_field() {
         "  String topic = \"field.topic\";\n  void m(Object o) { if (o instanceof String topic) { template.send(topic, \"v\"); } }",
     );
     assert!(producers(&file("", &pattern)).is_empty(), "pattern");
+    let switch = with_template(
+        "  String topic = \"field.topic\";\n  void m(Object o) { switch (o) { case String topic -> template.send(topic, \"v\"); default -> { } } }",
+    );
+    assert!(producers(&file("", &switch)).is_empty(), "switch pattern");
     // The same field outside the lambda still resolves.
     let outside = with_template(
         "  String topic = \"field.topic\";\n  void m() { template.send(topic, \"v\"); }",
@@ -327,6 +331,7 @@ fn only_a_comment_that_is_all_annotations_disables_a_class() {
         "/* the @Service was removed */\n",
         "//@Component\n@javax.inject.Named\n",
         "//@Component\n@MyCustomStereotype\n",
+        "//@Component // kept for reference\n",
     ] {
         assert_eq!(
             consumers(&file(header, listener)),
