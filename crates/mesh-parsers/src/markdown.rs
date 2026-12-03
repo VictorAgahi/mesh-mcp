@@ -893,7 +893,8 @@ impl MarkdownFormatter {
                 (None, Some(v)) => Self::code_cell(&v.name),
                 (None, None) => "—".to_string(),
             };
-            let shown_name = graph.hub_display(row.node);
+            // The hub's spelling as written goes through the topic gate (a token-shaped name is masked).
+            let shown_name = crate::flow_graph::shown_label(&graph.hub_display(row.node));
             let line = format!(
                 "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
                 idx + 1,

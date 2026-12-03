@@ -277,6 +277,14 @@ async fn a_token_shaped_spelling_is_masked_in_the_topology_and_the_trace() {
         assert!(!steps[0].contains("4eC39Hq"), "{}", steps[0]);
         assert!(steps[0].contains(&format!("`{marker}`")), "{}", steps[0]);
     }
+    let impact = call(
+        &state,
+        "analyze_impact",
+        json!({ "target": token.to_lowercase() }),
+    )
+    .await;
+    assert!(!impact.contains("4eC39Hq"), "{impact}");
+    assert!(impact.contains(marker), "{impact}");
     let ok = call(&state, "trace_flow", json!({ "target": "ok.mixed" })).await;
     assert!(ok.contains("consume `Ok.Mixed`"), "{ok}");
 }

@@ -148,7 +148,10 @@ pub(crate) fn with_literal_clash_note(
 pub(crate) fn literal_clash_note(graph: &mesh_core::ContractGraph, target: &str) -> Option<String> {
     let key = graph.target_literal_clash(target)?;
     let bare = key.split_once(':').map_or("", |(_, rest)| rest);
-    let (key, bare) = (graph.topic_display(&key), graph.topic_display(bare));
+    let (key, bare) = (
+        mesh_parsers::flow_graph::shown_label(&graph.topic_display(&key)),
+        mesh_parsers::flow_graph::shown_label(&graph.topic_display(bare)),
+    );
     Some(format!(
         "**Ambiguous target**: `{key}` is both a topic key spelled so (its hub is `{key} (literal)`) and the `{broker}` channel of `{bare}`. Both are listed; the `{broker}` ones are `heuristic` in the matrix. Query `{bare}` for every channel of the name.\n",
         broker = key.split_once(':').map_or("", |(b, _)| b).to_lowercase()
