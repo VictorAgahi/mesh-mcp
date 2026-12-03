@@ -2,10 +2,11 @@
 
 use crate::markdown::MarkdownFormatter;
 use mesh_core::{
-    hub_topic, payload_json_family, AnomalySite, ContractNode, CycleEntry, EdgeConfidence,
-    EventAnomalies, FanOutProducer, FieldGap, HubRef, Missing, NotCompared, PayloadEntry,
-    PayloadSide, PayloadSkipReason, UnresolvedEntry, UnresolvedReason, ANOMALY_FAN_OUT_CONSUMERS,
-    ANOMALY_FAN_OUT_TOPICS, ANOMALY_MAX_CYCLE_SITES, MAX_PAYLOAD_SHAPES_PER_TOPIC,
+    hub_topic, payload_json_family, AnomalySite, ContractGraph, ContractNode, CycleEntry,
+    EdgeConfidence, EventAnomalies, FanOutProducer, FieldGap, HubRef, Missing, NotCompared,
+    PayloadEntry, PayloadSide, PayloadSkipReason, UnresolvedEntry, UnresolvedReason,
+    ANOMALY_FAN_OUT_CONSUMERS, ANOMALY_FAN_OUT_TOPICS, ANOMALY_MAX_CYCLE_SITES,
+    MAX_PAYLOAD_SHAPES_PER_TOPIC,
 };
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -48,6 +49,8 @@ pub struct AnomalyView<'a> {
     pub coverage: Option<String>,
     /// Number of workspace roots indexed.
     pub roots: usize,
+    /// The graph the report was read from: topics are shown as their sites spelled them.
+    pub graph: &'a ContractGraph,
 }
 
 /// Payload budget of one answer past which a section stops adding rows (the first row of a
@@ -117,13 +120,13 @@ pub(crate) fn confidence(c: EdgeConfidence) -> &'static str {
 }
 
 /// `` `key` `` and, when known, the broker: `` `orders` [kafka] ``.
-fn topic_label(key: &str, broker: Option<mesh_core::Broker>) -> String {
+fn topic_label(g: &ContractGraph, key: &str, broker: Option<mesh_core::Broker>) -> String {
     let b = broker.map_or("broker unknown", mesh_core::Broker::slug);
-    format!("`{}` [{b}]", shown_key(key))
+    format!("`{}` [{b}]", shown_key(&g.topic_display(key)))
 }
 
-fn hub_label(h: &HubRef<'_>) -> String {
-    topic_label(hub_topic(h.hub).0, h.broker)
+fn hub_label(g: &ContractGraph, h: &HubRef<'_>) -> String {
+    topic_label(g, hub_topic(h.hub).0, h.broker)
 }
 
 fn site_list(sites: &[&ContractNode], roots: &[PathBuf]) -> String {
@@ -142,8 +145,12 @@ fn nodes_of<'a>(sites: &'a [AnomalySite<'a>]) -> Vec<&'a ContractNode> {
     sites.iter().map(|s| s.node).collect()
 }
 
-fn names_list(hubs: &[HubRef<'_>]) -> String {
-    let mut out: Vec<String> = hubs.iter().take(NAMES_PER_ROW).map(hub_label).collect();
+fn names_list(g: &ContractGraph, hubs: &[HubRef<'_>]) -> String {
+    let mut out: Vec<String> = hubs
+        .iter()
+        .take(NAMES_PER_ROW)
+        .map(|h| hub_label(g, h))
+        .collect();
     if hubs.len() > NAMES_PER_ROW {
         out.push(format!("+{} more", hubs.len() - NAMES_PER_ROW));
     }
@@ -217,7 +224,7 @@ impl MarkdownFormatter {
                 |e| {
                     format!(
                         "{} {}: {} producer(s) at {}",
-                        topic_label(&e.key, e.broker),
+                        topic_label(view.graph, &e.key, e.broker),
                         confidence(e.confidence),
                         e.producers.len(),
                         site_list(&nodes_of(&e.producers), roots)
@@ -241,7 +248,7 @@ impl MarkdownFormatter {
                     };
                     format!(
                         "{} {}: {} consumer(s) at {}{only_tests}",
-                        topic_label(&e.key, e.broker),
+                        topic_label(view.graph, &e.key, e.broker),
                         confidence(e.confidence),
                         e.consumers.len(),
                         site_list(&nodes_of(&e.consumers), roots)
@@ -277,7 +284,7 @@ impl MarkdownFormatter {
                     };
                     format!(
                         "{} {}: {} {side} at {}; {why}",
-                        topic_label(&u.topic.key, u.topic.broker),
+                        topic_label(view.graph, &u.topic.key, u.topic.broker),
                         confidence(u.topic.confidence),
                         sites.len(),
                         site_list(&nodes_of(sites), roots)
@@ -298,7 +305,7 @@ impl MarkdownFormatter {
                 |e| {
                     format!(
                         "{} {}: {} consumer(s) at {}",
-                        topic_label(&e.key, e.broker),
+                        topic_label(view.graph, &e.key, e.broker),
                         confidence(e.confidence),
                         e.consumers.len(),
                         site_list(&nodes_of(&e.consumers), roots)
@@ -320,7 +327,7 @@ impl MarkdownFormatter {
                     format!(
                         "`{file}`: {} topic(s) ({}), {} producer site(s)",
                         p.topics.len(),
-                        names_list(&p.topics),
+                        names_list(view.graph, &p.topics),
                         p.sites.len()
                     )
                 },
@@ -342,7 +349,7 @@ impl MarkdownFormatter {
                     };
                     format!(
                         "{} {}: {} test consumer(s) at {}; {side}",
-                        topic_label(&e.key, e.broker),
+                        topic_label(view.graph, &e.key, e.broker),
                         confidence(e.confidence),
                         e.consumers.len(),
                         site_list(&nodes_of(&e.consumers), roots)
@@ -419,7 +426,7 @@ impl MarkdownFormatter {
                     .skipped
                     .iter()
                     .take(NAMES_PER_ROW)
-                    .map(|s| topic_label(&s.topic.key, s.topic.broker))
+                    .map(|s| topic_label(view.graph, &s.topic.key, s.topic.broker))
                     .collect();
                 if p.skipped.len() > NAMES_PER_ROW {
                     names.push(format!("+{} more", p.skipped.len() - NAMES_PER_ROW));
@@ -518,7 +525,7 @@ impl MarkdownFormatter {
             };
             let mut text = format!(
                 "{} {}: producer {} / consumer {}",
-                topic_label(&e.topic.key, e.topic.broker),
+                topic_label(view.graph, &e.topic.key, e.topic.broker),
                 confidence(e.topic.confidence),
                 sides(&e.producers),
                 sides(&e.consumers)
@@ -650,14 +657,14 @@ impl MarkdownFormatter {
                 .path
                 .iter()
                 .take(NAMES_PER_ROW)
-                .map(|e| hub_label(&e.from))
+                .map(|e| hub_label(view.graph, &e.from))
                 .collect();
             let hidden = c.path.len().saturating_sub(NAMES_PER_ROW);
             if hidden > 0 {
                 names.push(format!("... (+{hidden} more topics)"));
             }
             if let Some(first) = c.path.first() {
-                names.push(hub_label(&first.from));
+                names.push(hub_label(view.graph, &first.from));
             }
             let mut text = format!("{} {}", names.join(" -> "), confidence(c.confidence));
             if c.members.len() > c.path.len() {
@@ -665,15 +672,15 @@ impl MarkdownFormatter {
                     text,
                     " (loop of {} topics: {})",
                     c.members.len(),
-                    names_list(&c.members)
+                    names_list(view.graph, &c.members)
                 );
             }
             for e in c.path.iter().take(CYCLE_HOPS_SHOWN) {
                 let _ = write!(
                     text,
                     "\n  - {} -> {}: consumed at `{}`, published at `{}` ({}, resolved call path)",
-                    hub_label(&e.from),
-                    hub_label(&e.to),
+                    hub_label(view.graph, &e.from),
+                    hub_label(view.graph, &e.to),
                     MarkdownFormatter::location(e.consumer, roots),
                     MarkdownFormatter::location(e.producer, roots),
                     confidence(e.confidence)
@@ -720,6 +727,30 @@ mod tests {
         assert_eq!(shown_key("orders.*"), "orders.*");
     }
 
+    /// A topic is now shown as its sites spelled it: the gate must judge the spelling as it judged
+    /// the lower case key (backlog 77).
+    #[test]
+    fn a_mixed_case_spelling_goes_through_the_same_gate() {
+        let token = format!("{}{}", "sk_", "live_4eC39HqLyjWDarjtT1zdp7dc");
+        let hunter = format!("hunter{}-prod-x", 2);
+        let url = format!("postgres://u:{}@h/x", "pw");
+        let api = format!("{}_{}.*", "Api_Key", "ZQ7731");
+        for bad in [&token, &hunter, &url] {
+            for spelling in [bad.to_uppercase(), bad.to_lowercase(), bad.to_string()] {
+                assert_eq!(shown_key(&spelling), REDACTED, "{spelling}");
+            }
+        }
+        // The Via gate also takes a credential-shaped wildcard, in any case.
+        for spelling in [api.to_uppercase(), api.to_lowercase(), api.clone()] {
+            assert_eq!(
+                crate::flow_graph::shown_topic_text(&spelling),
+                REDACTED,
+                "{spelling}"
+            );
+        }
+        assert_eq!(shown_key("PIZZA_STATUS"), "PIZZA_STATUS");
+    }
+
     #[test]
     fn digit_heavy_names_print_and_tokens_do_not() {
         for name in [
@@ -749,6 +780,7 @@ mod tests {
         let mut offset = 0;
         let mut pages = 0;
         loop {
+            let graph = ContractGraph::new();
             let view = AnomalyView {
                 show: AnomalyShow::ALL,
                 limit: 25,
@@ -756,6 +788,7 @@ mod tests {
                 scope: None,
                 coverage: None,
                 roots: 1,
+                graph: &graph,
             };
             let mut out = "y".repeat(BUDGET + 1_000);
             let before = out.len();
@@ -808,6 +841,7 @@ mod tests {
             scope: None,
             coverage: None,
             roots: 1,
+            graph: &mesh_core::ContractGraph::new(),
         };
         let text =
             MarkdownFormatter::format_event_anomalies(&report, &[PathBuf::from("/w")], &view);

@@ -203,6 +203,7 @@ impl McpTool for TraceFlowTool {
         };
         let mut trace = graph.trace_flow(entry, direction, bounds, &hide);
         trace.target = CompactStr::new(target);
+        trace.show_spellings(graph);
         let offset = args.offset.unwrap_or(0) as usize;
         // What is appended after the page counts in its budget.
         let health = &snapshot.health;

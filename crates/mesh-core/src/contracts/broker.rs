@@ -269,6 +269,45 @@ impl ContractGraph {
         }
     }
 
+    /// How `key` is shown (never matched on): the spelling every live site of it wrote, else the
+    /// lowercase key itself. Deterministic: it depends on the set of sites, not on the order
+    /// they were registered in.
+    pub fn topic_display(&self, key: &str) -> CompactStr {
+        let mut sites = self.topic_spellings.get(key).into_iter().flatten();
+        match sites.next() {
+            Some((_, first)) if sites.all(|(_, s)| s == first) => first.clone(),
+            _ => CompactStr::new(key),
+        }
+    }
+
+    /// The shown form of a hub node's name: the hub name with [`Self::topic_display`] as its key
+    /// (`kafka:Orders`). Any other node, and a hub a file declared, shows its own name.
+    pub fn hub_display(&self, n: &ContractNode) -> CompactStr {
+        if !Self::is_hub_like(n) || n.repo_id != RepoId::MAX {
+            return CompactStr::new(n.name.as_str());
+        }
+        let shown = self.topic_display(Self::hub_key(n));
+        match Self::hub_broker(n) {
+            Some(b) => CompactStr::new(super::qualified_topic_key(b, &shown)),
+            None if n.docstring.as_deref() == Some(LITERAL_TAG) => {
+                CompactStr::new(format!("{shown}{LITERAL_SUFFIX}"))
+            }
+            None => shown,
+        }
+    }
+
+    /// How a topic label of a flow (a key, or the name of a hub: `orders`, `kafka:orders`) is
+    /// shown. A label no site wrote is returned as is.
+    pub fn display_label(&self, label: &str) -> CompactStr {
+        self.name_to_nodes
+            .get(label)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.nodes.get(id))
+            .find(|n| Self::is_hub_like(n) && n.repo_id == RepoId::MAX)
+            .map_or_else(|| self.topic_display(label), |n| self.hub_display(n))
+    }
+
     /// The `docstring` marking a broker hub or a clashing literal hub.
     pub(super) fn hub_docstring(&self, key: &str, hub: Option<Broker>) -> Option<CompactStr> {
         match hub {

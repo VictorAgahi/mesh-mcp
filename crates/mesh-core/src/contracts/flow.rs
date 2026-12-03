@@ -236,6 +236,21 @@ pub struct FlowTrace<'g> {
     pub entries_more: usize,
 }
 
+impl FlowTrace<'_> {
+    /// Writes every topic label of the trace as its sites spelled it ([`ContractGraph::display_label`]).
+    /// Display only: call it once the trace is built, never before it is walked.
+    pub fn show_spellings(&mut self, graph: &ContractGraph) {
+        for hop in &mut self.hops {
+            for t in hop.steps.iter_mut().filter_map(|s| s.topic.as_mut()) {
+                *t = graph.display_label(t);
+            }
+            for n in &mut hop.next {
+                n.topic = graph.display_label(&n.topic);
+            }
+        }
+    }
+}
+
 /// `(path, line, name, id)`: the one sort order of every list of the engine.
 pub(super) fn node_key(n: &ContractNode) -> (&FilePath, usize, &str, NodeId) {
     (&n.file_path, n.line_start, n.name.as_str(), n.id)

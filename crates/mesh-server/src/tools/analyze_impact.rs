@@ -98,8 +98,13 @@ impl McpTool for AnalyzeImpactTool {
                     !include_tests && mesh_core::is_test_node(n, &state.allowed_roots)
                 });
         let hidden_tests = matrix.hidden_rows;
-        let mut text =
-            MarkdownFormatter::format_impact_matrix(&matrix, &state.allowed_roots, offset, limit);
+        let mut text = MarkdownFormatter::format_impact_matrix(
+            &snapshot.contract_graph,
+            &matrix,
+            &state.allowed_roots,
+            offset,
+            limit,
+        );
         if hidden_tests > 0 {
             text.push_str(&format!(
                 "\n*{hidden_tests} row(s) in test files left out (`include_tests: true` to list them).*\n"
@@ -143,9 +148,13 @@ pub(crate) fn with_literal_clash_note(
 pub(crate) fn literal_clash_note(graph: &mesh_core::ContractGraph, target: &str) -> Option<String> {
     let key = graph.target_literal_clash(target)?;
     let bare = key.split_once(':').map_or("", |(_, rest)| rest);
+    let (key, bare) = (
+        mesh_parsers::flow_graph::shown_label(&graph.topic_display(&key)),
+        mesh_parsers::flow_graph::shown_label(&graph.topic_display(bare)),
+    );
     Some(format!(
         "**Ambiguous target**: `{key}` is both a topic key spelled so (its hub is `{key} (literal)`) and the `{broker}` channel of `{bare}`. Both are listed; the `{broker}` ones are `heuristic` in the matrix. Query `{bare}` for every channel of the name.\n",
-        broker = key.split_once(':').map_or("", |(b, _)| b)
+        broker = key.split_once(':').map_or("", |(b, _)| b).to_lowercase()
     ))
 }
 

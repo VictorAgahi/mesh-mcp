@@ -250,7 +250,10 @@ impl<'a, 'g> Builder<'a, 'g> {
         // Qualified: a broker is known for the event (written in its name, or the only one that
         // uses it). An unknown-broker site meeting such an event only joins it by name.
         let qualified = qualifier != "?";
-        let name = format!("{qualifier}:{}", shown_key(rest));
+        let name = format!(
+            "{qualifier}:{}",
+            shown_key(&self.input.graph.topic_display(rest))
+        );
         let kind = if self.is_centre(label) {
             Kind::Centre
         } else {
@@ -1138,10 +1141,9 @@ const AMBIGUOUS_LISTED: usize = 20;
 fn render_ambiguous(input: &FlowViewInput<'_, '_>) -> String {
     let shown = clamp(&shown_key(input.event.trim()).replace('`', "'"), 80);
     let n = input.hubs.len();
-    let first = input
-        .hubs
-        .first()
-        .map_or_else(String::new, |h| shown_key(h).replace('`', "'"));
+    let first = input.hubs.first().map_or_else(String::new, |h| {
+        shown_key(&input.graph.display_label(h)).replace('`', "'")
+    });
     let mut out = format!(
         "## Event flow view for `{shown}`\n\n**ambiguous event: {n} events match `{shown}`** by substring, so nothing is drawn. Pass the exact key, for example `visualize_mesh(event: \"{first}\")`.\n\n| Key | Broker | Producers | Consumers |\n|---|---|---|---|\n"
     );
@@ -1154,7 +1156,7 @@ fn render_ambiguous(input: &FlowViewInput<'_, '_>) -> String {
         let _ = writeln!(
             out,
             "| {} | {broker} | {producers} | {consumers} |",
-            cell(&shown_key(hub))
+            cell(&shown_key(&input.graph.display_label(hub)))
         );
     }
     if n > AMBIGUOUS_LISTED {

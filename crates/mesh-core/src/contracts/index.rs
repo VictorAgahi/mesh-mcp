@@ -104,6 +104,7 @@ impl ContractGraph {
     ) {
         let key = CompactStr::new(normalize_topic_key(topic));
         self.journal.topic(&key);
+        self.record_spelling(&key, producer_node_id, topic);
         self.touch_calls_node(producer_node_id);
         if let Some(b) = broker {
             *self
@@ -133,6 +134,7 @@ impl ContractGraph {
     ) {
         let key = CompactStr::new(normalize_topic_key(topic));
         self.journal.topic(&key);
+        self.record_spelling(&key, consumer_node_id, topic);
         self.touch_calls_node(consumer_node_id);
         if let Some(b) = broker {
             *self
@@ -146,6 +148,14 @@ impl ContractGraph {
             .entry(key)
             .or_default()
             .push(consumer_node_id);
+    }
+
+    fn record_spelling(&mut self, key: &CompactStr, site: NodeId, topic: &str) {
+        let entry = (site, CompactStr::new(topic_spelling(topic)));
+        let sites = self.topic_spellings.entry(key.clone()).or_default();
+        if sites.last() != Some(&entry) {
+            sites.push(entry);
+        }
     }
 
     /// Records the broker of a node that is itself a site of a broker interaction.
@@ -219,6 +229,10 @@ impl ContractGraph {
             });
         }
         self.node_brokers.retain(|id, _| !stale_set.contains(id));
+        self.topic_spellings.retain(|_, sites| {
+            sites.retain(|(id, _)| !stale_set.contains(id));
+            !sites.is_empty()
+        });
         for map in [&mut self.producer_brokers, &mut self.consumer_brokers] {
             map.retain(|_, sites| {
                 sites.retain(|id, _| !stale_set.contains(id));

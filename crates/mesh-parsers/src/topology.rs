@@ -163,6 +163,13 @@ fn confidence_rank(c: EdgeConfidence) -> u8 {
     }
 }
 
+/// A topic hub's group name: its spelling, through the topic gate (a credential-shaped name is
+/// the redaction marker; the group is still keyed by the hub's own name).
+fn shown_topic_group(graph: &ContractGraph, node: &ContractNode) -> String {
+    let shown = graph.hub_display(node);
+    crate::flow_graph::shown_label(&shown)
+}
+
 fn is_topic_hub(node: &ContractNode) -> bool {
     node.repo_id == RepoId::MAX
         && matches!(
@@ -345,7 +352,12 @@ impl Aggregate {
             } else {
                 let gi = *interned.entry((kind, name)).or_insert_with(|| {
                     groups.push(Group {
-                        name: name.to_string(),
+                        // Grouped by the key, shown as its sites spelled it.
+                        name: if kind == GroupKind::Topic {
+                            shown_topic_group(graph, node)
+                        } else {
+                            name.to_string()
+                        },
                         kind,
                         contracts: 0,
                         by_kind: BTreeMap::new(),

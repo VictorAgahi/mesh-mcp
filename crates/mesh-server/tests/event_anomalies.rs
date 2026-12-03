@@ -84,7 +84,8 @@ fn sections(text: &str) -> BTreeMap<&'static str, Vec<String>> {
     out
 }
 
-/// `key [broker]` of a topic row (`` `key` [broker] ``).
+/// `key [broker]` of a topic row (`` `key` [broker] ``). The golden file names the lower case
+/// keys; the report shows the spelling of the sites (`tests/topic_case.rs` pins that).
 fn topic_of(row: &str) -> String {
     let key = row
         .strip_prefix('`')
@@ -96,7 +97,7 @@ fn topic_of(row: &str) -> String {
         .strip_prefix('[')
         .and_then(|r| r.split_once(']'))
         .expect("broker");
-    format!("{} [{}]", key.0, broker.0)
+    format!("{} [{}]", key.0.to_lowercase(), broker.0)
 }
 
 fn count_in_table(text: &str, class: &str) -> usize {
