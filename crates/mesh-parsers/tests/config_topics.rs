@@ -239,6 +239,9 @@ fn python_local_binding_shadows_the_module_topic() {
          def computed():\n\
          \x20   TOPIC = build_name()\n\
          \x20   Producer({}).produce(TOPIC, b'x')\n\
+         def built(n):\n\
+         \x20   TOPIC = f'loc-{n}'\n\
+         \x20   Producer({}).produce(TOPIC, b'x')\n\
          def twice(flag):\n\
          \x20   if flag:\n\
          \x20       TOPIC = 'loc-x'\n\

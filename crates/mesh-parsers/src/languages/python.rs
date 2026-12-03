@@ -1131,7 +1131,12 @@ impl PythonExtractor {
                         let literal = (n.kind() == "assignment" && left.kind() == "identifier")
                             .then(|| n.child_by_field_name("right"))
                             .flatten()
-                            .filter(|r| r.kind() == "string")
+                            .filter(|r| {
+                                // `f"loc-{n}"` is a name built at run time, not a literal.
+                                let mut cursor = r.walk();
+                                r.kind() == "string"
+                                    && !r.children(&mut cursor).any(|c| c.kind() == "interpolation")
+                            })
                             .and_then(|r| Self::string_literal_value(r, source));
                         bind(&mut names, literal);
                     }
