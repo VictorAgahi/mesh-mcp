@@ -525,6 +525,35 @@ queue_keys = ["target"]           # object keys read as queues (an enum member r
 With no keys the call's argument `arg` (default 0) is the topic. Every producer found this way is
 `heuristic`; a value that is not a static name is counted by `doctor`, never guessed.
 
+### Measuring event coverage
+
+`mesh-mcp coverage` answers "how much of this workspace's messaging does the graph see?" without
+trusting the graph: it scans the source of every indexed root (JavaScript, TypeScript, C#, Go,
+Rust, Java, Python; comments, string contents and test files left out) for generic publish and
+consume idioms (`.publish(`, `.emit(`, `.send(`, `.delay(`, `.on('x'`, `@...Listener`, ...), and
+counts a candidate as bound when the graph holds a producer or consumer in the same file at most
+3 lines away. It prints per-root numbers, then the unbound candidates as `path:line  text`
+(`--limit`, default 50; the total is always printed), and exits 2 below `--min` (default 0.90).
+
+```bash
+mesh-mcp coverage --json | jq '.coverage, .unbound_total'
+```
+
+A candidate you have read and judged not to be a message site can be dropped from the count in
+the config; it is still printed, with its reason, on every run:
+
+```toml
+[[coverage.ignore]]
+path = "services/api/src/health.ts"   # as `mesh-mcp coverage` prints it (relative to the config)
+line = 42
+reason = "http response send, not a message"
+```
+
+The scan is generic and noisy by design (an `res.send(` is skipped, an rxjs `subscribe(` is not),
+so 100 % is not the goal: the number and the list are what an agent reads to write
+`[[engines.contracts.patterns]]` (`mesh-mcp agent-guide`, "Configure event extraction"). Editing
+`[coverage]` never re-indexes.
+
 ### Placeholder defaults
 
 A topic written `${KEY:default}` (Spring `@KafkaListener`, `@RabbitListener`, `@JmsListener`, an
