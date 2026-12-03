@@ -1083,11 +1083,11 @@ impl PythonExtractor {
     /// `outer` extended with the names `func` binds, one walk of its body (nested functions,
     /// classes and lambdas are other scopes: a function gets its own walk when visited). A name
     /// bound by a lone `NAME = "literal"` keeps that literal; any other binding, or a second one,
-    /// leaves it `None` (unresolved is better than the module's value). `global NAME` leaves the
-    /// module name visible, `nonlocal NAME` the enclosing function's.
+    /// leaves it `None` (unresolved is better than the module's value). `global NAME` and `nonlocal
+    /// NAME` rebind nothing here: a read sees the module's or the enclosing function's name.
     fn function_locals(func: Node, source: &[u8], outer: &Locals) -> Locals {
         let mut own: Locals = HashMap::new();
-        let mut shared: Vec<String> = Vec::new();
+        let mut shared: Vec<(String, bool)> = Vec::new();
         let mut names = Vec::new();
         let mut bind = |names: &mut Vec<String>, literal: Option<String>| {
             for name in names.drain(..) {
@@ -1120,8 +1120,10 @@ impl PythonExtractor {
                 "global_statement" | "nonlocal_statement" => {
                     let mut cursor = n.walk();
                     for id in n.named_children(&mut cursor) {
-                        Self::bound_names(id, source, &mut shared);
+                        Self::bound_names(id, source, &mut names);
                     }
+                    let module = n.kind() == "global_statement";
+                    shared.extend(names.drain(..).map(|name| (name, module)));
                 }
                 "assignment" | "augmented_assignment" => {
                     if let Some(left) = n.child_by_field_name("left") {
@@ -1162,9 +1164,14 @@ impl PythonExtractor {
             stack.extend(n.named_children(&mut cursor));
         }
         let mut out = outer.clone();
-        for name in &shared {
-            out.remove(name);
-            own.remove(name);
+        // A shared name this function assigns is no literal we can trust; one it only reads is the
+        // module's (`global`) or the enclosing function's (`nonlocal`) own.
+        for (name, module) in &shared {
+            if let Some(bound) = own.get_mut(name) {
+                *bound = None;
+            } else if *module {
+                out.remove(name);
+            }
         }
         out.extend(own);
         out

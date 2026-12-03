@@ -263,7 +263,13 @@ fn python_local_binding_shadows_the_module_topic() {
          \x20   inner()\n\
          def global_write():\n\
          \x20   global TOPIC\n\
+         \x20   TOPIC = 'glo-d'\n\
          \x20   Producer({}).produce(TOPIC, b'x')\n\
+         def global_read():\n\
+         \x20   TOPIC = 'clo-e'\n\
+         \x20   def inner():\n\
+         \x20       global TOPIC\n\
+         \x20       Producer({}).produce(TOPIC, b'x')\n\
          def untouched():\n\
          \x20   other = 'unrelated'\n\
          \x20   Producer({}).produce(OTHER, b'x')\n\
