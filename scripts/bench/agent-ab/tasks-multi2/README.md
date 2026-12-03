@@ -25,21 +25,34 @@ and publishes and handles none (a second decoy). `BuildingBlocks` carries the bu
 
 ## Tasks (prompts in `tasks.py`, no tool named, `ANSWER.txt` one item per line)
 
+**The prompts ask by behaviour and name no mechanism** (decision of the user, taken after the first draft and before any run).
+The first draft named `AddDomainEvent`, `INotificationHandler`, `@EventHandler`, `@SagaEventHandler` and `apply`, so a few
+greps reached DR1, DR2 and most of MM2 and the questions no longer needed the agent to discover how each system moves events
+(the goal of the set, as in `tasks-multi` M3 and M4). Now a prompt says what the code does: which business events a module or
+context announces or records, and which modules or contexts have code that runs when they occur. The truth is unchanged (the
+expected lists are byte-identical to the first draft); only the wording moved, and `selftest` fails if a prompt contains a
+mechanism word (`AddDomainEvent`, `INotificationHandler`, `EventHandler`, `SagaEventHandler`, `EventSourcingHandler`, `MediatR`,
+`IntegrationEvent`, `IEventsBus`, `Publish`, `Subscribe`, `apply(`, `@`, `Axon`, ...) or spells a CamelCase class of three words
+or more. The answer verbs are behavioural too (`record`/`react`, `produce`/`react`); `check` reads `raise`, `record`, `produce`
+and `announce` as `publish` and `react` as `handle`, which is the form of the frozen expected lines. Plain words stay
+greppable ("event", "notification"): a result where an arm A agent still finds the answer quickly is read
+with that in mind.
+
 | task | system | answer | expected lines | success |
 | :-- | :-- | :-- | --: | :-- |
-| MM1 | mmddd | `PublisherModule EventClassName ConsumerModule`: integration events published in one module and consumed (subscribed and handled) in another | 8 | exact set |
-| MM2 | mmddd | `EventClassName raise Module` (domain events registered with `AddDomainEvent`) and `EventClassName handle Module` (`INotificationHandler<T>`) | 82 (56 raise, 26 handle) | F1 >= 0.9 |
-| DR1 | drestaurant | `PublisherRepository EventClassName HandlerRepository`: events published in one repository and handled in a different one (the application repository counts as a handler) | 21 | exact set |
-| DR2 | drestaurant | `EventClassName publish Repository` / `EventClassName handle Repository` for every event class published or handled somewhere | 52 (22 publish, 30 handle) | F1 >= 0.9 |
+| MM1 | mmddd | `AnnouncingModule EventClassName ReactingModule`: events one module announces to the others and a different module reacts to (integration events published on the bus, subscribed and handled) | 8 | exact set |
+| MM2 | mmddd | `EventClassName record Module` (events the module's aggregates record, `AddDomainEvent`) and `EventClassName react Module` (classes with a notification handler, `INotificationHandler<T>`) | 82 (56 raise, 26 handle) | F1 >= 0.9 |
+| DR1 | drestaurant | `ProducerRepository EventClassName ReactorRepository`: events produced in one repository and reacted to in a different one (the application repository counts as a reactor) | 21 | exact set |
+| DR2 | drestaurant | `EventClassName produce Repository` / `EventClassName react Repository` for every event class produced or reacted to somewhere | 52 (22 publish, 30 handle) | F1 >= 0.9 |
 
 `check` normalises case, bullets, backticks, `./` and trailing `/`, and reads `raise` as `publish`; precision, recall and F1
 are over the set of lines. The threshold `F1_THRESHOLD = 0.9` is fixed here, before any run (it was the proposal's figure).
 
-Edge cases the prompts state, so that one reading is possible: MM1 counts a module as consumer only if it both subscribes on
-the bus and has an `INotificationHandler` for the event (so `Payments` subscribing to `MeetingGroupProposalAcceptedIntegrationEvent`
-without a handler, and `UserAccess` subscribing to `MemberCreatedIntegrationEvent`, which nobody publishes, are not lines);
-DR counts `@EventHandler` and `@SagaEventHandler` methods and not `@EventSourcingHandler` (an aggregate replaying its own
-events), tests excluded; events nobody publishes (`CustomerOrderRejectedEvent`, `RestaurantOrderRejectedEvent`, handled by
+Edge cases the prompts state by behaviour, so that one reading is possible: MM1 counts a module as reacting only if it both
+registered its interest in the message and has code that runs on arrival (so `Payments` subscribing to
+`MeetingGroupProposalAcceptedIntegrationEvent` without a handler, and `UserAccess` subscribing to `MemberCreatedIntegrationEvent`,
+which nobody sends, are not lines); DR counts a process that coordinates contexts (saga) and a read-model updater as reactions
+and not an aggregate rebuilding its own state from its past events (`@EventSourcingHandler`), tests excluded; events nobody publishes (`CustomerOrderRejectedEvent`, `RestaurantOrderRejectedEvent`, handled by
 `OrderSaga` only) appear in DR2 as a `handle` line with no `publish` line.
 
 ### Sizes against the proposal
@@ -59,8 +72,9 @@ DR 249 over all application variants, of which 124 in the 7 split repositories (
 Files that carry evidence, against production source files of the system: MM1 20 of 855 (`Publish(new` sites, `EventsBusStartup`
 of each module, integration event handlers); MM2 63 of 855 (every `AddDomainEvent` aggregate and every notification handler); DR1
 and DR2 16 of 79 (8 aggregate and command-handler files, `OrderSaga.kt`, `CourierOrderSaga.kt`, 6 read-model handler files of the
-application). A `grep` for `apply(`, `@EventHandler` and `@SagaEventHandler` reaches the 16 DR files at once, so **DR1 and DR2 are
-the grep-friendly pair** (the information is spread over 7 repositories but is one annotation away); MM1 needs the bus
+application). Once the mechanism is known (`apply(`, `@EventHandler`, `@SagaEventHandler` for DR) a `grep` reaches the 16 DR files at once, and
+the prompts no longer name it, so the agent has to discover it first; DR1 and DR2 stay the smaller pair (the information is spread
+over 7 repositories but is one annotation away); MM1 needs the bus
 (`Publish`, `Subscribe...`) and the handler generic together, MM2 needs the 63 files and variables resolved
 (`AddDomainEvent(@event)` or a named variable at all 18 Payments sites).
 
@@ -107,7 +121,17 @@ the same definitions (handler, publish, test exclusion), so a wrong definition w
 - A split is not a natively polyrepo system (MM is a monolith, the DR libraries build as one Maven reactor); the question is
   whether an agent follows events across repositories, not polyrepo build tooling.
 - Both are public GitHub projects the model may know (less than eShop, which `tasks-multi` already used).
-- DR is small (79 production files, 16 with evidence) and grep-friendly; MM1 has 8 lines, so an exact set is a small target.
+- DR is small (79 production files, 16 with evidence) and, once the annotations are known, grep-friendly; MM1 has 8 lines, so an
+  exact set is a small target.
+- Wording I could not make fully unambiguous without naming a mechanism (the truth was not changed to fit):
+  (1) DR "reacts to" covers a coordinating process and a read-model updater but not an aggregate rebuilding its own state; the
+  prompt says so in words, an agent may still count the rebuilding methods and add same-repository lines to DR2.
+  (2) MM2 (b) asks for "the class the reacting code is written to receive", which for most MM handlers is a notification class
+  that wraps a domain event, not the domain event itself; an agent may answer with the wrapped event.
+  (3) MM2 (a) "record when their state changes": `MeetingFeePayment.Expire()` records the `Paid` event class (a quirk of the
+  code, `DERIVATION.md`), so an agent reasoning from the method name would write a class that does not exist.
+  (4) DR "repository" is the unit, so the four services of `drestaurant-microservices-rest` are one reactor; stated, not tested.
+  (5) The verbs `record`/`produce`/`react` are accepted aliases of the frozen ones; an agent writing `handle` or `publish` also passes.
 - Three repetitions per arm are an indication. The inventories are scored by F1 with a fixed threshold, not by exact equality.
 - The checker is outside the workspace but readable; check each row's `outside_paths` and the transcripts before trusting a
   success. `ANSWER.txt` lives at the system directory (`WS/mmddd` or `WS/drestaurant`), which `run.py` refuses if it exists.

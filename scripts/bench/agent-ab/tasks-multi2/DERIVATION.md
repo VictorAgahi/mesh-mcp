@@ -8,6 +8,8 @@ handler class, the repository) for MM2, DR1 and DR2. MM1 is not in the regex tru
 in the inbox, outbox and dispatcher; `_eventsBus.Publish(new X(..))` and `SubscribeToIntegrationEvent<X>` are not truth sites) and was
 derived from my own `grep` of those two calls and of `INotificationHandler<...IntegrationEvent>`. Everything was then re-derived by `second_pass.py` (README.md, "Second pass"). mesh-mcp was not used.
 
+The prompts describe these rules by behaviour (README, "Tasks"); the mechanism words below are the truth's vocabulary, not the prompts'.
+
 Rules that decide the edge cases: a "handler" is a class implementing `INotificationHandler<T>` (MM) or a method annotated
 `@EventHandler` or `@SagaEventHandler` whose first parameter is the event class (DR; `@EventSourcingHandler` is excluded:
 it replays an aggregate's own events); test projects and `BuildingBlocks` handlers (the generic `T` decorator) are

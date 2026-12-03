@@ -39,6 +39,22 @@ class Verdict(unittest.TestCase):
         self.assertTrue(tasks.verdict(t, "E raise M")[0])
         self.assertFalse(tasks.verdict(t, "E handle M")[0])
 
+    def test_behavioural_verbs_read_as_the_frozen_ones(self):
+        t = {"mode": "exact", "expected": ["E publish M", "E handle M"]}
+        self.assertTrue(tasks.verdict(t, "E produce M\nE react M")[0])
+        self.assertTrue(tasks.verdict(t, "E record M\nE react M")[0])
+        self.assertFalse(tasks.verdict(t, "E react M\nE react M")[0])
+        self.assertTrue(tasks.verdict(BY_ID["DR2"], "\n".join(x.replace(" publish ", " produce ").replace(" handle ", " react ")
+                                                              for x in BY_ID["DR2"]["expected"]))[0])
+
+    def test_prompts_name_no_mechanism_and_no_class(self):
+        for t in tasks.TASKS:
+            self.assertEqual([w for w in tasks.FORBIDDEN if w in t["prompt"]], [], t["id"])
+            self.assertEqual(tasks.named_classes(t), [], t["id"])
+        decoy = {"prompt": "Look at OrderPlacedNotificationHandler and AddDomainEvent."}  # the checks do fire
+        self.assertEqual(tasks.named_classes(decoy), ["AddDomainEvent", "OrderPlacedNotificationHandler"])
+        self.assertIn("AddDomainEvent", [w for w in tasks.FORBIDDEN if w in decoy["prompt"]])
+
     def test_decoys_are_not_accepted(self):
         # a subscription without a handler and an event nobody publishes (MM1), a handler with no publisher (DR1)
         self.assertFalse(tasks.verdict(BY_ID["MM1"], "\n".join(BY_ID["MM1"]["expected"]) +

@@ -74,21 +74,24 @@ FORMAT = (" Answer by creating a file named ANSWER.txt in the current directory 
 
 INTRO_MM = ("The current directory contains the separate git repositories of one meetings-management application: "
             "each directory is one repository, either a business module (Administration, Meetings, Payments, "
-            "Registrations, UserAccess) or the shared BuildingBlocks library. The modules talk to each other through "
-            "an in-process event bus, and each module also uses MediatR notifications internally. ")
+            "Registrations, UserAccess) or the shared BuildingBlocks library. The modules react to each other's "
+            "business events. ")
 
 INTRO_DR = ("The current directory contains the separate git repositories of one restaurant-ordering application "
             "built on event sourcing: drestaurant-core-api (the shared API classes: commands, events and value "
             "objects of every context), the context libraries drestaurant-order, drestaurant-courier, "
             "drestaurant-customer, drestaurant-restaurant and drestaurant-accounting, and "
-            "drestaurant-microservices-rest (the deployable application, with the read-model handlers of each "
+            "drestaurant-microservices-rest (the deployable application, with the read-model side of each "
             "service). ")
 
-HANDLE_DR = ("A repository publishes an event when its own code applies the event from an aggregate or sends it on "
-             "the event bus; it handles an event when it has a method annotated @EventHandler or @SagaEventHandler "
-             "that takes that event class (methods annotated @EventSourcingHandler, which only rebuild an aggregate "
-             "from its own events, do not count). Ignore tests; the declaration of an event class does not count as "
-             "publishing or handling it; commands are not events. ")
+# Behavioural wording (no annotation, API or mechanism named): the same edge cases as the frozen truth, said by what the
+# code does. `selftest` fails if a prompt names one of FORBIDDEN or spells a CamelCase class of three or more words.
+EVENTS_DR = ("Here an event is a business fact that the code of a context records when something happened, as the "
+             "outcome of a command (not the command itself). A repository produces an event when its own code "
+             "records it; it reacts to an event when it has code that runs whenever that event happens, such as a "
+             "process that coordinates other contexts or an updater of a read model. Code that merely rebuilds an "
+             "aggregate's own state from its past events is not a reaction. Ignore tests; declaring an event class "
+             "is neither producing nor reacting. ")
 
 EXPECTED_MM1 = ["Registrations NewUserRegisteredIntegrationEvent Administration",
     "Registrations NewUserRegisteredIntegrationEvent Meetings",
@@ -259,50 +262,54 @@ EXPECTED_DR2 = ["CourierCreatedEvent publish drestaurant-courier",
 
 TASKS = [
     {"id": "MM1", "system": "mmddd", "mode": "exact",
-     "mesh": "in-process event bus: Publish(new X) and SubscribeToIntegrationEvent<X> across five module repositories",
-     "prompt": INTRO_MM + "List every integration event that crosses modules. An integration event is a class derived "
-               "from IntegrationEvent. A module publishes it when its own code calls the event bus Publish with a new "
-               "instance of that class. A module consumes it when the module both subscribes to that event on the "
-               "event bus and has a MediatR notification handler (INotificationHandler) for it. An event counts when "
-               "the publishing module and the consuming module are different. An event that nobody publishes, or a "
-               "subscription without a handler, does not count. Ignore tests and BuildingBlocks. Write one line per "
-               "(publisher, event, consumer), as `PublisherModule EventClassName ConsumerModule`.",
+     "mesh": "events sent to the other modules and the modules that react: 6 sent kinds, 3 reacting modules, 2 decoys",
+     "prompt": INTRO_MM + "List every business event that one module announces to the other modules and that a "
+               "different module reacts to. A module announces an event to the other modules when its own code sends "
+               "a message meant for them (not an event that stays inside the module). A module reacts to it when it "
+               "has registered its interest in that message and also has code that runs when the message arrives. "
+               "Both sides must exist: a message that nobody sends, or an interest registered with no code behind it, "
+               "does not count. Ignore tests and BuildingBlocks. Write one line per (announcing module, event, "
+               "reacting module), as `AnnouncingModule EventClassName ReactingModule`.",
      "expected": EXPECTED_MM1},
     {"id": "MM2", "system": "mmddd", "mode": "f1",
-     "mesh": "inventory: AddDomainEvent(new X) raise sites and INotificationHandler<T> handlers in five module repositories",
-     "prompt": INTRO_MM + "Make an inventory of the events of the five business modules (not BuildingBlocks; ignore "
-               "tests). For each module list (a) every domain event class that code of the module registers on an "
-               "aggregate or entity by calling AddDomainEvent, and (b) every class T, whether a domain event, a "
-               "domain-event notification or an integration event, for which a class of the module implements the "
-               "MediatR INotificationHandler<T>. Write one line per pair, as `EventClassName raise Module` for (a) "
-               "and `EventClassName handle Module` for (b). The same class name may appear for two modules: one line "
-               "for each.",
+     "mesh": "inventory by module: events recorded by the module's domain objects, classes its code reacts to",
+     "prompt": INTRO_MM + "Make an inventory of what happens inside the five business modules (not BuildingBlocks; "
+               "ignore tests). For each module list (a) every event class that the module's own domain objects "
+               "(aggregates and entities) record when their state changes, to be dispatched afterwards, and (b) every "
+               "event or notification class, whether recorded in this module or announced by another one, for which "
+               "the module has code that runs when it occurs (commands and queries are not events). In (b) give the "
+               "class that the reacting code is written to receive. Write one line per pair, as "
+               "`EventClassName record Module` for (a) and `EventClassName react Module` for (b). The same class name "
+               "may appear for two modules: one line for each.",
      "expected": EXPECTED_MM2},
     {"id": "DR1", "system": "drestaurant", "mode": "exact",
-     "mesh": "Axon: apply(Event(...)) in aggregates, @SagaEventHandler and @EventHandler in other repositories",
-     "prompt": INTRO_DR + HANDLE_DR + "List every event that is published by one repository and handled in a different "
-               "repository; a handler in the application repository counts. "
-               "Write one line per (publisher, event, handler), as "
-               "`PublisherRepository EventClassName HandlerRepository`.",
+     "mesh": "events produced in one repository and reacted to in another, application repository included",
+     "prompt": INTRO_DR + EVENTS_DR + "List every event that is produced by one repository and reacted to in a "
+               "different repository; the application repository counts as a reactor. Write one line per (producer, "
+               "event, reactor), as `ProducerRepository EventClassName ReactorRepository`.",
      "expected": EXPECTED_DR1},
     {"id": "DR2", "system": "drestaurant", "mode": "f1",
-     "mesh": "inventory of every Axon event class: publishing repositories and handling repositories",
-     "prompt": INTRO_DR + HANDLE_DR + "Make an inventory of every event class that is published or handled by at "
-               "least one repository: for each, the repositories that publish it and the repositories that handle "
-               "it, including a handler in the same repository as the publisher, and including an event that nobody "
-               "publishes or nobody handles. Write one line per pair, as `EventClassName publish Repository` or "
-               "`EventClassName handle Repository`.",
+     "mesh": "inventory of every event class: producing repositories and reacting repositories",
+     "prompt": INTRO_DR + EVENTS_DR + "Make an inventory of every event class that is produced or reacted to by at "
+               "least one repository: for each, the repositories that produce it and the repositories that react to "
+               "it, including a reactor in the same repository as the producer, and including an event that nobody "
+               "produces or nobody reacts to. Write one line per pair, as `EventClassName produce Repository` or "
+               "`EventClassName react Repository`.",
      "expected": EXPECTED_DR2},
 ]
 
 
 
+VERBS = {"raise": "publish", "record": "publish", "produce": "publish", "announce": "publish", "react": "handle"}
+
+
 def normalise(lines):
-    """Case, backticks, bullets, a leading `./` and a trailing `/` are ignored; `raise` reads as `publish`."""
+    """Case, backticks, bullets, a leading `./` and a trailing `/` are ignored; the answer verbs `raise`, `record`,
+    `produce` and `announce` read as `publish` and `react` as `handle` (the prompts use the behavioural verbs)."""
     out = set()
     for line in lines:
         words = " ".join(line.strip().lstrip("-*").replace("`", "").split()).rstrip("/").lower().split()
-        words = ["publish" if w == "raise" else (w[2:] if w.startswith("./") else w.rstrip("/")) for w in words]
+        words = [VERBS.get(w) or (w[2:] if w.startswith("./") else w.rstrip("/")) for w in words]
         if words:
             out.add(" ".join(words))
     return out
@@ -378,6 +385,19 @@ def prepare(workspace, clones, ids):
     print(f"{ws / 'tasks.json'}: {len(rows)} tasks over {sum(map(len, commits.values()))} repositories")
 
 
+# Mechanism words a prompt must not contain (matched case-sensitively).
+FORBIDDEN = ("AddDomainEvent", "INotificationHandler", "EventHandler", "SagaEventHandler", "EventSourcingHandler",
+             "MediatR", "IntegrationEvent", "IEventsBus", "Publish", "Subscribe", "apply(", "annotated", "annotation",
+             "@", "AggregateLifecycle", "Axon")
+
+
+def named_classes(task):
+    """CamelCase identifiers of three or more words the prompt spells out, except the answer-format placeholders."""
+    ok = {"EventClassName", "AnnouncingModule", "ReactingModule", "ProducerRepository", "ReactorRepository",
+          "BuildingBlocks"}
+    return sorted(set(re.findall(r"\b(?:[A-Z][a-z0-9]+){3,}\b", task["prompt"])) - ok)
+
+
 def selftest():
     assert [t["id"] for t in TASKS] == ["MM1", "MM2", "DR1", "DR2"]
     for t in TASKS:
@@ -386,6 +406,8 @@ def selftest():
         assert not verdict(t, "")[0], t["id"]
         assert len(normalise(t["expected"])) == len(t["expected"]), t["id"]
         assert "mesh" not in t["prompt"].lower(), t["id"]
+        assert not [w for w in FORBIDDEN if w in t["prompt"]], (t["id"], [w for w in FORBIDDEN if w in t["prompt"]])
+        assert not named_classes(t), (t["id"], named_classes(t))  # behaviour, not class names
         repos = set(SYSTEMS[t["system"]]["splits"])
         for item in t["expected"]:  # the repository words of every item are real repositories
             w = item.split()
