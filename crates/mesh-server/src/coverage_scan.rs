@@ -1439,8 +1439,8 @@ mod section_tests {
     fn ignores_that_empty_the_unbound_list_still_say_the_number_rests_on_them() {
         // 5 candidates: 3 ignored by a rule, 2 bound. Nothing unbound is left to list.
         let mut scan = scan_of(5, "bus.publish(x)");
-        for i in 0..3 {
-            scan.candidates[i].text = "audit.publish(x)".to_string();
+        for c in scan.candidates.iter_mut().take(3) {
+            c.text = "audit.publish(x)".to_string();
         }
         scan.bound[3] = true;
         scan.bound[4] = true;
