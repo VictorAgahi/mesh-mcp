@@ -10,7 +10,7 @@ anything. `expected/<ID>.txt` is the answer set, `expected/<ID>.ignored.txt` the
 directions (listing one is neither rewarded nor penalised). Keep this directory outside the task workspace.
 
     tasks.py prepare WORKSPACE [--clones DIR]   WORKSPACE/run/eda/{saleor,novu,vendure} (the agent's cwd, alone in its parent),
-                                                WORKSPACE/meta/{eda.toml,tasks.json} (outside the agent's reach by construction)
+                                                WORKSPACE/meta/{eda.toml,tasks.json} (not under the agent's cwd; a shell can still walk up: run.py outside_paths flags the harness file names)
     tasks.py check TASK [ANSWER_FILE]           prints the verdict (f1, precision, recall, missing, extra); exit 0 when f1 >= F1_THRESHOLD
     tasks.py loc WORKSPACE                      lines of code of the prepared workspace (scale rule: >= 1M)
     tasks.py selftest

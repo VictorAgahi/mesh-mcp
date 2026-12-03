@@ -22,7 +22,7 @@ pre-fetch webhooks; worker topics config in novu (`worker-topics.ts`).
 clones that hold every blob, not the sparse clones), one commit each (identity `ab-eda`, date 2000-01-01, `main`) under `WS/run/eda/` (the agent's cwd, alone in its parent), the commit hash
 asserted (`SPLIT_COMMITS`: saleor `9394e214`, novu `b2a4180a`, vendure `7f9aa091`, reproduced by two independent builds), `WS/meta/eda.toml`
 (roots = the three repositories, contracts engine on) and `WS/meta/tasks.json` (its `success_cmd` points at `tasks.py` next to `expected/`: kept
-outside the agent's cwd and its parent on purpose). Upstream commits: saleor `d2f08adc`, novu `8f4994ac`, vendure
+outside the agent's cwd and its parent; a shell can still walk up, so run.py `outside_paths` also flags any tool input naming the harness files: tasks*.json, the config, tasks-eda-big, second-pass, scout-; the scout and second-pass files live in ~/bench-truth-eda, outside ~/bench-big). Upstream commits: saleor `d2f08adc`, novu `8f4994ac`, vendure
 `eecc0c62`.
 - Left out: agent-instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `copilot-instructions.md`, `.cursorrules`, anything under
   `.claude/`, `.cursor/`, `.agents/`, ...): saleor 13 paths (`AGENTS.md`, two `CLAUDE.md` links, `.claude/skills/*`), novu 124 (`.agents/skills`, `.cursor`,

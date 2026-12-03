@@ -69,7 +69,7 @@ are the scouts' counts, re-read here. No task reaches 200 rows: all qualify by t
 ## Review round 1 changes (after the second pass)
 1. E4 gains `EVENT PRODUCT_VARIANT_BACK_IN_STOCK_IN_CHANNEL` and `..._FOR_CLICK_AND_COLLECT`: `decrease_stock > decrease_allocations > deallocate_stock`
    puts `trigger_back_in_stock_in_channel_events_for_stocks` on commit (`management.py:443`), which loops over a list of `(stocks, trigger, options)` tuples and
-   calls `trigger(...)` (`channel_stock_availability.py:121-147`; emits `channel_stock_events.py:99` and `:129`). `forward.py` now follows a function name stored in
+   calls `trigger(...)` (`channel_stock_availability.py:129-155`; emits `channel_stock_events.py:99` and `:129`). `forward.py` now follows a function name stored in
    a tuple or list literal as if called. The same change made the closure reach `generate_deferred_payloads`: dropped by the prompt's own rule (email tasks only;
    `derive_saleor.py` keeps TASK rows defined in the `user_email` and `admin_email` task modules). The out-of-stock channel events are triggered from
    `allocate_stocks`, not from `decrease_stock`, so they stay out.

@@ -239,6 +239,8 @@ class Workspace(unittest.TestCase):
         out = event("cd alpha && cat ../Other ../../x ../.. && ls ../beta2")
         self.assertEqual(run.outside_paths(out, str(self.ws), ("alpha", "beta")), ["../..", "../../x", "../Other", "../beta2"])
         self.assertEqual(run.outside_paths(inside, str(self.ws)), ["../", "../beta", "../beta/src"])  # single repo: unchanged
+        walk = event("cd .. && cd .. && cat meta/tasks.json; cd ..; cat second-pass-eda/out/E1.txt")
+        self.assertEqual(run.outside_paths(walk, str(self.ws), ("alpha", "beta")), ["second-pass-eda/out/E1.txt", "tasks.json"])
 
     def test_reset_removes_stray_directories_but_never_follows_links_or_touches_children(self):
         elsewhere = Path(self.tmp.name) / "elsewhere"

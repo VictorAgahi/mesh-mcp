@@ -221,7 +221,10 @@ def parse_output(stdout):
     return result, tools, any(e.get("type") == "assistant" for e in events)
 
 
-OUTSIDE = re.compile(r"(?:/Users|/home|/private|/tmp|/var|/etc|~|\$HOME|\$\{HOME\})(?:/[\w.\-]+)+|(?<![\w.])\.\./[\w.\-/]*")
+OUTSIDE = re.compile(r"(?:/Users|/home|/private|/tmp|/var|/etc|~|\$HOME|\$\{HOME\})(?:/[\w.\-]+)+|(?<![\w.])\.\./[\w.\-/]*"
+                     # names of the harness's own files: a relative walk (`cd ..` repeated) is not a path, but reading the
+                     # checker or the second pass needs one of these names
+                     r"|\b(?:tasks(?:-[\w]+)?\.json|tasks-eda-big[\w.\-/]*|tasks-k8s[\w.\-/]*|second-pass[\w.\-/]*|scout-[\w.\-/]*|eda\.toml|k8s\.toml)")
 
 
 def outside_paths(stdout, repo, children=()):
@@ -470,7 +473,7 @@ UNSAFE_ENV = "MESH_AB_ALLOW_UNSAFE_CLAUDE_ARGS"
 SAFE_MODES = ("default", "plan")
 # Flags that widen the child's context past what claude_cmd built: --setting-sources is built in, a later copy would win.
 WIDENING = ("--setting-sources", "--plugin-dir", "--agents", "--append-system-prompt", "--append-system-prompt-file",
-            "--system-prompt", "--system-prompt-file", "--max-budget-usd")  # the cap is set by run.py only
+            "--system-prompt", "--system-prompt-file", "--max-budget-usd")  # the cap is run.py's (MESH_AB_ALLOW_UNSAFE_CLAUDE_ARGS=1 lifts it)
 
 
 def unsafe_claude_args(argv):
