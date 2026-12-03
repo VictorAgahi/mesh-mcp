@@ -74,6 +74,20 @@ def queried(tid):
     return {args["target"].lower().split(".")[-1] for _, args in CALLS[tid]}
 
 
+def strip_unbound(text):
+    """The text without the "Message-like calls the graph did not bind" blocks (added to answers by T89, 2026-12-03): they
+    list source lines, not results, and would inflate the noise figure. Names in them still count as mentions."""
+    out, skipping = [], False
+    for line in text.splitlines():
+        if "message-like calls the graph did not bind" in line.lower():
+            skipping = True
+        elif skipping and not line.strip():
+            skipping = False
+        if not skipping:
+            out.append(line)
+    return "\n".join(out)
+
+
 def score(tid, text):
     """MENTION RECALL as before, plus STRICT recall (rows whose identifying name is one of the task's queried targets are left
     out of both sides: the query itself may have put the name in the output) and a noise figure, result lines per mention
@@ -84,12 +98,28 @@ def score(tid, text):
     q = queried(tid)
     strict_rows = [r for r in rows if not any(n.lower() in q for n in names(tid, r))]
     strict_hit = [r for r in hit if r in strict_rows]
-    lines = sum(1 for line in text.splitlines() if RESULT_LINE.match(line))
+    lines = sum(1 for line in strip_unbound(text).splitlines() if RESULT_LINE.match(line))
     return {"expected": len(rows), "mentioned": len(hit), "mention_recall": round(len(hit) / len(rows), 3),
             "strict_expected": len(strict_rows), "strict_mentioned": len(strict_hit),
             "strict_recall": round(len(strict_hit) / len(strict_rows), 3) if strict_rows else None,
             "result_lines": lines, "lines_per_mention": round(lines / len(hit), 1) if hit else None,
             "output_chars": len(text), "not_mentioned": [r for r in rows if r not in hit]}
+
+
+NEXT_PAGE = re.compile(r"repeat the same call with `offset: (\d+)`")
+MAX_PAGES = 20
+
+
+def call_all_pages(session, name, args):
+    """Amendment 2026-12-04: follow the tool's own "More hops: repeat the same call with `offset: N`" hint, as an agent
+    would, up to MAX_PAGES pages. The first runs read page 1 only."""
+    pages = [session.call(name, args)]
+    while len(pages) < MAX_PAGES:
+        m = NEXT_PAGE.search(pages[-1])
+        if not m:
+            break
+        pages.append(session.call(name, {**args, "offset": int(m.group(1))}))
+    return pages
 
 
 def names(task, row):
@@ -129,7 +159,7 @@ def main():
                     schema = s.tools[name]["inputSchema"]["properties"]
                     args = {k: v for k, v in args.items() if k in schema}
                     try:
-                        texts.append(s.call(name, args))
+                        texts.extend(call_all_pages(s, name, args))
                     except se.ScorerError as e:
                         errors.append(f"{name}: {str(e)[:160]}")
                 report[tid] = {**score(tid, "\n".join(texts)), "errors": errors}
