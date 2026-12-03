@@ -11,7 +11,7 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
 1. **Find this codebase's own event API before you measure.** The scan looks for generic verbs
    (`publish`, `emit`, `send`, `subscribe`...). A codebase usually has its own way to say
    "something happened" that no generic verb names: an enum or constant list of event names, a hook
-   manager (`manager.order_updated(...)`), a job or queue wrapper, a base handler class, an
+   registry (`hooks.invoice_sent(...)`), a job or queue wrapper, a base handler class, an
    `emitDomain('x.created', ...)` helper. Search for it first (`rg` for the enum of names, for the
    function that fans out to a broker or a queue) and declare each way to call it as a candidate
    row, so the denominator is the real one:

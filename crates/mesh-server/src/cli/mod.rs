@@ -31,3 +31,30 @@ pub fn setup_skill() -> String {
         "---\nname: mesh-mcp-setup\ndescription: Configure MeshMCP event extraction for this workspace: run `mesh-mcp coverage`, read the unbound publish/consume sites, write patterns into mesh-mcp.toml, repeat until coverage reaches 0.90. Use when setting up MeshMCP, when its event answers look incomplete, or when asked to improve event coverage.\n---\n\n# Configure MeshMCP event extraction\n\n{AGENT_CONFIGURE_EVENTS}"
     )
 }
+
+#[cfg(test)]
+mod tests {
+    /// The guide is what a blind init agent reads on the benchmark systems (saleor, novu, vendure:
+    /// docs/quality.md, tasks-eda-big): an example naming one of their identifiers hands it the answer.
+    #[test]
+    fn the_agent_guide_names_none_of_the_benchmark_systems() {
+        let guide = super::agent_guide().to_lowercase();
+        for leak in [
+            "saleor",
+            "novu",
+            "vendure",
+            "order_updated",
+            "order_fully_paid",
+            "pluginsmanager",
+            "webhookeventasynctype",
+            "updateindexqueue",
+            "update-search-index",
+            "trigger-handler",
+            "jobtopicnameenum",
+            "workflowqueueservice",
+            "eventbus.publish",
+        ] {
+            assert!(!guide.contains(leak), "the agent guide names `{leak}`");
+        }
+    }
+}
