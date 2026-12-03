@@ -95,6 +95,13 @@ def analyze(mod, node):
             callish.add(id(n.func))
             callish.update(id(a) for a in n.args)
             callish.update(id(k.value) for k in n.keywords)
+    # a function stored in a tuple/list literal and called through a loop variable (`for a, trigger, b in [(x, fn, y)]: trigger(...)`)
+    # is followed as if called: the name is the only place it appears
+    for n in body_nodes:
+        if isinstance(n, (ast.Tuple, ast.List)):
+            for e in n.elts:
+                if isinstance(e, ast.Name):
+                    callish.add(id(e))
     for n in body_nodes:
         if isinstance(n, ast.Attribute):
             recv = ast.unparse(n.value)

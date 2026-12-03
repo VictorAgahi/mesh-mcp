@@ -32,12 +32,38 @@ def celery_tasks():
     return out
 
 
+_OWN = None
+
+
+def own_methods():
+    """{(module, top-level class): names of the methods it defines}: `cls.x()` / `self.x()` with x defined there is the class's own
+    method, not the module-level function of the same name (the collision that made OrderBulkCreate look like an emitter)."""
+    global _OWN
+    if _OWN is None:
+        _OWN = {}
+        for p in src_files():
+            mod = os.path.relpath(p, ROOT)[:-3].replace("/", ".")
+            try:
+                tree = ast.parse(open(p, encoding="utf-8").read())
+            except SyntaxError:
+                continue
+            for c in tree.body:
+                if isinstance(c, ast.ClassDef):
+                    _OWN[(mod, c.name)] = {n.name for n in ast.walk(c) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    return _OWN
+
+
+SKIP_OWN = False  # derive_saleor.py --collisions turns it on to list the entries that depend on an own-method name match
+
+
 def callers(name):
     out = set()
     for f, ln, q, kind, recv, n in index():
         if n != name or kind == "str" or ":" not in q:
             continue
         mod, path = q.split(":", 1)
+        if SKIP_OWN and kind == "attr" and recv in ("cls", "self") and n in own_methods().get((mod, path.split(".")[0]), ()):
+            continue
         if "Meta" in path.split("."):
             continue  # webhook_events_info annotation in a mutation's Meta: documentation, not an emission
         last = path.split(".")[-1]

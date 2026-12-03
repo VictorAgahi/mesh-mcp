@@ -6,22 +6,23 @@ any run: `PREREGISTRATION.md`. mesh-mcp was never run or read to build any of it
 
 | id | system | question | scored rows | ignored | farthest hop |
 |---|---|---|---|---|---|
-| E1 | saleor | entry points (GraphQL mutation, Celery task, view) from which `WebhookPlugin.order_updated` can run | 38 | 2 | 8 |
-| E2 | saleor | entry points that can trigger the `ORDER_FULLY_PAID` webhook | 17 | 2 | 10 |
-| E3 | saleor | entry points that can trigger `PRODUCT_VARIANT_OUT_OF_STOCK` (direct trigger, no plugin manager) | 25 | 2 | 15 |
-| E4 | saleor | what `handle_fully_paid_order` sets off: events, notifications, email tasks | 16 | 1 | 9 |
+| E1 | saleor | entry points (GraphQL mutation, Celery task, view) from which `WebhookPlugin.order_updated` can run | 37 | 3 | 8 |
+| E2 | saleor | entry points that can trigger the `ORDER_FULLY_PAID` webhook | 17 | 3 | 10 |
+| E3 | saleor | entry points that can trigger `PRODUCT_VARIANT_OUT_OF_STOCK` (direct trigger, no plugin manager) | 24 | 3 | 15 |
+| E4 | saleor | what `handle_fully_paid_order` sets off: events, notifications, email tasks | 18 | 1 | 9 |
 | E5 | novu | `POST /v1/events/trigger`: queue topics, workers, producers, step use cases | 23 | 2 | 20 |
-| E6 | vendure | places that publish an event which ends as a job on `update-search-index` | 23 | 3 | 8 |
+| E6 | vendure | places that publish an event which ends as a job on `update-search-index` | 26 | 0 | 8 |
 
 Ambiguities and the reason of every ignored row: `DERIVATION.md`. Traps worth knowing: the `webhook_events_info` annotations of
-mutations (3 of E1's 38 rows, 2 of 17, 3 of 25); the `..._IN_CHANNEL` sibling event names; `WEBHOOK_EVENTS_FOR_*` sets that only
+mutations (3 of E1's 37 rows, 2 of 17, 3 of 24); the `..._IN_CHANNEL` sibling event names; `WEBHOOK_EVENTS_FOR_*` sets that only
 pre-fetch webhooks; worker topics config in novu (`worker-topics.ts`).
 
 ## Workspace (identical for every task and arm)
-`python3 -I tasks.py prepare ~/bench-big/ws-eda [--clones ~/bench-big/src-eda]` builds `eda/{saleor,novu,vendure}` (full trees from
-clones that hold every blob, not the sparse clones), one commit each (identity `ab-eda`, date 2000-01-01, `main`), the commit hash
-asserted (`SPLIT_COMMITS`: saleor `9394e214`, novu `b2a4180a`, vendure `7f9aa091`, reproduced by two independent builds), `cfg/eda.toml`
-(roots = the three repositories, contracts engine on) and `tasks.json`. Upstream commits: saleor `d2f08adc`, novu `8f4994ac`, vendure
+`python3 -I tasks.py prepare ~/bench-big/ws-eda [--clones ~/bench-big/src-eda]` builds `run/eda/{saleor,novu,vendure}` (full trees from
+clones that hold every blob, not the sparse clones), one commit each (identity `ab-eda`, date 2000-01-01, `main`) under `WS/run/eda/` (the agent's cwd, alone in its parent), the commit hash
+asserted (`SPLIT_COMMITS`: saleor `9394e214`, novu `b2a4180a`, vendure `7f9aa091`, reproduced by two independent builds), `WS/meta/eda.toml`
+(roots = the three repositories, contracts engine on) and `WS/meta/tasks.json` (its `success_cmd` points at `tasks.py` next to `expected/`: kept
+outside the agent's cwd and its parent on purpose). Upstream commits: saleor `d2f08adc`, novu `8f4994ac`, vendure
 `eecc0c62`.
 - Left out: agent-instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `copilot-instructions.md`, `.cursorrules`, anything under
   `.claude/`, `.cursor/`, `.agents/`, ...): saleor 13 paths (`AGENTS.md`, two `CLAUDE.md` links, `.claude/skills/*`), novu 124 (`.agents/skills`, `.cursor`,
@@ -67,7 +68,7 @@ every difference, and move rows that stay in dispute to `expected/<ID>.ignored.t
 python3 -I test_tasks.py && python3 -I tasks.py selftest && python3 -I ../test_run.py        # nothing spent
 python3 -I tasks.py prepare ~/bench-big/ws-eda
 /usr/bin/time -l python3 -I warm.py --binary ~/bench-big/mesh-mcp-29271d5 --workspace ~/bench-big/ws-eda --home ~/bench-big/warm-home-eda   # cold index time, output discarded
-python3 -I ../run.py --tasks ~/bench-big/ws-eda/tasks.json --arms A F T M --reps 3 --results ~/bench-results/eda/results.jsonl \
+python3 -I ../run.py --tasks ~/bench-big/ws-eda/meta/tasks.json --arms A F T M --reps 3 --results ~/bench-results/eda/results.jsonl \
   --exclude-claude-md "$HOME/.claude/**" --mesh-binary ~/bench-big/mesh-mcp-29271d5 --mesh-config UNUSED_EACH_TASK_HAS_ITS_OWN \
   --warm-home ~/bench-big/warm-home-eda --model claude-sonnet-5-5 --max-budget-usd 6 --reset-worktree     # dry run: no --execute
 ```

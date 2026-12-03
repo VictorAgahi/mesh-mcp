@@ -43,7 +43,7 @@ def main():
     a = ap.parse_args()
     se.CALL_TIMEOUT_S = 3600.0
     a.home.mkdir(parents=True, exist_ok=True)
-    cfg, root = a.workspace / "cfg" / "eda.toml", a.workspace / "eda"
+    cfg, root = a.workspace / "meta" / "eda.toml", a.workspace / "run" / "eda"
     print(json.dumps({"run": "cold" if not (a.home / ".cache").exists() else "warm", **once(a.binary, cfg, root, a.home)}))
     if a.again:
         print(json.dumps({"run": "warm", **once(a.binary, cfg, root, a.home)}))

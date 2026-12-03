@@ -23,7 +23,7 @@ import tasks  # noqa: E402
 class Verdict(unittest.TestCase):
     def test_f1_of_a_partial_answer(self):
         want = tasks.expected("E4")
-        ok, d = tasks.verdict("E4", "\n".join(want[:8]))
+        ok, d = tasks.verdict("E4", "\n".join(want[:9]))
         self.assertFalse(ok)
         self.assertEqual((d["precision"], d["recall"], d["f1"]), (1.0, 0.5, round(2 * 0.5 / 1.5, 3)))
 
@@ -35,7 +35,8 @@ class Verdict(unittest.TestCase):
 
     def test_ignored_rows_are_neither_rewarded_nor_penalised(self):
         want, ign = tasks.expected("E2"), tasks.ignored("E2")
-        self.assertEqual(ign, ["view saleor.plugins.views.handle_plugin_per_channel_webhook", "view saleor.plugins.views.handle_plugin_webhook"])
+        self.assertEqual(ign, ["view saleor.plugins.views.handle_global_plugin_webhook",
+                               "view saleor.plugins.views.handle_plugin_per_channel_webhook", "view saleor.plugins.views.handle_plugin_webhook"])
         self.assertEqual(tasks.verdict("E2", "\n".join(want + ign))[1]["f1"], 1.0)
         self.assertEqual(tasks.verdict("E2", "\n".join(want[1:] + ign))[1]["recall"], round(1 - 1 / len(want), 3))
         self.assertEqual(tasks.verdict("E2", "\n".join(ign))[1]["n_answer"], 0)
@@ -64,6 +65,12 @@ class Verdict(unittest.TestCase):
                 sys.argv = argv
             self.assertEqual(cm.exception.code, 0)
             self.assertEqual(json.loads(out.getvalue())["f1"], 1.0)
+
+    def test_the_first_pass_false_positive_and_the_second_pass_additions(self):
+        self.assertNotIn("graphql OrderBulkCreate", tasks.expected("E1") + tasks.expected("E3"))
+        self.assertIn("EVENT PRODUCT_VARIANT_BACK_IN_STOCK_IN_CHANNEL", tasks.expected("E4"))
+        self.assertIn("EVENT PRODUCT_VARIANT_BACK_IN_STOCK_FOR_CLICK_AND_COLLECT", tasks.expected("E4"))
+        self.assertIn("AssetService.create AssetEvent", tasks.expected("E6"))
 
     def test_selftest(self):
         with contextlib.redirect_stdout(io.StringIO()):
@@ -104,6 +111,36 @@ class Build(unittest.TestCase):
         got = sorted(subprocess.run(["git", "-C", str(d / "one"), "ls-files"], capture_output=True, text=True, check=True).stdout.split())
         self.assertEqual(got, ["README.md", "app/agents.md/route.ts", "src/a.py", "src/agents/keep.py"])
         self.assertEqual((d / "one" / "src" / "a.py").read_text(), "x = 1\n")
+
+
+class Prepare(unittest.TestCase):
+    """The agent's cwd holds only the repositories and is alone in its parent; the task file and the config are elsewhere."""
+
+    def test_layout_keeps_the_checker_out_of_the_agents_reach(self):
+        b = Build()
+        b.setUp()
+        try:
+            for n in tasks.REPOS:
+                tasks.COMMITS[n] = b.sha
+            fake = {n: tasks.build(b.clone, Path(b.tmp.name) / "probe" / n, n)[0] for n in tasks.REPOS}
+            old = dict(tasks.SPLIT_COMMITS)
+            tasks.SPLIT_COMMITS.update(fake)
+            ws, clones = Path(b.tmp.name) / "ws", Path(b.tmp.name) / "clones"
+            clones.mkdir()
+            for n in tasks.REPOS:
+                os.symlink(b.clone, clones / n)
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    tasks.prepare(ws, clones)
+            finally:
+                tasks.SPLIT_COMMITS.update(old)
+            self.assertEqual(sorted(p.name for p in (ws / "run").iterdir()), ["eda"])
+            self.assertEqual(sorted(p.name for p in (ws / "run" / "eda").iterdir()), sorted(tasks.REPOS))
+            self.assertEqual(sorted(p.name for p in (ws / "meta").iterdir()), ["eda.toml", "tasks.json"])
+            rows = json.loads((ws / "meta" / "tasks.json").read_text())["tasks"]
+            self.assertEqual({r["repo"] for r in rows}, {str(ws.resolve() / "run" / "eda")})
+        finally:
+            b.tearDown()
 
 
 class Truth(unittest.TestCase):
@@ -160,6 +197,26 @@ class Truth(unittest.TestCase):
             out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
                                  env={**os.environ, "SALEOR_SRC": d}).stdout
         self.assertEqual(ast.literal_eval(out), ["graphql Direct", "task order.tasks.send"])  # not Annotated, Lookup, quiet
+
+    def test_own_method_name_match_and_functions_in_tuples(self):
+        src = {"order/actions.py": "def create_fulfillments(o):\n    call_order_event(m, EventType.ORDER_UPDATED, o)\n"
+                                   "def fanout(o):\n    for stocks, trigger in [(o, create_fulfillments)]:\n        trigger(stocks)\n",
+               "graphql/order/bulk.py": "class Bulk(Mutation):\n    @classmethod\n    def create_fulfillments(cls):\n        return 1\n"
+                                        "    @classmethod\n    def create_single(cls):\n        cls.create_fulfillments()\n",
+               "order/tasks.py": "@app.task\ndef via_tuple(i):\n    fanout(i)\n"}
+        with tempfile.TemporaryDirectory() as d:
+            for rel, text in src.items():
+                p = Path(d, "saleor", rel)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(text)
+            code = ("import sys; sys.path.insert(0, %r); import entries; r = []\n"
+                    "for skip in (False, True):\n    entries.SKIP_OWN = skip; e, _ = entries.run(['ORDER_UPDATED'], set()); r.append(sorted(e))\n"
+                    "print(r)\n" % os.path.join(HERE, "truth"))
+            out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                                 env={**os.environ, "SALEOR_SRC": d}).stdout
+        loose, strict = ast.literal_eval(out)
+        self.assertEqual(loose, ["graphql Bulk", "task order.tasks.via_tuple"])  # the collision; a function named only inside a tuple is still a reference
+        self.assertEqual(strict, ["task order.tasks.via_tuple"])  # own-method matches dropped: Bulk was a false positive
 
 
 if __name__ == "__main__":

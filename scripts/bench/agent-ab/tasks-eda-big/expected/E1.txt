@@ -6,7 +6,6 @@ graphql FulfillmentRefundProducts
 graphql FulfillmentReturnProducts
 graphql FulfillmentUpdateTracking
 graphql OrderBulkCancel
-graphql OrderBulkCreate
 graphql OrderCancel
 graphql OrderCapture
 graphql OrderConfirm

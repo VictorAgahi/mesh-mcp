@@ -9,7 +9,8 @@ from the prompt text alone (second-pass-eda/prompts.json, README.md). mesh-mcp w
 anything. `expected/<ID>.txt` is the answer set, `expected/<ID>.ignored.txt` the rows left out of the scoring in both
 directions (listing one is neither rewarded nor penalised). Keep this directory outside the task workspace.
 
-    tasks.py prepare WORKSPACE [--clones DIR]   WORKSPACE/eda/{saleor,novu,vendure}, WORKSPACE/cfg/eda.toml, WORKSPACE/tasks.json
+    tasks.py prepare WORKSPACE [--clones DIR]   WORKSPACE/run/eda/{saleor,novu,vendure} (the agent's cwd, alone in its parent),
+                                                WORKSPACE/meta/{eda.toml,tasks.json} (outside the agent's reach by construction)
     tasks.py check TASK [ANSWER_FILE]           prints the verdict (f1, precision, recall, missing, extra); exit 0 when f1 >= F1_THRESHOLD
     tasks.py loc WORKSPACE                      lines of code of the prepared workspace (scale rule: >= 1M)
     tasks.py selftest
@@ -223,23 +224,24 @@ def build(clone, dest, name):
 
 def prepare(workspace, clones):
     ws = Path(workspace).resolve()
-    repos_dir = ws / "eda"
-    if repos_dir.exists():
-        sys.exit(f"error: {repos_dir} exists (remove it: the workspace is rebuilt from scratch)")
+    repos_dir, meta = ws / "run" / "eda", ws / "meta"
+    for d in (repos_dir, meta):
+        if d.exists():
+            sys.exit(f"error: {d} exists (remove it: the workspace is rebuilt from scratch)")
     built = {n: build(Path(clones) / n, repos_dir / n, n) for n in REPOS}
     commits = {n: c for n, (c, _) in built.items()}
     print("paths left out (agent-instruction files and submodule links): " + json.dumps({n: k for n, (_, k) in built.items()}))
     if commits != SPLIT_COMMITS:
         sys.exit("error: the commits differ from SPLIT_COMMITS:\n" + json.dumps(commits, indent=4))
-    (ws / "cfg").mkdir(exist_ok=True)
-    cfg = ws / "cfg" / "eda.toml"  # one config for every task and arm: the three repositories are the roots
+    meta.mkdir()
+    cfg = meta / "eda.toml"  # one config for every task and arm: the three repositories are the roots
     roots = ", ".join(json.dumps(str(repos_dir / n)) for n in REPOS)
     cfg.write_text(f'[workspace]\nname = "eda"\nversion = "1.0.0"\nroots = [{roots}]\n\n[engines.contracts]\nenabled = true\n')
     rows = [{"id": t["id"], "prompt": full_prompt(t), "repo": str(repos_dir), "repos": commits, "mesh_config": str(cfg),
              "success_cmd": " ".join(map(shlex.quote, [sys.executable, str(Path(__file__).resolve()), "check", t["id"]]))}
             for t in TASKS]
-    (ws / "tasks.json").write_text(json.dumps({"tasks": rows}, indent=2) + "\n")
-    print(f"{ws / 'tasks.json'}: {len(rows)} tasks over {len(commits)} repositories")
+    (meta / "tasks.json").write_text(json.dumps({"tasks": rows}, indent=2) + "\n")
+    print(f"{meta / 'tasks.json'}: {len(rows)} tasks over {len(commits)} repositories")
 
 
 CODE_EXT = {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".graphql", ".sql", ".sh", ".html", ".css", ".scss"}
@@ -250,7 +252,7 @@ GENERATED_PART = re.compile(r"(^|/)(internal-sdk|generated|graphql/schema\.graph
 def loc(workspace):
     """Lines (wc -l semantics) of tracked source files, per repository, in three cuts: all code files, without tests and
     migrations, and also without generated code (the novu SDK, `.d.ts`)."""
-    ws = Path(workspace).resolve() / "eda"
+    ws = Path(workspace).resolve() / "run" / "eda"
     out = {}
     for n in REPOS:
         a = b = c = 0

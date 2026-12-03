@@ -1,3 +1,5 @@
+AssetService.create AssetEvent
+AssetService.createSystemAsset AssetEvent
 AssetService.deleteUnconditional AssetEvent
 AssetService.update AssetEvent
 CollectionService.delete CollectionModificationEvent
@@ -21,3 +23,4 @@ StockMovementService.createReleasesForOrderLines StockMovementEvent
 StockMovementService.createSalesForOrder StockMovementEvent
 TaxRateService.create TaxRateModificationEvent
 TaxRateService.update TaxRateModificationEvent
+UploadAssetTool.execute AssetEvent

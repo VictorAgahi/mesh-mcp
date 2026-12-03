@@ -1,3 +1,0 @@
-AssetService.create AssetEvent
-AssetService.createSystemAsset AssetEvent
-UploadAssetTool.execute AssetEvent

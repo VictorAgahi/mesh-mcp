@@ -13,7 +13,7 @@ control, high memorisation), Q7 (5 rows); novu Q2-Q4, vendure V2-V4 (overlaps or
 Every candidate kept: its truth was made unambiguous (rows that cannot be, are in `expected/<ID>.ignored.txt`).
 
 ## Rules fixed now
-- One workspace for every task and arm: `eda/{saleor,novu,vendure}` at the pinned commits, full trees, one commit each with a
+- One workspace for every task and arm: `run/eda/{saleor,novu,vendure}` at the pinned commits (tasks.json and the mesh config in `meta/`, outside the agent's cwd and its parent), full trees, one commit each with a
   fixed identity and date, agent-instruction files removed (`AGENTS.md`, `CLAUDE.md`, `.cursor/`, `.claude/`, `.agents/`, ...;
   counts printed by `prepare`), mesh config roots = the three repositories. `tasks.py prepare` asserts each commit hash.
 - Prompts name no tool or mechanism; each says "statically reachable, any branch, any configuration", gives the exact answer-line

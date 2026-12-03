@@ -2,7 +2,6 @@ graphql CheckoutComplete
 graphql DraftOrderComplete
 graphql DraftOrderCreate
 graphql FulfillmentApprove
-graphql OrderBulkCreate
 graphql OrderCapture
 graphql OrderConfirm
 graphql OrderCreateFromCheckout
