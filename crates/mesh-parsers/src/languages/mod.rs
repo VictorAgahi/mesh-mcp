@@ -481,7 +481,7 @@ impl FileIndex {
         let repo_id = self.mediatr.repo_id;
         for site in sites {
             let bound = if site.convention {
-                project.uses || table.repo_has_handler(repo_id)
+                project.uses || table.handler_fallback(repo_id)
             } else {
                 project.global_using
             };
@@ -1649,13 +1649,19 @@ impl PolyglotIndexer {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or_default();
-        let in_test = match rel.as_deref() {
-            Some(rel) => mesh_core::is_test_path(rel),
+        !Self::in_test_path(cfg, file_path)
+            && !mesh_core::is_generated_path(judged)
+            && !name.starts_with("zz_generated")
+    }
+
+    /// Whether the file is test code, judged below the workspace root.
+    fn in_test_path(cfg: &ExtractConfig, file_path: &Path) -> bool {
+        match Self::routing_path(cfg, file_path) {
+            Some(rel) => mesh_core::is_test_path(&rel),
             None => file_path
                 .file_name()
                 .is_some_and(|n| mesh_core::is_test_path(Path::new(n))),
-        };
-        !in_test && !mesh_core::is_generated_path(judged) && !name.starts_with("zz_generated")
+        }
     }
 
     fn extract_as(
@@ -2091,6 +2097,10 @@ impl PolyglotIndexer {
                     let anchor: FilePath = Arc::from(file_path);
                     let (unsure_p, unsure_c) =
                         cs_brokers::apply(brokers, &mut out, &anchor, repo_id);
+                    // A handler in a test file (a fake, a probe) is no evidence for its repository.
+                    if Self::in_test_path(cfg, file_path) {
+                        out.mediatr.handler = false;
+                    }
                     // Whatever is left is Confluent.Kafka, except a site whose broker is not
                     // statically known (a MassTransit consumer of another file's bus setup).
                     out.tag_brokers_except(Broker::Kafka, &unsure_p, &unsure_c);

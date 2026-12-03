@@ -68,6 +68,7 @@ fn in_project(
             Some(MediatrFile::Project {
                 reference,
                 global_using,
+                repo: 0,
             }),
         );
     }
@@ -403,4 +404,19 @@ fn only_a_bound_notification_handler_of_the_same_repository_counts() {
     ] {
         assert!(beside(&[("/w/Svc/App/H.cs", code, repo)]).is_empty(), "{name}");
     }
+}
+
+#[test]
+fn a_handler_in_a_test_file_or_bound_by_a_global_using_is_no_evidence() {
+    // A relative path is judged as it stands: `tests/` makes it a test file.
+    assert!(beside(&[("tests/Unit/FakeHandler.cs", NOTIFY, 0)]).is_empty());
+    // The handler file has no `using MediatR;` of its own: a global using of the project is not
+    // the handler's evidence, and a file that declares one is not a handler.
+    let global = "global using MediatR;\n";
+    let bare = "public class H : INotificationHandler<OrderPaid> { }\n";
+    assert!(beside(&[
+        ("/w/Svc/App/Usings.cs", global, 0),
+        ("/w/Svc/App/H.cs", bare, 0)
+    ])
+    .is_empty());
 }

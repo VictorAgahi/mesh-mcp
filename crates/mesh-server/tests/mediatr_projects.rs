@@ -222,3 +222,48 @@ fn a_handler_in_another_project_of_the_repository_binds_the_convention_and_a_rel
     WorkspaceIndexer::reload_paths(&state, &[root.join("App/Handler.cs")]);
     assert!(rows(&state).is_empty());
 }
+
+#[test]
+fn a_manifest_naming_mediatr_in_the_repository_keeps_the_per_project_rule() {
+    // Notif uses MediatR and handles a notification; Shipping uses another bus and has its own
+    // home-made `AddDomainEvent`: the handler elsewhere in the repository is no evidence for it.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    write(&root, "Notif/Notif.csproj", REFERENCE);
+    write(&root, "Notif/H.cs", BOUND_HANDLER);
+    write(
+        &root,
+        "Shipping/Shipping.csproj",
+        "<Project><ItemGroup><PackageReference Include=\"Rebus\" /></ItemGroup></Project>\n",
+    );
+    write(
+        &root,
+        "Shipping/Parcel.cs",
+        "namespace Shipping;\npublic class Parcel\n{\n    public void Send() { AddDomainEvent(new ParcelSent(Id)); }\n}\n",
+    );
+    let state = state_for(&root, None);
+    assert_eq!(rows(&state), ["Notif/H.cs sub orderpaid"]);
+
+    // The manifest drops MediatR: the handler is now the repository's only evidence.
+    write(&root, "Notif/Notif.csproj", PLAIN);
+    WorkspaceIndexer::reload_paths(&state, &[root.join("Notif/Notif.csproj")]);
+    assert_eq!(
+        rows(&state),
+        [
+            "Notif/H.cs sub orderpaid",
+            "Shipping/Parcel.cs pub parcelsent"
+        ]
+    );
+}
+
+#[test]
+fn a_handler_in_a_test_project_is_no_evidence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    write(&root, "Domain/Domain.csproj", PLAIN);
+    write(&root, "Domain/Order.cs", ORDER);
+    write(&root, "tests/Unit/Unit.csproj", PLAIN);
+    write(&root, "tests/Unit/FakeHandler.cs", BOUND_HANDLER);
+    let state = state_for(&root, None);
+    assert_eq!(rows(&state), ["tests/FakeHandler.cs sub orderpaid"]);
+}
