@@ -971,11 +971,7 @@ impl PythonExtractor {
         let assigned = Self::assigned_values(root, source, object.utf8_text(source).ok()?);
         let loader = |r: &Node| {
             let callee = r.child_by_field_name("function")?.utf8_text(source).ok()?;
-            let name = callee.rsplit('.').next()?.to_ascii_lowercase();
-            ["conf", "cfg", "settings"]
-                .iter()
-                .any(|w| name.contains(w))
-                .then_some(())
+            Self::is_config_loader(callee.rsplit('.').next()?).then_some(())
         };
         if assigned.is_empty()
             || assigned
@@ -985,6 +981,27 @@ impl PythonExtractor {
             return None;
         }
         crate::config_ref::placeholder(&format!("{section}.{}", key.to_ascii_lowercase()), None)
+    }
+
+    /// Whether a callee name is a configuration loader: one of its words (split on `_` and on
+    /// camelCase) is `conf`, `cfg`, `settings`, `dynaconf` or starts with `config`. A substring
+    /// would take `find_conflicts` or `confirm`.
+    fn is_config_loader(name: &str) -> bool {
+        let mut words: Vec<String> = Vec::new();
+        let mut prev_lower = false;
+        for c in name.chars() {
+            if c == '_' || (c.is_ascii_uppercase() && prev_lower) || words.is_empty() {
+                words.push(String::new());
+            }
+            if c != '_' {
+                words.last_mut().map(|w| w.push(c.to_ascii_lowercase()));
+            }
+            prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+        }
+        words.iter().any(|w| {
+            matches!(w.as_str(), "conf" | "cfg" | "settings" | "dynaconf")
+                || w.starts_with("config")
+        })
     }
 
     fn string_literal_value(node: Node, source: &[u8]) -> Option<String> {

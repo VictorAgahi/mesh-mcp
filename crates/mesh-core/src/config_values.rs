@@ -1177,7 +1177,7 @@ mod tests {
         let pw = ["pass", "word"].concat();
         let bom = '\u{feff}';
         let text = format!(
-            "{bom}# c\norphan = zz\n[kafka-topics]\nin_a = alpha\nin_b: beta\n; skip = no\nlist =\n    cont = nope\n\
+            "{bom}[kafka-topics]\nin_a = alpha\nin_b: beta\n; skip = no\nlist =\n    cont = nope\n\
              MixedKey = mixed\ninterp = ${{common:prefix}}-orders\n\n[hdr] ; trailing comment\nafter = hdr-value\n\
              [spaced]\n  [indented]\nunder = indented-value\n\n[db]\n{pw} = zz9\nname = orders\n"
         );
@@ -1198,6 +1198,10 @@ mod tests {
                 pair("db.name", "orders"),
             ]
         );
+        // A key before any header is dropped (`configparser` rejects such a file).
+        let orphan = from_ini("# c\norphan = zz\n[s]\nk = v\n", false);
+        assert_eq!(orphan.entries.len(), 1);
+        assert_eq!(orphan.entries[0].key.as_str(), "s.k");
     }
 
     /// 9.0 T8d: a connection string is masked wherever it sits (a literal, a continuation line of

@@ -192,6 +192,10 @@ fn python_config_mapping_gate_lowercases_options_and_rejects_data_constructors()
          DATA = json.loads('{}')\n\
          OD = OrderedDict()\n\
          DD = defaultdict(dict)\n\
+         CONFLICTS = find_conflicts()\n\
+         CONFIRMED = confirm_all()\n\
+         DYN = Dynaconf(a=1)\n\
+         RAW = RawConfigParser()\n\
          MIXED: str\n\
          MIXED = CFG['Topics']['MixedKey']\n\
          LITERALS = ['lit-a', 'lit-b']\n\
@@ -202,11 +206,21 @@ fn python_config_mapping_gate_lowercases_options_and_rejects_data_constructors()
          \x20   p.produce(DATA['t']['k'], b'x')\n\
          \x20   p.produce(OD['t']['k'], b'x')\n\
          \x20   p.produce(DD['t']['k'], b'x')\n\
+         \x20   p.produce(CONFLICTS['t']['k'], b'x')\n\
+         \x20   p.produce(CONFIRMED['t']['k'], b'x')\n\
+         \x20   p.produce(DYN['t']['dyn'], b'x')\n\
+         \x20   p.produce(RAW['t']['raw'], b'x')\n\
          \x20   Consumer({}).subscribe(LITERALS)\n",
     );
     assert_eq!(
         recorded(&fi),
-        vec![c("lit-a"), c("lit-b"), p("${Topics.mixedkey}")]
+        vec![
+            c("lit-a"),
+            c("lit-b"),
+            p("${Topics.mixedkey}"),
+            p("${t.dyn}"),
+            p("${t.raw}")
+        ]
     );
 }
 
