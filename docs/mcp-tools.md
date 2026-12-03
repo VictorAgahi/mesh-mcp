@@ -488,7 +488,7 @@ the trace is still valid there, only the comparison is impossible.
 #### Description
 Who publishes this event and which consumers does a change to it reach, and which handler takes this HTTP route (the handler only, not its callers)? Impact matrix of a change. For an HTTP route written `VERB /path` (verb in GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS, any case): the handler(s) it resolves to, with file:line and root, plus the graph edges that touch the handler node (events it produces or consumes, RPCs it calls). For a proto/gRPC method or service: its server handlers and clients, resolved like `analyze_grpc` (`Implements` / `CallsRpc` edges). For an event, topic, queue or saga: its producers, topics, consumers and sagas — direct hits by default, or transitively through `depth` causal hops of real Produces/Consumes edges. Each row is classified `EXTERNAL` or `INTERNAL` and carries the confidence of its edge (`exact` / `heuristic` / `ambiguous`).
 
-**Negative Constraints**: Every row gives a path:line to check; rows marked heuristic or ambiguous deserve a targeted read. Coverage is literal call sites in the indexed roots: 'No producer statically resolved' with a consumer present means NOT STATICALLY RESOLVED (the publisher may use a runtime-resolved name, a registry or config, or live in an unindexed root), never 'nobody produces it'; the same holds for consumers. A 'Depth limit reached' note is a depth stop, a 'Chain end' note may hide a runtime-resolved hop. DO NOT USE for the generated-stub trace, the `.proto` wire-format check or 'who calls this gRPC method' (use analyze_grpc). It does NOT report test coverage: the graph does not link tests to the code they cover, and does NOT find the callers of an HTTP route.
+**Negative Constraints**: Every row gives a path:line to check; rows marked heuristic or ambiguous deserve a targeted read. Coverage is literal call sites in the indexed roots: 'No producer statically resolved' with a consumer present means NOT STATICALLY RESOLVED (the publisher may use a runtime-resolved name, a registry or config, or live in an unindexed root), never 'nobody produces it'; the same holds for consumers. A 'Depth limit reached' note is a depth stop, a 'Chain end' note may hide a runtime-resolved hop. An event answer ends with the message-like calls (publish / consume idioms found by a broker-agnostic scan) in the files it shows that the graph did not bind, as path:line, and the share of the workspace's such calls that it did bind: read those, or grep the event name; the section is a lead, not a proof that nothing else exists. DO NOT USE for the generated-stub trace, the `.proto` wire-format check or 'who calls this gRPC method' (use analyze_grpc). It does NOT report test coverage: the graph does not link tests to the code they cover, and does NOT find the callers of an HTTP route.
 
 #### Unresolved flow notes
 The index records literal call sites only. A stream, topic or event type that a publisher takes
@@ -506,8 +506,15 @@ event is indexed only in test files, they say so.
 
 When a no-producer or no-consumer note fires, the result points to a `[[engines.contracts.patterns]]` of kind
 `topic_producer` (or `topic_consumer`) to declare a project-specific registry (see `SETUP.md`).
-Non-literal publish call sites are not recorded by the indexer, so no candidate list of dynamic
-emitters is shown. A claim of absence ("never called", "no producer") needs a query across all
+Non-literal publish call sites are not recorded by the indexer, so the notes above list no dynamic
+emitters. Since 9.0 an event answer ends with a separate section instead, computed by the same broker-agnostic
+scan as `mesh-mcp coverage` (first event query after an index, then cached until the next snapshot): "Message-like calls the graph
+did not bind (N in the files of this answer, M in the workspace; coverage X %)", then up to 10 `path:line  text` lines taken from the
+files the answer shows (credential-shaped words in a line are masked; `[[coverage.ignore]]` entries are honoured), then the
+reminder that these calls may publish or consume events the answer does not show. With no result row, the unbound calls whose
+text holds the queried name (`_`, `-`, `.` and case ignored) are listed instead. At workspace coverage 0.90 or more, or
+with nothing unbound in the answer's files, only the line "coverage X %: M unbound message-like calls in the workspace" is
+printed; with nothing unbound at all, nothing is. A claim of absence ("never called", "no producer") needs a query across all
 indexed roots with the tool whose coverage matches the question: `analyze_grpc` for RPC call sites,
 `find_dependents` for imports and symbol usage, `analyze_impact` for events.
 
@@ -1180,7 +1187,8 @@ paths, then by exact declaration name.
 
 #### Pagination and truncation
 Paged by hop: a page is about 5,000 bytes (the constant `FLOW_PAGE_BYTES`, `markdown/flow.rs`;
-the header, notes, `Files` table and the notes the tool appends after the page count), holds as many
+the header, notes, `Files` table and the notes the tool appends after the page count, among them the
+"Message-like calls the graph did not bind" section, at most 1,600 bytes), holds as many
 hops as fit (at least one, so a page of one block bigger than a page by itself is longer and says so), in depth-first order; the footer
 `More hops: repeat the same call with offset: N` gives the next page, and `Showing hops a-b of N`
 says which hops the page holds. The first page carries the entry, the bounds, the legend and the
