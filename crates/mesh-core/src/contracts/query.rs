@@ -19,6 +19,17 @@ impl ContractGraph {
         self.find_dependents_matched(target).0
     }
 
+    /// `target` is the name (or fully qualified name) of a declared symbol.
+    pub fn declares_symbol(&self, target: &str) -> bool {
+        let key = CompactStr::new(target);
+        self.name_to_nodes.contains_key(&key) || self.fqcn_to_node.contains_key(&key)
+    }
+
+    /// `target` is the package identity of at least one declared node.
+    pub fn declares_package(&self, target: &str) -> bool {
+        self.package_to_nodes.contains_key(&CompactStr::new(target))
+    }
+
     /// Shortest target the last-resort substring fallback of
     /// [`Self::find_dependents_matched`] runs for: `find_dependents("a")` used to
     /// return every dependency edge in the workspace.

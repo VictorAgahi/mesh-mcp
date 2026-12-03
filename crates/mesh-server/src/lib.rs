@@ -415,6 +415,13 @@ mod tests {
         ] {
             assert!(!instructions.contains(banned), "still says {banned}");
         }
+        // 9.0 T87: no tool description claims an exhaustive check or tells the agent to stop.
+        for tool in ToolRegistry::list_tools().as_array().expect("tools array") {
+            let description = tool["description"].as_str().expect("description");
+            for banned in ["xhaustive", "Do NOT", "do not grep", "verified by AST"] {
+                assert!(!description.contains(banned), "{tool}: says {banned}");
+            }
+        }
     }
 
     /// 9.0 ticket 61: a tool description opens with the question the agent has, not a label:
