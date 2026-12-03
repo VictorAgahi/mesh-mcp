@@ -164,6 +164,14 @@ pub struct IndexHealth {
     /// resolved. Set after every reconcile.
     #[serde(default)]
     pub call_files_missing_sites: usize,
+    /// `[[engines.calls.dispatch]]` rules cut at their edge cap by the last derive: some declared
+    /// calls are missing. Set after every reconcile.
+    #[serde(default)]
+    pub call_dispatch_capped: usize,
+    /// `[[engines.calls.dispatch]]` rules in the config that the engine does not read (invalid or
+    /// past the 64 rule limit): their declared calls are missing. Set after every reconcile.
+    #[serde(default)]
+    pub call_dispatch_ignored: usize,
     /// Java, Go and Python files indexed without call facts because of their path (test
     /// code, generated code, `testing/`, `fixtures/`, `gen/` directories). Counted like
     /// `files_scanned`: by what each scan pass saw.
@@ -362,6 +370,8 @@ impl IndexHealth {
         self.call_hops_capped = stats.hops_capped;
         self.call_interfaces_unmatched = stats.pairs_capped;
         self.call_files_missing_sites = stats.missing_sites;
+        self.call_dispatch_capped = stats.dispatch_capped;
+        self.call_dispatch_ignored = stats.dispatch_ignored;
     }
 
     /// Takes the number of wildcard hubs the last topic pass cut at the producer cap.
@@ -432,6 +442,27 @@ impl IndexHealth {
                 self.credential_topics_refused
             )
         })
+    }
+
+    /// What a call trace must add when `[[engines.calls.dispatch]]` rules were cut at their edge
+    /// cap or not read at all: a declared hop may be missing. `None` when neither happened.
+    pub fn dispatch_gap_note(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.call_dispatch_capped > 0 {
+            parts.push(format!(
+                "config-declared dispatch was cut at {} edges for {} rule(s): some declared hops are missing",
+                crate::contracts::MAX_DECLARED_EDGES_PER_RULE,
+                self.call_dispatch_capped
+            ));
+        }
+        if self.call_dispatch_ignored > 0 {
+            parts.push(format!(
+                "{} `[[engines.calls.dispatch]]` rule(s) are not read (invalid, or past the {} rule limit; see `mesh-mcp doctor`): their declared hops are missing",
+                self.call_dispatch_ignored,
+                crate::config::MAX_DISPATCH_RULES
+            ));
+        }
+        (!parts.is_empty()).then(|| parts.join("; "))
     }
 
     /// What a report that says "no producer" / "no consumer" must add when a per-file site cap
@@ -583,6 +614,8 @@ impl IndexHealth {
             || self.call_hops_capped > 0
             || self.call_interfaces_unmatched > 0
             || self.call_files_missing_sites > 0
+            || self.call_dispatch_capped > 0
+            || self.call_dispatch_ignored > 0
     }
 
     #[inline]
@@ -801,6 +834,24 @@ impl IndexHealth {
                 "    {} file(s) on a call path without call sites (calls layer: their calls are \
                  not resolved; the file no longer reads or parses)",
                 self.call_files_missing_sites
+            );
+        }
+        if self.call_dispatch_capped > 0 {
+            let _ = writeln!(
+                out,
+                "    {} `[[engines.calls.dispatch]]` rule(s) cut at {} declared edges each (calls layer: \
+                 the declared calls past the cap are missing; narrow the rule)",
+                self.call_dispatch_capped,
+                crate::contracts::MAX_DECLARED_EDGES_PER_RULE
+            );
+        }
+        if self.call_dispatch_ignored > 0 {
+            let _ = writeln!(
+                out,
+                "    {} `[[engines.calls.dispatch]]` rule(s) not read (invalid, or past the {} rule limit; \
+                 see `mesh-mcp doctor`): their declared calls are missing",
+                self.call_dispatch_ignored,
+                crate::config::MAX_DISPATCH_RULES
             );
         }
         if self.files_call_facts_skipped_path > 0 {
@@ -1042,6 +1093,23 @@ fn human_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dispatch_gap_note_names_a_cut_and_an_ignored_rule() {
+        let mut h = IndexHealth::default();
+        assert_eq!(h.dispatch_gap_note(), None);
+        h.call_dispatch_capped = 2;
+        assert_eq!(
+            h.dispatch_gap_note().as_deref(),
+            Some("config-declared dispatch was cut at 20000 edges for 2 rule(s): some declared hops are missing")
+        );
+        h.call_dispatch_capped = 0;
+        h.call_dispatch_ignored = 3;
+        assert_eq!(
+            h.dispatch_gap_note().as_deref(),
+            Some("3 `[[engines.calls.dispatch]]` rule(s) are not read (invalid, or past the 64 rule limit; see `mesh-mcp doctor`): their declared hops are missing")
+        );
+    }
 
     #[test]
     fn non_source_covers_assets_and_lockfiles_only() {

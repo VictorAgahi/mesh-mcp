@@ -769,7 +769,9 @@ view does not walk the graph a second time.
 - **Arrows**: solid = exact, dashed = heuristic, dashed red labelled `?` = ambiguous. A chain is as
   strong as its weakest link: once a hop is heuristic or ambiguous (the same-file rule, an
   ambiguous call, an unknown-broker join) every arrow after it, down the chain from the event,
-  carries at most that confidence, exactly like `trace_flow`'s "chain" confidence. The chain confidence
+  carries at most that confidence, exactly like `trace_flow`'s "chain" confidence. A hop through
+  config-declared dispatch (`[[engines.calls.dispatch]]`) is `heuristic` here (and in `diff_mesh`),
+  never `exact`; only `trace_flow` and `analyze_impact` print its `[declared: <reason>]` label. The chain confidence
   runs across hop boundaries: an arrow into an event, and every arrow of the hops that continue
   from it, carry the weakest confidence of the path from the centre (a dashed guess at the first
   link keeps the whole chain dashed, both upstream and downstream, with `detail` on or off). When

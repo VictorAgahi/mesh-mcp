@@ -82,6 +82,9 @@ pub struct ExtractConfig {
     /// `[engines.contracts] placeholder_defaults` (9.0 T23): the one rule for the default of a
     /// `${KEY:default}` topic. Part of the parse-cache fingerprint like the rest of this struct.
     pub placeholder_defaults: mesh_core::PlaceholderDefaults,
+    /// Receiver names of `[[engines.calls.dispatch]]` rules (9.0 T93): the only locals and
+    /// parameters a Python call extractor records a call on. Empty: extraction is unchanged.
+    pub call_receivers: Vec<String>,
 }
 
 impl Default for ExtractConfig {
@@ -96,6 +99,7 @@ impl Default for ExtractConfig {
             ts_aliases: TsAliasIndex::default(),
             producer_calls: Vec::new(),
             placeholder_defaults: mesh_core::PlaceholderDefaults::Strip,
+            call_receivers: Vec::new(),
         }
     }
 }
@@ -150,6 +154,7 @@ impl ExtractConfig {
                 .cloned()
                 .collect(),
             placeholder_defaults: contracts.placeholder_defaults,
+            call_receivers: Vec::new(),
         }
     }
 
@@ -1827,7 +1832,7 @@ impl PolyglotIndexer {
                             file_path, content, repo_id, tree,
                         ),
                         if with_calls {
-                            py_calls::extract(tree, content.as_bytes())
+                            py_calls::extract(tree, content.as_bytes(), &cfg.call_receivers)
                         } else {
                             CallFacts::default()
                         },

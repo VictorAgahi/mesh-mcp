@@ -207,11 +207,15 @@ impl McpTool for TraceFlowTool {
         let offset = args.offset.unwrap_or(0) as usize;
         // What is appended after the page counts in its budget.
         let health = &snapshot.health;
-        let gaps: Vec<String> = [health.credential_gap_note(), health.site_cap_gap_note()]
-            .into_iter()
-            .flatten()
-            .map(|note| format!("\n*{note}.*\n"))
-            .collect();
+        let gaps: Vec<String> = [
+            health.credential_gap_note(),
+            health.site_cap_gap_note(),
+            health.dispatch_gap_note(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|note| format!("\n*{note}.*\n"))
+        .collect();
         let clash_note = if kind == EntryKind::Topic || kind == EntryKind::Auto {
             crate::tools::analyze_impact::literal_clash_note(graph, target)
         } else {

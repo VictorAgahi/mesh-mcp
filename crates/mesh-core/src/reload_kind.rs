@@ -69,7 +69,8 @@ impl ReloadPlan {
 /// patterns, handled by [`changed_patterns`] (a change is partial).
 fn index_inputs(config: &Config) -> Option<Value> {
     use crate::config::{
-        CacheConfig, ContractsConfig, DocsConfig, EnginesConfig, PolicyConfig, WorkspaceConfig,
+        CacheConfig, CallsConfig, ContractsConfig, DocsConfig, EnginesConfig, PolicyConfig,
+        WorkspaceConfig,
     };
     let Config {
         workspace,
@@ -105,12 +106,16 @@ fn index_inputs(config: &Config) -> Option<Value> {
         docs,
         contracts,
         policy,
+        // Moves which call sites are recorded and which call edges are derived: any file's facts.
+        calls,
     } = engines;
     // An absent section means the section with its defaults.
     let docs: DocsConfig = match docs {
         Some(d) => d.clone(),
         None => serde_json::from_value(serde_json::json!({})).ok()?,
     };
+    // `[engines.calls]` with no rule is the same as no section.
+    let calls: CallsConfig = calls.clone().unwrap_or_default();
     let contracts: ContractsConfig = match contracts {
         Some(c) => c.clone(),
         None => serde_json::from_value(serde_json::json!({})).ok()?,
@@ -169,7 +174,12 @@ fn index_inputs(config: &Config) -> Option<Value> {
         openapi,
         asyncapi,
         cpp,
-        (producer_calls, placeholder_defaults, coverage_candidates),
+        (
+            producer_calls,
+            placeholder_defaults,
+            coverage_candidates,
+            calls,
+        ),
         max_size_mb,
     ))
     .ok()
@@ -279,6 +289,11 @@ mod tests {
             let p = plan(BASE, &new);
             assert_eq!(p.kind, ReloadKind::DisplayOnly, "{new}");
         }
+        // An empty `[engines.calls]` is the absent section.
+        assert_eq!(
+            plan(BASE, &format!("{BASE}[engines.calls]\n")).kind,
+            ReloadKind::DisplayOnly
+        );
         let with_skills = format!("{BASE}[engines.policy.skills]\n\"k\" = \"s.md\"\n");
         assert_eq!(plan(BASE, &with_skills).kind, ReloadKind::DisplayOnly);
         let stop = with_skills.replace("[engines.policy.skills]", "[engines.policy.stop_rules]");
@@ -421,6 +436,7 @@ mod tests {
         ("engines.contracts.cpp.include_paths", ReloadKind::Full),
         ("engines.contracts.producer_calls", ReloadKind::Full),
         ("engines.contracts.placeholder_defaults", ReloadKind::Full),
+        ("engines.calls.dispatch", ReloadKind::Full),
         ("engines.policy.enabled", ReloadKind::DisplayOnly),
         ("engines.policy.enforce_git_hooks", ReloadKind::DisplayOnly),
         (
@@ -463,6 +479,7 @@ mod tests {
         [engines.contracts.cpp]\ninclude_paths = [\"inc\"]\n\
         [[engines.contracts.patterns]]\nname = \"p\"\nkind = \"saga\"\nregex = 'x'\nfile_pattern = \"*.ts\"\ntarget_group = 1\nconsumer_group = 2\nconfidence = \"exact\"\n\
         [[engines.contracts.producer_calls]]\nname = \"c\"\ncallee = \"createJob\"\narg = 0\ntopic_keys = [\"type\"]\nqueue_keys = [\"target\"]\n\
+        [[engines.calls.dispatch]]\nreceiver = \"registry\"\nto = \"Registry.{callee}\"\nreason = \"r\"\n\
         [engines.policy]\nenabled = true\nenforce_git_hooks = false\ncryptographic_audit_trail = false\n\
         read_governance_mode = \"audit_warn\"\n\
         [engines.policy.stop_rules]\nr = \"stop\"\n\
@@ -506,6 +523,10 @@ mod tests {
                     items.push(serde_json::json!({
                         "name": "added", "callee": "y", "arg": 0,
                         "topic_keys": [], "queue_keys": []
+                    }));
+                } else if path == "engines.calls.dispatch" {
+                    items.push(serde_json::json!({
+                        "receiver": "added", "caller": null, "to": "A.{callee}", "reason": "r"
                     }));
                 } else if path == "engines.contracts.patterns" {
                     items.push(serde_json::json!({

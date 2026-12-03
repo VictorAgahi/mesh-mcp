@@ -51,6 +51,16 @@
 //!    to a producer callable (enclosing a producer node) are materialized, with the
 //!    `Calls` edges between them.
 //!
+//! Declared dispatch (9.0 T93, `[[engines.calls.dispatch]]`, `calls/declared.rs`): where the code
+//! dispatches dynamically the project writes the shape in config. Rules add edges next to the
+//! resolved ones: a receiver rule resolves the `Local` call sites the extractor recorded for its
+//! receiver name, a fan-out rule links a class's methods to the same-named methods of every
+//! subclass of a base, a table rule links every matching caller to every matching method. They
+//! take part in file-level pruning (step 1: a declared edge links its two files like an import)
+//! and a file holding `Local` sites keeps its sites when off every path. Each edge is `heuristic`
+//! (`ambiguous` when a receiver rule meets homonym classes), never `exact`, and its metadata is
+//! `declared: <reason> L<line>`, the label `trace_flow` prints.
+//!
 //! Every walk is iterative with a visited set (cyclic injection, recursive calls).
 //! Callable ids are `CALLABLE_ID_BASE + k` in sorted (path, line, name) order and
 //! the layer is kept apart from the reconciled `nodes` / `edges`, so no existing
@@ -62,6 +72,9 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 
+mod declared;
+pub use declared::MAX_DECLARED_EDGES_PER_RULE;
+
 /// First id of the derived `Callable` nodes. Real nodes are numbered from 0 by
 /// `add_node` and never get near it.
 pub const CALLABLE_ID_BASE: NodeId = 1 << 31;
@@ -69,6 +82,9 @@ pub const CALLABLE_ID_BASE: NodeId = 1 << 31;
 /// Most call sites one derive resolves, over the whole graph. Past it the rest are
 /// skipped and counted in [`CallStats::sites_skipped`], never silently.
 pub const MAX_DERIVED_CALL_SITES: usize = 2_000_000;
+
+/// `pairs` entry that came from a resolved call site, not from a dispatch rule.
+const NO_RULE: u16 = u16::MAX;
 
 /// Longest chain of base classes / re-exports followed for one lookup.
 pub const MAX_TYPE_HOPS: usize = 16;
@@ -143,6 +159,10 @@ pub enum CallReceiver {
     /// `ns.f()` where `ns` is an imported module or package (a Go package alias, a
     /// Python module): the callee is `f`, a free function of that module.
     Namespace(CompactStr),
+    /// `name.m()` on a local, a parameter or a from-imported object (Python): recorded only when
+    /// `name` is the receiver of an `[[engines.calls.dispatch]]` rule, and resolved through those
+    /// rules (and as a module function when `name` binds a workspace module).
+    Local(CompactStr),
 }
 
 /// One call site, inside a callable of the same file.
@@ -169,6 +189,7 @@ impl From<CallFact> for CallFactRepr {
             CallReceiver::SameModule => (3, CompactStr::default()),
             CallReceiver::Namespace(n) => (4, n),
             CallReceiver::InheritedField(f) => (5, f),
+            CallReceiver::Local(n) => (6, n),
         };
         Self(c.caller, c.callee, kind, name, c.line)
     }
@@ -185,6 +206,7 @@ impl TryFrom<CallFactRepr> for CallFact {
             3 => CallReceiver::SameModule,
             4 => CallReceiver::Namespace(r.3),
             5 => CallReceiver::InheritedField(r.3),
+            6 => CallReceiver::Local(r.3),
             other => return Err(format!("unknown call receiver kind {other}")),
         };
         Ok(Self {
@@ -384,6 +406,14 @@ pub struct CallStats {
     /// Files on an entry -> producer path whose call sites were pruned earlier and not
     /// restored yet: the indexer re-extracts them (`call_files_missing_sites`).
     pub missing_sites: usize,
+    /// `[[engines.calls.dispatch]]` rules cut at `MAX_DECLARED_EDGES_PER_RULE` (counted in
+    /// `IndexHealth`).
+    pub dispatch_capped: usize,
+    /// Configured `[[engines.calls.dispatch]]` rules the engine does not read (invalid, or past
+    /// `MAX_DISPATCH_RULES`): their declared hops are missing (counted in `IndexHealth`).
+    pub dispatch_ignored: usize,
+    /// Files off every path kept whole because they hold `Local` call sites of a dispatch rule.
+    pub local_files_kept: usize,
 }
 
 /// The derived layer.
@@ -401,6 +431,8 @@ pub(super) struct DerivedCalls {
     pub(super) stats: CallStats,
     /// Candidate files holding no call sites (pruned by an earlier derive), sorted.
     pub(super) missing_sites: Vec<FilePath>,
+    /// (configured index, edges found) per dispatch rule; empty when the derive was skipped.
+    pub(super) dispatch_hits: Vec<(usize, usize)>,
 }
 
 impl ContractGraph {
@@ -426,6 +458,21 @@ impl ContractGraph {
                 sites_pruned: false,
             },
         );
+    }
+
+    /// Installs the `[[engines.calls.dispatch]]` rules (invalid ones skipped, see
+    /// `check_dispatch_rule`). Call it before the files are folded: a config change is a full
+    /// rebuild, so a graph never changes its rules afterwards.
+    pub fn set_dispatch_rules(&mut self, rules: &[crate::config::DispatchRule]) {
+        self.dispatch = Arc::new(super::dispatch::compile_all(rules));
+        self.dispatch_ignored = rules.len() - self.dispatch.len();
+        self.calls_dirty = true;
+    }
+
+    /// (configured index, edges found) of every dispatch rule the last derive evaluated; empty
+    /// when it did not run (no file holds both an entry and a producer).
+    pub fn dispatch_rule_hits(&self) -> &[(usize, usize)] {
+        &self.derived_calls.dispatch_hits
     }
 
     /// Files (Java, Go, Python) that lie on an entry -> producer path but whose call
@@ -535,6 +582,17 @@ impl ContractGraph {
         }
     }
 
+    /// A file holding `Local` call sites while dispatch rules exist keeps them whole: they are the
+    /// only link from a parameter or local receiver (no import) to its dispatch targets, and only a
+    /// candidate file's sites are re-extracted. Used by both branches of the derive.
+    fn holds_local_sites(&self, f: &FileCallFacts) -> bool {
+        !self.dispatch.is_empty()
+            && f.facts
+                .call_sites
+                .iter()
+                .any(|s| matches!(s.receiver, CallReceiver::Local(_)))
+    }
+
     /// Whether some file with call facts holds an entry (consumer, route, gRPC
     /// handler) and some file holds a producer.
     fn has_entry_and_producer(&self) -> bool {
@@ -615,21 +673,31 @@ impl ContractGraph {
         } else {
             indexed = started.elapsed();
             self.derived_calls.stats.files_with_facts = self.call_facts.len();
-            self.call_facts
-                .keys()
-                .filter(|p| lang_of(&p.to_string_lossy()) != Lang::Script)
-                .cloned()
-                .collect()
+            let mut kept = 0;
+            let prune = self
+                .call_facts
+                .iter()
+                .filter(|(p, _)| lang_of(&p.to_string_lossy()) != Lang::Script)
+                .filter(|(_, f)| {
+                    let keep = self.holds_local_sites(f);
+                    kept += usize::from(keep);
+                    !keep
+                })
+                .map(|(p, _)| p.clone())
+                .collect();
+            self.derived_calls.stats.local_files_kept = kept;
+            prune
         };
         self.prune_call_sites(&prune);
         let (files_capped, facts_bytes, files_pruned) = self.raw_fact_totals();
         self.derived_calls.stats.files_capped = files_capped;
         self.derived_calls.stats.facts_bytes = facts_bytes;
         self.derived_calls.stats.files_pruned = files_pruned;
+        self.derived_calls.stats.dispatch_ignored = self.dispatch_ignored;
         let s = self.derived_calls.stats;
         if tracing::enabled!(target: "mesh::calls", tracing::Level::DEBUG) {
             let mut n = [0usize; 5];
-            let mut by_receiver = [0usize; 6];
+            let mut by_receiver = [0usize; 7];
             for f in self.call_facts.values() {
                 let c = &f.facts;
                 for site in &c.call_sites {
@@ -640,6 +708,7 @@ impl ContractGraph {
                         CallReceiver::SameModule => 3,
                         CallReceiver::Namespace(_) => 4,
                         CallReceiver::InheritedField(_) => 5,
+                        CallReceiver::Local(_) => 6,
                     }] += 1;
                 }
                 for (slot, len) in n.iter_mut().zip([
@@ -660,9 +729,9 @@ impl ContractGraph {
             tracing::debug!(
                 target: "mesh::calls",
                 "call sites by receiver: {} this, {} injected field, {} imported symbol, {} same module, \
-                 {} namespace, {} inherited field",
+                 {} namespace, {} inherited field, {} local",
                 by_receiver[0], by_receiver[1], by_receiver[2], by_receiver[3], by_receiver[4],
-                by_receiver[5]
+                by_receiver[5], by_receiver[6]
             );
         }
         tracing::debug!(
@@ -1765,7 +1834,9 @@ impl<'g> Deriver<'g> {
                 }
                 "same_module"
             }
-            CallReceiver::Namespace(ns) => {
+            // A `Local` site on a name that binds a workspace module (the rule named a module the
+            // file imports) still resolves as that module's function; the rules add to it.
+            CallReceiver::Namespace(ns) | CallReceiver::Local(ns) => {
                 for ((f2, name), c) in self.resolve_qualified(file, ns.as_str(), callee, false) {
                     if let Some(&t) = self.methods.get(&(f2, "", name)) {
                         keep_strongest(&mut found, t, c);
@@ -1944,6 +2015,12 @@ impl<'g> Deriver<'g> {
         for (base, subs) in &self.subtypes {
             adj[base.0].extend(subs.iter().map(|s| s.0));
         }
+        // Declared dispatch links the files like an import does: without them the files on
+        // both sides of a dynamic dispatch would be pruned before resolution.
+        let declared = self.declared_edges();
+        for e in &declared.edges {
+            adj[self.callable(e.caller).0].push(self.callable(e.target).0);
+        }
         let mut radj: Vec<Vec<usize>> = vec![Vec::new(); n + hubs];
         for (i, out) in adj.iter_mut().enumerate() {
             out.sort_unstable();
@@ -1974,7 +2051,11 @@ impl<'g> Deriver<'g> {
                 continue;
             }
             if !candidate[i] {
-                if !f.sites_pruned && !f.facts.call_sites.is_empty() {
+                // A file with `Local` sites is never pruned: they are what links it to its
+                // dispatch targets, and only the sites of a candidate file are re-extracted.
+                if self.graph.holds_local_sites(f) {
+                    stats.local_files_kept += 1;
+                } else if !f.sites_pruned && !f.facts.call_sites.is_empty() {
                     off_path.push((*path).clone());
                 }
             } else if f.sites_pruned {
@@ -1985,7 +2066,7 @@ impl<'g> Deriver<'g> {
 
         // 2. Resolution of the candidate files' call sites. One entry per resolved site in
         // resolution order; sorted and reduced to one per (caller, callee) below.
-        let mut pairs: Vec<(usize, usize, u32, EdgeConfidence, &'static str)> = Vec::new();
+        let mut pairs: Vec<(usize, usize, u32, EdgeConfidence, &'static str, u16)> = Vec::new();
         let mut budget = match self.graph.call_site_budget {
             0 => MAX_DERIVED_CALL_SITES,
             n => n,
@@ -2007,8 +2088,20 @@ impl<'g> Deriver<'g> {
                 let caller = self.offsets[i] + site.caller as usize;
                 let (targets, via) = self.resolve_site(i, caller_fact.owner.as_deref(), site);
                 for (t, confidence) in targets {
-                    pairs.push((caller, t, site.line, confidence, via));
+                    pairs.push((caller, t, site.line, confidence, via, NO_RULE));
                 }
+            }
+        }
+        for e in &declared.edges {
+            if candidate[self.callable(e.caller).0] {
+                pairs.push((
+                    e.caller,
+                    e.target,
+                    e.line,
+                    e.confidence,
+                    "declared",
+                    e.rule as u16,
+                ));
             }
         }
         // The best site per (caller, callee): strongest confidence, then lowest line; a
@@ -2102,13 +2195,20 @@ impl<'g> Deriver<'g> {
             });
         }
         let mut edges = Vec::new();
-        for &(a, b, line, confidence, via) in &pairs {
+        for &(a, b, line, confidence, via, rule) in &pairs {
             if let (Some(&from), Some(&to)) = (id_of.get(&a), id_of.get(&b)) {
+                // A declared edge names its rule's reason where a resolved one names its rule.
+                let metadata = match self.graph.dispatch.get(usize::from(rule)) {
+                    Some(r) if rule != NO_RULE => {
+                        compact_str::format_compact!("declared: {} L{line}", r.reason)
+                    }
+                    _ => compact_str::format_compact!("{via} L{line}"),
+                };
                 edges.push(ContractEdge {
                     from,
                     to,
                     kind: EdgeKind::Calls,
-                    metadata: Some(compact_str::format_compact!("{via} L{line}")),
+                    metadata: Some(metadata),
                     confidence,
                 });
             }
@@ -2129,6 +2229,7 @@ impl<'g> Deriver<'g> {
         stats.dispatch_overflow = self.dispatch_overflow;
         stats.pairs_capped = self.pairs_capped;
         stats.hops_capped = self.hops_capped.get();
+        stats.dispatch_capped = declared.capped;
         (
             DerivedCalls {
                 callables,
@@ -2137,6 +2238,7 @@ impl<'g> Deriver<'g> {
                 site_anchors,
                 stats,
                 missing_sites,
+                dispatch_hits: declared.hits,
             },
             off_path,
         )

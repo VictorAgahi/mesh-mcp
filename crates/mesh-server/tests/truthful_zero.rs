@@ -162,3 +162,111 @@ async fn smart_search_zero_says_only_declarations_were_searched() {
         "{out}"
     );
 }
+
+/// 9.0 T93: a hop the project declared (`[[engines.calls.dispatch]]`) is labelled `declared` with
+/// its reason, counted in the footer, never `exact`, and the answer holds no banned wording.
+#[tokio::test]
+async fn a_declared_hop_is_labelled_and_the_answer_stays_truthful() {
+    let (_dir, state) = declared_state("");
+    let out = call(&state, "trace_flow", json!({"target": "handle"})).await;
+    assert!(
+        out.contains("[declared: handlers reach the hook registry through a local]"),
+        "{out}"
+    );
+    assert!(
+        out.contains("[declared: the registry runs every registered hook by name]"),
+        "{out}"
+    );
+    assert!(
+        out.contains("2 hop(s) through config-declared dispatch"),
+        "{out}"
+    );
+    assert!(out.contains("produce `mail.order_closed`"), "{out}");
+    // No cap hit, no ignored rule: no gap note. The fan-out hop has no call site to name.
+    assert!(!out.contains("declared hops are missing"), "{out}");
+    let fan_out = out
+        .lines()
+        .find(|l| l.contains("[declared: the registry runs every registered hook by name]"))
+        .expect("fan-out hop");
+    assert!(!fan_out.contains(" at "), "{fan_out}");
+    let receiver = out
+        .lines()
+        .find(|l| l.contains("[declared: handlers reach the hook registry through a local]"))
+        .expect("receiver hop");
+    assert!(receiver.contains(" at "), "{receiver}");
+    for line in out.lines().filter(|l| l.contains("[declared:")) {
+        assert!(!line.contains("exact"), "{line}");
+    }
+    for banned in BANNED {
+        assert!(!out.contains(banned), "says {banned}\n{out}");
+    }
+}
+
+/// A rule the engine does not read leaves declared hops out: the trace says so.
+#[tokio::test]
+async fn an_ignored_dispatch_rule_is_a_gap_note_in_the_trace() {
+    let (_dir, state) = declared_state(
+        "[[engines.calls.dispatch]]\nreceiver = \"x\"\ncaller = \"Y.*\"\nto = \"Z.w\"\nreason = \"both keys\"\n",
+    );
+    let out = call(&state, "trace_flow", json!({"target": "handle"})).await;
+    assert!(
+        out.contains("1 `[[engines.calls.dispatch]]` rule(s) are not read"),
+        "{out}"
+    );
+    assert!(out.contains("their declared hops are missing"), "{out}");
+}
+
+/// The workspace of the declared-dispatch tests, indexed; `extra` is appended to the config.
+fn declared_state(extra: &str) -> (tempfile::TempDir, Arc<AppState>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dunce::canonicalize(dir.path()).expect("canonical");
+    let files = [
+        (
+            "app/api.py",
+            "from fastapi import FastAPI\nfrom app.hooks.registry import get_registry\n\napp = FastAPI()\n\n\n\
+             @app.post(\"/orders/close\")\ndef handle(event):\n    registry = get_registry()\n    registry.order_closed(event)\n",
+        ),
+        (
+            "app/hooks/registry.py",
+            "class HookRegistry:\n    def order_closed(self, e):\n        for h in self.hooks:\n            getattr(h, \"order_closed\")(e)\n\n\ndef get_registry():\n    return HookRegistry()\n",
+        ),
+        ("app/hooks/base.py", "class BaseHook:\n    def order_closed(self, e):\n        pass\n"),
+        (
+            "app/hooks/mail.py",
+            "from confluent_kafka import Producer\nfrom app.hooks.base import BaseHook\n\n\nclass MailHook(BaseHook):\n    def __init__(self):\n        self._producer = Producer({\"bootstrap.servers\": \"localhost:9092\"})\n\n    def order_closed(self, e):\n        self._producer.produce(\"mail.order_closed\", value=e)\n",
+        ),
+    ];
+    for (rel, text) in files {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, text).expect("write");
+    }
+    let config = Config::load_from_str(
+        &(String::from(
+            "[workspace]\nname = \"tmp\"\nroots = [\".\"]\n\
+         [[engines.calls.dispatch]]\nreceiver = \"registry\"\nto = \"HookRegistry.{callee}\"\n\
+         reason = \"handlers reach the hook registry through a local\"\n\
+         [[engines.calls.dispatch]]\ncaller = \"HookRegistry.*\"\nto = \"BaseHook+.{caller}\"\n\
+         reason = \"the registry runs every registered hook by name\"\n",
+        ) + extra),
+    )
+    .expect("config");
+    let roots = expand_roots(
+        &config.workspace.roots,
+        &root,
+        &config.workspace.workspace_root,
+    )
+    .expect("expand roots");
+    let audit = Arc::new(AuditLogger::new_in_memory().expect("audit"));
+    let rescan = Arc::new(BackgroundRescanEngine::new().expect("rescan"));
+    let state = Arc::new(AppState::new(config, roots, audit, rescan));
+    let snapshot = mesh_server::WorkspaceIndexer::build_snapshot(
+        &state.config,
+        &state.allowed_roots,
+        None,
+        None,
+        None,
+    );
+    state.install_snapshot(snapshot);
+    (dir, state)
+}

@@ -118,7 +118,48 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    (an HTTP route, a mutation, a job) towards its effects, and say in `mesh-coverage.md` whether it
    connects. A high number with a chain that stops at the first hop is not a working setup. Do not
    stop at a number you have not re-measured after your last edit.
-6. **Write `.agents/mesh-coverage.md`**: the final `mesh-mcp coverage` totals per root, the date,
+6. **Connect the chains** (Python today). Sites bound is not a chain connected: run `trace_flow` from
+   a known entry (a route, a handler, a job) and read where the chain stops. The usual cuts are a
+   call on a local or a parameter (`registry = get_registry(); registry.order_closed(event)`: the
+   receiver has no declared type, so no edge is guessed) and a dynamic dispatch (`getattr(hook,
+   name)(event)` over registered hooks). Declare the shape; the engine follows it and every hop it
+   creates is printed `[declared: <your reason>]`, never `exact`, and counted in the footer
+   ("N hop(s) through config-declared dispatch"). Three forms, each with a required `reason`:
+   ```toml
+   # a call `registry.<m>(..)` on a local or parameter named `registry` reaches HookRegistry.<m>
+   [[engines.calls.dispatch]]
+   receiver = "registry"
+   to = "HookRegistry.{callee}"
+   reason = "handlers reach the hook registry through a local"
+
+   # each HookRegistry method reaches the same-named method of every subclass of BaseHook,
+   # transitively (the dispatch is a getattr loop over registered hooks)
+   [[engines.calls.dispatch]]
+   caller = "HookRegistry.*"
+   to = "BaseHook+.{caller}"
+   reason = "the registry runs every registered hook by name"
+
+   # every callable matching `caller` reaches every method matching `to`
+   [[engines.calls.dispatch]]
+   caller = "fire_*"
+   to = "Handlers.on_*"
+   reason = "events table"
+   ```
+   The third form is an over-approximation: it links every pair, so use the narrowest globs you can
+   and read the extra hops it adds. A class name is looked up by name among the workspace classes of
+   the same language. Only a receiver rule marks homonym classes `ambiguous` (all kept); the fan-out
+   and table forms match classes by name and keep every class of that name without marking it. The
+   fan-out and table forms have no call site, so their hops print without an `at <line>`. A receiver
+   rule also reads a name imported out of a module (`from app.hooks import registry`), not only a
+   local or a parameter. Limits: 64 rules are read (the rest are ignored) and a rule declares at most
+   20,000 edges (the rest are dropped); both are said in `trace_flow` ("some declared hops are
+   missing") and in `mesh-mcp doctor`. Re-run
+   `trace_flow` after each rule and keep the rule only if the new hops are real (read them).
+   `mesh-mcp doctor` lists the rules, the ones it cannot read and the ones that matched nothing.
+   Invented names above: write the names of the codebase you are reading, and only what you saw in
+   its code. Calls on locals of other languages are not recorded; the same gate would extend to them
+   one extractor at a time.
+7. **Write `.agents/mesh-coverage.md`**: the final `mesh-mcp coverage` totals per root, the date,
    BOTH numbers of the TOTAL line (the coverage and the raw coverage before ignores, with the
    ignored count), the raw coverage of each root, the result of the `trace_flow` check, the remaining unbound candidates (`path:line`), and for each group of them why
    it is left (not a message site, dynamic topic, not expressible). Tell the user plainly. Below

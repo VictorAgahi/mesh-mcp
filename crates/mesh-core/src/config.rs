@@ -304,6 +304,40 @@ pub struct EnginesConfig {
     pub contracts: Option<ContractsConfig>,
     #[serde(default)]
     pub policy: Option<PolicyConfig>,
+    /// `[[engines.calls.dispatch]]`: call edges the project declares where the code dispatches
+    /// dynamically (9.0 T93).
+    #[serde(default)]
+    pub calls: Option<CallsConfig>,
+}
+
+/// `[engines.calls]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CallsConfig {
+    #[serde(default)]
+    pub dispatch: Vec<DispatchRule>,
+}
+
+/// The most `[[engines.calls.dispatch]]` rules read; the rest are ignored (`doctor` warns).
+pub const MAX_DISPATCH_RULES: usize = 64;
+
+/// One declared dispatch shape. Three forms, told apart by their keys; `reason` is required and
+/// is printed on every hop the rule creates (`[declared: <reason>]`):
+/// - `receiver = "registry"`, `to = "HookRegistry.{callee}"`: a call `registry.m(..)` on a local
+///   or parameter of that name reaches method `m` of class `HookRegistry`.
+/// - `caller = "HookRegistry.*"`, `to = "BaseHook+.{caller}"`: each callable matching `caller`
+///   reaches the same-named method of every (transitive) subclass of `BaseHook`.
+/// - `caller = "fire_*"`, `to = "Handlers.on_*"`: each callable matching `caller` reaches every
+///   method matching `to` (an over-approximation).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DispatchRule {
+    #[serde(default)]
+    pub receiver: Option<String>,
+    #[serde(default)]
+    pub caller: Option<String>,
+    pub to: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

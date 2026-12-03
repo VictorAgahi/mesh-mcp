@@ -19,6 +19,9 @@ Code: `crates/mesh-core/src/contracts/**`, `crates/mesh-parsers/src/{graph,topol
 - Paging: at least one row per page, next offset from rows actually shown. Output <= 48 KB with sub-scope guidance.
 - Key facts by RAW value, redact only at render; deterministic sorted output.
 
+## Declared call dispatch (T93)
+`[[engines.calls.dispatch]]` rules (`contracts/dispatch.rs`, compiled once; edges in `contracts/calls/declared.rs`) add `heuristic` / `ambiguous` call edges next to the resolved ones, metadata `declared: <reason> L<line>` (`L0`: no call site). They take part in file-level pruning, and a file holding `Local` call sites is never pruned (`holds_local_sites`, used by both branches of `derive_calls`; counted in `CallStats::local_files_kept`). Caps: 64 rules, 20,000 edges per rule (`dispatch_capped`, `dispatch_ignored`, said by `IndexHealth::dispatch_gap_note` in `trace_flow` and by `doctor`). A change to a rule is a Full reload. Test full build against delta with and without producers (`calls_dispatch_tests.rs`).
+
 ## Traps seen here
 - `diff_mesh` resolved vs inherited RPC callers and orphaned handlers (8.0.1): labels matter, test the decoys.
 - Doc claims (tool counts, limits, paths) must match code: run `python3 -I scripts/dev/drift.py` after a tool change.
