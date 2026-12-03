@@ -217,13 +217,16 @@ impl McpTool for TraceFlowTool {
         } else {
             None
         };
+        let unbound = unbound_note(&trace, target, state, &snapshot);
         let tail = gaps.iter().map(String::len).sum::<usize>()
-            + clash_note.as_ref().map_or(0, |n| n.len() + 1);
+            + clash_note.as_ref().map_or(0, |n| n.len() + 1)
+            + unbound.as_ref().map_or(0, String::len);
         let mut text =
             MarkdownFormatter::format_flow_trace(&trace, &state.allowed_roots, offset, tail);
         for note in &gaps {
             text.push_str(note);
         }
+        text.push_str(unbound.as_deref().unwrap_or_default());
         let text = if clash_note.is_some() {
             crate::tools::analyze_impact::with_literal_clash_note(text, graph, target)
         } else {
@@ -231,4 +234,29 @@ impl McpTool for TraceFlowTool {
         };
         Ok(ToolOutput::text(text))
     }
+}
+
+/// Most bytes the unbound-calls section takes from a flow page (about 5 KB).
+const UNBOUND_NOTE_BYTES: usize = 1600;
+
+/// The section naming the message-like calls the graph did not bind in the files of the trace.
+fn unbound_note(
+    trace: &mesh_core::FlowTrace,
+    target: &str,
+    state: &AppState,
+    snapshot: &mesh_core::MeshSnapshot,
+) -> Option<String> {
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    let nodes = trace
+        .entries
+        .iter()
+        .copied()
+        .chain(trace.hops.iter().flat_map(|h| h.steps.iter().map(|s| s.node)));
+    for node in nodes {
+        let f = node.file_path.to_path_buf();
+        if !files.contains(&f) {
+            files.push(f);
+        }
+    }
+    crate::coverage_scan::unbound_section_for(state, snapshot, &files, target, UNBOUND_NOTE_BYTES)
 }

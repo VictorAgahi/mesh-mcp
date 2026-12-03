@@ -98,12 +98,14 @@ impl McpTool for AnalyzeImpactTool {
                     !include_tests && mesh_core::is_test_node(n, &state.allowed_roots)
                 });
         let hidden_tests = matrix.hidden_rows;
+        let unbound = unbound_note(&matrix, args.target.as_str(), state, &snapshot);
         let mut text = MarkdownFormatter::format_impact_matrix(
             &snapshot.contract_graph,
             &matrix,
             &state.allowed_roots,
             offset,
             limit,
+            unbound.as_ref().map_or(0, String::len),
         );
         if hidden_tests > 0 {
             text.push_str(&format!(
@@ -123,9 +125,38 @@ impl McpTool for AnalyzeImpactTool {
         {
             text.push_str(&format!("\n*{note}.*\n"));
         }
+        text.push_str(unbound.as_deref().unwrap_or_default());
         let text = with_literal_clash_note(text, &snapshot.contract_graph, args.target.as_str());
         Ok(ToolOutput::text(text))
     }
+}
+
+/// Most bytes the unbound-calls section takes from an impact page.
+const UNBOUND_NOTE_BYTES: usize = 3072;
+
+/// The section naming the message-like calls the graph did not bind in the files of an event
+/// answer (none for a gRPC answer: its rows are not event sites).
+fn unbound_note(
+    matrix: &mesh_core::ImpactMatrix,
+    target: &str,
+    state: &AppState,
+    snapshot: &mesh_core::MeshSnapshot,
+) -> Option<String> {
+    use mesh_core::ImpactRole;
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    for row in &matrix.rows {
+        if matches!(row.role, ImpactRole::Handler | ImpactRole::Client) {
+            continue;
+        }
+        let f = row.node.file_path.to_path_buf();
+        if !files.contains(&f) {
+            files.push(f);
+        }
+    }
+    if files.is_empty() && !matrix.rows.is_empty() {
+        return None;
+    }
+    crate::coverage_scan::unbound_section_for(state, snapshot, &files, target, UNBOUND_NOTE_BYTES)
 }
 
 /// Puts the "ambiguous target" note under the heading of `text` when `target` is both a key

@@ -16,6 +16,7 @@ use crate::vfs::DifferentialVfs;
 use arc_swap::{ArcSwap, Guard};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::any::Any;
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// One immutable, internally consistent view of the indexed workspace.
@@ -159,6 +160,37 @@ impl MeshSnapshot {
     }
 }
 
+/// One value a tool derives from a snapshot on first use, kept until the next snapshot.
+///
+/// Keyed by [`MeshSnapshot::generation`]: a rescan installs a new snapshot, so the next
+/// request recomputes. Indexing never pays for it. One slot, one type at a time.
+#[derive(Default)]
+pub struct DerivedCache {
+    slot: Mutex<Option<(u64, Arc<dyn Any + Send + Sync>)>>,
+}
+
+impl DerivedCache {
+    /// The value computed for `generation`, computing it with `compute` when the slot holds
+    /// another generation or another type. Concurrent first callers wait for one computation.
+    pub fn get_or_compute<T: Any + Send + Sync>(
+        &self,
+        generation: u64,
+        compute: impl FnOnce() -> T,
+    ) -> Arc<T> {
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((g, v)) = slot.as_ref() {
+            if *g == generation {
+                if let Ok(hit) = Arc::clone(v).downcast::<T>() {
+                    return hit;
+                }
+            }
+        }
+        let value = Arc::new(compute());
+        *slot = Some((generation, value.clone()));
+        value
+    }
+}
+
 /// Central application state per CLAUDE.md Commandment 1.
 ///
 /// Only `snapshot` is hot-swapped (lock-free, copy-on-write). Everything else is
@@ -198,6 +230,9 @@ pub struct AppState {
     pub reload_lock: Mutex<()>,
     /// `smart_search` result pages, invalidated on every snapshot generation bump.
     pub search_cache: SearchCache,
+    /// The unbound message-like call scan (`mesh-server` `coverage_scan`), computed on the
+    /// first event query of a snapshot generation.
+    pub derived: DerivedCache,
     /// This workspace's persistent index cache, opened once at boot by
     /// [`AppState::open_index_cache`] and shared by the boot scan and every later reload, so
     /// reloads both hit it (a branch switch back to already-seen content) and keep it under
@@ -255,6 +290,7 @@ impl AppState {
             pending_reload_paths: Mutex::new(Vec::new()),
             reload_lock: Mutex::new(()),
             search_cache: SearchCache::default(),
+            derived: DerivedCache::default(),
             index_cache: OnceLock::new(),
             recorded_cache_stats: Mutex::new(CacheStats::default()),
             alias_digests: Mutex::new(std::collections::HashMap::new()),

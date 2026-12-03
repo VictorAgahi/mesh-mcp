@@ -752,12 +752,14 @@ impl MarkdownFormatter {
     /// payload budget; the footer names the exact `offset` of the next page.
     /// `roots` are the workspace roots indexed by `repo_id`: each row shows its
     /// root (relative to the roots' common parent) and its root-relative path.
+    /// `tail` is the length of what the caller appends to the page: it counts in the budget.
     pub fn format_impact_matrix(
         graph: &mesh_core::ContractGraph,
         matrix: &ImpactMatrix,
         roots: &[PathBuf],
         offset: usize,
         limit: usize,
+        tail: usize,
     ) -> String {
         let labels = Self::root_labels(roots);
         let label_of = |repo: RepoId| -> &str {
@@ -904,7 +906,7 @@ impl MarkdownFormatter {
         const FOOTER_UPPER_BOUND: usize = 160;
         const TABLE_HEAD: &str = "| # | Scope | Role | Element | Root | Location | Confidence | Via |\n|---|---|---|---|---|---|---|---|\n";
         let budget = (MAX_OUTPUT_BYTES - NON_RESULT_RESERVE_BYTES)
-            .saturating_sub(header.len() + 128 + TABLE_HEAD.len() + FOOTER_UPPER_BOUND);
+            .saturating_sub(header.len() + 128 + TABLE_HEAD.len() + FOOTER_UPPER_BOUND + tail);
         let mut body = String::new();
         let mut end = offset;
         for (idx, row) in matrix
@@ -1329,6 +1331,7 @@ mod tests {
             &roots,
             1,
             2,
+            0,
         );
         assert!(
             page.contains("*Rows: 5 (2 EXTERNAL, 3 INTERNAL) — showing 2-3*"),
@@ -1359,6 +1362,7 @@ mod tests {
             &roots,
             0,
             usize::MAX,
+            0,
         );
         assert!(
             page.len() <= MAX_OUTPUT_BYTES - NON_RESULT_RESERVE_BYTES,
