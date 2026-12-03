@@ -1000,7 +1000,7 @@ pub fn is_multi_document(content: &str) -> bool {
     false
 }
 
-/// Whether `path` is a file configuration is read from (yaml, properties, a dotenv template).
+/// Whether `path` is a file configuration is read from (yaml, properties, ini, a dotenv template).
 pub fn is_config_path(path: &Path) -> bool {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     is_env_template_name(name)
@@ -1058,32 +1058,43 @@ pub fn from_dotenv(content: &str, weak: bool) -> ConfigFile {
     file
 }
 
-/// The `section.key = value` lines of an INI file (Python `configparser`: `=` or `:` delimiters,
-/// `#` / `;` comment lines, indented continuation lines ignored), kept under the dotted key
-/// `section.key`. Keys before any section header are kept bare.
+/// The `section.key = value` lines of an INI file (Python `configparser`), kept under the dotted
+/// key `section.key`. Read as `configparser` reads it: a UTF-8 BOM is dropped, `=` or `:`
+/// delimiters, `#` / `;` comment lines, a header is `[name]` up to the first `]` (a trailing
+/// comment is allowed, an indented header too when no value is open), an indented line inside an
+/// open value is a continuation, option names are lowercased, a key before any header is ignored
+/// (`configparser` rejects the file). A value holding `${` is an interpolation (`${section:option}`)
+/// that is not this module's `${key:default}`: it is never kept, so no name is made up from it.
 pub fn from_ini(content: &str, weak: bool) -> ConfigFile {
     let secrets = PropertyRegistry::new();
     let mut file = ConfigFile::default();
     let mut section = "";
-    for line in content.lines() {
+    let mut in_value = false;
+    for line in content.strip_prefix('\u{feff}').unwrap_or(content).lines() {
         let t = line.trim();
-        if t.is_empty() || t.starts_with(['#', ';']) || line.starts_with([' ', '\t']) {
+        if t.is_empty() || t.starts_with(['#', ';']) {
             continue;
         }
-        if let Some(name) = t.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
-            section = name.trim();
+        if line.starts_with([' ', '\t']) && in_value {
             continue;
+        }
+        if let Some(rest) = t.strip_prefix('[') {
+            if let Some((name, _)) = rest.split_once(']') {
+                section = name.trim();
+                in_value = false;
+                continue;
+            }
         }
         let Some((key, value)) = t.split_once(['=', ':']) else {
             continue;
         };
-        let key = key.trim();
-        let dotted = if section.is_empty() {
-            key.to_string()
-        } else {
-            format!("{section}.{key}")
-        };
-        push_entry(&mut file, &secrets, &dotted, value.trim(), weak);
+        in_value = true;
+        let value = value.trim();
+        if section.is_empty() || value.contains("${") {
+            continue;
+        }
+        let dotted = format!("{section}.{}", key.trim().to_ascii_lowercase());
+        push_entry(&mut file, &secrets, &dotted, value, weak);
     }
     file
 }
@@ -1159,13 +1170,16 @@ mod tests {
     use super::*;
 
     /// An INI file (Python `configparser`) is read as `section.key`: comments, continuation
-    /// lines, `:` delimiters and a secret-named key behave as specified.
+    /// lines, `:` delimiters, a BOM, a header with a trailing comment or indented, lowercased
+    /// option names; a key before any header, an interpolation and a secret-named key are not kept.
     #[test]
     fn ini_files_are_read_as_section_dot_key() {
         let pw = ["pass", "word"].concat();
+        let bom = '\u{feff}';
         let text = format!(
-            "# c\n[kafka-topics]\nin_a = alpha\nin_b: beta\n; skip = no\nlist =\n    cont = nope\n\n\
-             [db]\n{pw} = zz9\nname = orders\n"
+            "{bom}# c\norphan = zz\n[kafka-topics]\nin_a = alpha\nin_b: beta\n; skip = no\nlist =\n    cont = nope\n\
+             MixedKey = mixed\ninterp = ${{common:prefix}}-orders\n\n[hdr] ; trailing comment\nafter = hdr-value\n\
+             [spaced]\n  [indented]\nunder = indented-value\n\n[db]\n{pw} = zz9\nname = orders\n"
         );
         let got: Vec<(String, String)> = from_ini(&text, false)
             .entries
@@ -1178,6 +1192,9 @@ mod tests {
             vec![
                 pair("kafka-topics.in_a", "alpha"),
                 pair("kafka-topics.in_b", "beta"),
+                pair("kafka-topics.mixedkey", "mixed"),
+                pair("hdr.after", "hdr-value"),
+                pair("indented.under", "indented-value"),
                 pair("db.name", "orders"),
             ]
         );

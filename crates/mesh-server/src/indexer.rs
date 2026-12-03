@@ -1463,7 +1463,7 @@ impl WorkspaceIndexer {
         }
     }
 
-    /// Whether `path` can hold the value of a `${key}` topic: a yaml / properties file or a
+    /// Whether `path` can hold the value of a `${key}` topic: a yaml / properties / ini file or a
     /// dotenv file.
     fn is_config_source(path: &Path) -> bool {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");

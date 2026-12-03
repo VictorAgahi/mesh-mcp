@@ -946,10 +946,12 @@ impl PythonExtractor {
             })
     }
 
-    /// `CFG["section"]["key"]` where `CFG` is a module-level name assigned from a call
-    /// (`get_system_config(path)`, `ConfigParser()`), the shape of a `configparser` mapping, as
-    /// the `${section.key}` placeholder the INI files resolve. A dict literal, a parameter or
-    /// an import is no config object: nothing is read.
+    /// `CFG["section"]["key"]` where `CFG` is a module-level name assigned only from calls of a
+    /// configuration loader (a callee named like `get_system_config`, `load_conf`, `read_settings`,
+    /// `ConfigParser`: the shape of a `configparser` mapping), as the `${section.key}` placeholder
+    /// the INI files resolve. A dict literal, a data constructor (`dict`, `json.loads`,
+    /// `defaultdict`), a parameter or an import is no config object: nothing is read. The option
+    /// name is lowercased as `configparser` does.
     fn ini_value(node: Node, source: &[u8], root: Node) -> Option<String> {
         let string_key =
             |n: Node| (n.kind() == "string").then(|| Self::string_literal_value(n, source))?;
@@ -967,10 +969,22 @@ impl PythonExtractor {
             return None;
         }
         let assigned = Self::assigned_values(root, source, object.utf8_text(source).ok()?);
-        if assigned.is_empty() || assigned.iter().any(|r| r.kind() != "call") {
+        let loader = |r: &Node| {
+            let callee = r.child_by_field_name("function")?.utf8_text(source).ok()?;
+            let name = callee.rsplit('.').next()?.to_ascii_lowercase();
+            ["conf", "cfg", "settings"]
+                .iter()
+                .any(|w| name.contains(w))
+                .then_some(())
+        };
+        if assigned.is_empty()
+            || assigned
+                .iter()
+                .any(|r| r.kind() != "call" || loader(r).is_none())
+        {
             return None;
         }
-        crate::config_ref::placeholder(&format!("{section}.{key}"), None)
+        crate::config_ref::placeholder(&format!("{section}.{}", key.to_ascii_lowercase()), None)
     }
 
     fn string_literal_value(node: Node, source: &[u8]) -> Option<String> {

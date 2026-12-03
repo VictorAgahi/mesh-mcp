@@ -181,6 +181,36 @@ fn python_config_mapping_reads_become_section_key_placeholders() {
 }
 
 #[test]
+fn python_config_mapping_gate_lowercases_options_and_rejects_data_constructors() {
+    let fi = index(
+        "svc/app.py",
+        "import json\n\
+         from collections import OrderedDict, defaultdict\n\
+         from confluent_kafka import Producer, Consumer\n\
+         CFG = ConfigParser()\n\
+         MAP = dict(a=1)\n\
+         DATA = json.loads('{}')\n\
+         OD = OrderedDict()\n\
+         DD = defaultdict(dict)\n\
+         MIXED: str\n\
+         MIXED = CFG['Topics']['MixedKey']\n\
+         LITERALS = ['lit-a', 'lit-b']\n\
+         def run():\n\
+         \x20   p = Producer({})\n\
+         \x20   p.produce(MIXED, b'x')\n\
+         \x20   p.produce(MAP['t']['k'], b'x')\n\
+         \x20   p.produce(DATA['t']['k'], b'x')\n\
+         \x20   p.produce(OD['t']['k'], b'x')\n\
+         \x20   p.produce(DD['t']['k'], b'x')\n\
+         \x20   Consumer({}).subscribe(LITERALS)\n",
+    );
+    assert_eq!(
+        recorded(&fi),
+        vec![c("lit-a"), c("lit-b"), p("${Topics.mixedkey}")]
+    );
+}
+
+#[test]
 fn java_value_injected_fields_and_listener_placeholders_are_recorded() {
     let fi = index(
         "src/Svc.java",

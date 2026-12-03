@@ -184,7 +184,7 @@ pub struct IndexHealth {
     /// made up. Counted like `files_scanned`.
     #[serde(default)]
     pub sql_sites_unresolved: usize,
-    /// Configuration files (yaml, properties, dotenv, compose / Kubernetes env lists) with
+    /// Configuration files (yaml, properties, ini, dotenv, compose / Kubernetes env lists) with
     /// more entries than the per-file cap: the rest are not available to `${key}` topic
     /// resolution. Counted like `files_scanned`.
     #[serde(default)]
