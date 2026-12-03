@@ -66,11 +66,29 @@ def strip_echo(text):
     return "\n".join(line for line in text.splitlines() if not ECHO.search(line))
 
 
+RESULT_LINE = re.compile(r"^\s*(?:\|(?!\s*:?-)|\d+(?:\.\d+)*\.\s|- )")
+
+
+def queried(tid):
+    """The last dotted segment of every target the check queries for this task, lowercased."""
+    return {args["target"].lower().split(".")[-1] for _, args in CALLS[tid]}
+
+
 def score(tid, text):
+    """MENTION RECALL as before, plus STRICT recall (rows whose identifying name is one of the task's queried targets are left
+    out of both sides: the query itself may have put the name in the output) and a noise figure, result lines per mention
+    (table rows, numbered or bulleted lines): an over-approximated graph mentions more by printing more."""
     text = strip_echo(text).lower()
     rows = sorted(tasks.normalise(tasks.expected(tid)))
     hit = [r for r in rows if all(re.search(r"\b" + re.escape(n.lower()) + r"\b", text) for n in names(tid, r))]
+    q = queried(tid)
+    strict_rows = [r for r in rows if not any(n.lower() in q for n in names(tid, r))]
+    strict_hit = [r for r in hit if r in strict_rows]
+    lines = sum(1 for line in text.splitlines() if RESULT_LINE.match(line))
     return {"expected": len(rows), "mentioned": len(hit), "mention_recall": round(len(hit) / len(rows), 3),
+            "strict_expected": len(strict_rows), "strict_mentioned": len(strict_hit),
+            "strict_recall": round(len(strict_hit) / len(strict_rows), 3) if strict_rows else None,
+            "result_lines": lines, "lines_per_mention": round(lines / len(hit), 1) if hit else None,
             "output_chars": len(text), "not_mentioned": [r for r in rows if r not in hit]}
 
 

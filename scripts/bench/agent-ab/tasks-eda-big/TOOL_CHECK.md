@@ -39,3 +39,29 @@ All 8 E5 mentions above came from the tool repeating the queried name: E5's row 
 `tool_check.py --rescore ~/bench-results/eda/tool-check` (same outputs, no new run): E1 0.027, E2 0.059, E3 0.083, E4 0.056
 unchanged, **E5 0.0**, E6 0.0. One remaining mention is borderline: E4 `event order_fully_paid` is found as the handler the
 second-wave query `order_fully_paid` named.
+
+## Strict recall and noise (2026-12-03), and the pass criterion for the config-language tickets
+
+`tool_check.py` now also reports STRICT recall (expected rows whose identifying name is one of the task's queried targets are
+left out of both sides; E4 loses 1 row, E5 8) and RESULT LINES PER MENTION (table, numbered and bulleted lines of the output
+divided by the mentions: an over-approximated graph mentions more by printing more). Re-score of the 2026-12-03 runs, binary
+5f1556c, same saved outputs:
+
+| task | rows (kinds) | control strict | agent-init strict | lines per mention (ctrl / init) |
+| :-- | :-- | --: | --: | --: |
+| E1 | 37 (31 graphql, 6 task) | 0.027 | 0.027 | 27 / 39 |
+| E2 | 17 (13 graphql, 4 task) | 0.059 | 0.059 | 7 / 7 |
+| E3 | 24 (20 graphql, 4 task) | 0.083 | 0.083 | 8 / 11 |
+| E4 | 18 (12 event, 3 notify, 3 task); strict 17 | 0.0 | 0.0 | - |
+| E5 | 23 (11 step, 4 worker, 4 queue, 4 producer); strict 15 | 0.0 | 0.0 | - |
+| E6 | 26 (service methods) | 0.0 | 0.385 | - / 11.1 |
+
+Pass criterion, written before the code of the tickets it judges (patterns `topic` constant, `[[engines.calls.dispatch]]`,
+`[[engines.calls.mark]]`):
+- Protocol: a frozen binary from the final p9/base; the control (starting config) re-run with that binary; a blind init agent
+  that knows only `agent-guide` (whose examples name none of saleor, novu, vendure or their identifiers), never the tasks,
+  expected rows or truth, run through a wrapper that fixes HOME and --config. These three systems informed the design of the
+  constructs, so the result is IN-SAMPLE and is reported as such.
+- Pass: strict recall >= 0.5 on E4 and E6, >= 0.5 on the graphql+task rows of E1-E3 once entry marking exists (before it,
+  the ceiling is the task rows: 6/37, 4/17, 4/24), and > 0 on E5; lines per mention at most 2x the control's (or <= 30 where the
+  control has none); the share of rows reached only through config-declared edges is reported.
