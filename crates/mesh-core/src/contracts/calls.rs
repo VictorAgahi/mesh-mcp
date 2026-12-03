@@ -482,8 +482,13 @@ impl ContractGraph {
 
     /// Installs the `[[engines.calls.mark]]` rules (invalid ones skipped, see `check_mark_rule`).
     /// Call it before the files are folded, like [`Self::set_dispatch_rules`].
-    pub fn set_call_marks(&mut self, rules: &[crate::config::MarkRule]) {
+    pub fn set_call_marks(
+        &mut self,
+        rules: &[crate::config::MarkRule],
+        roots: &[std::path::PathBuf],
+    ) {
         self.marks = Arc::new(super::marks::compile_all(rules));
+        self.mark_roots = Arc::new(roots.to_vec());
         self.marks_ignored = rules.len() - self.marks.len();
         self.calls_dirty = true;
     }

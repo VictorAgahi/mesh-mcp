@@ -6,7 +6,7 @@
 use super::dispatch::{glob, ident, one_line};
 use crate::config::{file_pattern_error, split_top_level, MarkRole, MarkRule, MAX_MARK_RULES};
 use crate::types::CompactStr;
-use globset::{Glob, GlobMatcher};
+use globset::{GlobBuilder, GlobMatcher};
 use serde::Serialize;
 
 /// Longest `label` printed on a step, in characters.
@@ -61,8 +61,9 @@ fn trimmed(s: &Option<String>) -> Option<&str> {
     s.as_deref().map(str::trim)
 }
 
-/// A file glob: relative globs match at any directory depth (`jobs/steps/**` selects
-/// `/w/app/jobs/steps/a.ts`), comma lists and one level of braces as `file_pattern` reads them.
+/// A file glob over the ROOT-RELATIVE path: relative globs match at any directory depth
+/// (`jobs/steps/**` selects `app/jobs/steps/a.ts`), `*` stays within one directory and only
+/// `**` crosses them, comma lists and one level of braces as `file_pattern` reads them.
 fn path_globs(p: &str) -> Result<Vec<GlobMatcher>, String> {
     if let Some(why) = file_pattern_error(p) {
         return Err(format!("`path` {p:?}: {why}"));
@@ -79,7 +80,9 @@ fn path_globs(p: &str) -> Result<Vec<GlobMatcher>, String> {
             format!("**/{alt}")
         };
         out.push(
-            Glob::new(&g)
+            GlobBuilder::new(&g)
+                .literal_separator(true)
+                .build()
                 .map_err(|e| format!("`path` {alt:?}: {e}"))?
                 .compile_matcher(),
         );

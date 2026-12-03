@@ -553,7 +553,7 @@ impl WorkspaceIndexer {
             .set_dispatch_rules(Self::dispatch_rules(config));
         snapshot
             .contract_graph
-            .set_call_marks(Self::mark_rules(config));
+            .set_call_marks(Self::mark_rules(config), roots);
         let mut vfs = vfs;
         if let Some(vfs) = vfs.as_deref_mut() {
             Self::note_stable_rejects(vfs, &stable_rejects, &unread_configs);

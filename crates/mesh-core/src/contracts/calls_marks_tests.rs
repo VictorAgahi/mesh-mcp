@@ -48,8 +48,22 @@ fn refold(g: &mut ContractGraph, f: &FileSpec) {
 }
 
 fn build_with(marks: &[MarkRule], dispatch: &[DispatchRule], files: &[FileSpec]) -> ContractGraph {
+    build_rooted(marks, dispatch, files, "/w")
+}
+
+fn build_rooted(
+    marks: &[MarkRule],
+    dispatch: &[DispatchRule],
+    files: &[FileSpec],
+    root: &str,
+) -> ContractGraph {
     let mut g = ContractGraph::new();
-    g.set_call_marks(marks);
+    let roots: Vec<std::path::PathBuf> = if root.is_empty() {
+        Vec::new()
+    } else {
+        vec![std::path::PathBuf::from(root)]
+    };
+    g.set_call_marks(marks, &roots);
     g.set_dispatch_rules(dispatch);
     for f in files {
         refold(&mut g, f);
@@ -560,4 +574,107 @@ fn ignored_and_capped_rules_are_counted_not_silent() {
     let g = build_with(&[rule], &[], &files);
     assert_eq!(g.call_stats().mark_capped, 1);
     assert_eq!(g.call_mark_hits(), &[(0, MAX_MARKED_PER_RULE)]);
+}
+
+/// `Worker.process` calls `Step.execute`, which sits at `<root>/<step_rel>` (a `.py` path under
+/// `app/`); the worker consumes a topic, so a sink at the step is the only thing kept.
+fn worker_and_step(root: &str, step_rel: &str) -> Vec<FileSpec> {
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let module = step_rel.trim_end_matches(".py").replace('/', ".");
+    let mut files = steps();
+    files.truncate(2);
+    files[0].path = leak(format!("{root}/app/worker.py"));
+    files[0].facts.imports = vec![import("Step", leak(module))];
+    files[0].facts.call_sites.truncate(1);
+    files[0].facts.injections = vec![inject("Worker", "step", "Step")];
+    files[1].path = leak(format!("{root}/{step_rel}"));
+    files
+}
+
+fn step_sink(path: &str) -> MarkRule {
+    MarkRule {
+        path: Some(path.into()),
+        method: Some("execute".into()),
+        ..mark(MarkRole::Sink, "step")
+    }
+}
+
+/// A `path` selector reads the path relative to its root: a directory above the root that is
+/// named like the pattern marks nothing, so the answer does not depend on the checkout.
+#[test]
+fn a_path_selector_reads_the_root_relative_path() {
+    let root = "/home/u/src/proj";
+    let files = worker_and_step(root, "app/sinks/step.py");
+    let marked =
+        |glob: &str, root: &str| names(&build_rooted(&[step_sink(glob)], &[], &files, root)).len();
+    // `src/` is above the root: not part of the file's path in the workspace.
+    assert_eq!(marked("src/**", root), 0);
+    assert_eq!(marked("proj/**", root), 0);
+    assert_eq!(marked("sinks/**", root), 2);
+    assert_eq!(marked("app/sinks/*.py", root), 2);
+    // Without a root holding the file the whole path is what is known.
+    assert_eq!(marked("src/**", ""), 2);
+}
+
+/// `*` stays within one directory; `**` crosses them.
+#[test]
+fn a_star_in_a_path_selector_does_not_cross_directories() {
+    let nested = worker_and_step("/w", "app/sinks/a/step.py");
+    let flat = worker_and_step("/w", "app/sinks/step.py");
+    let marked =
+        |glob: &str, files: &[FileSpec]| names(&build_with(&[step_sink(glob)], &[], files)).len();
+    assert_eq!(marked("sinks/*.py", &flat), 2);
+    assert_eq!(marked("sinks/*.py", &nested), 0);
+    assert_eq!(marked("sinks/**", &nested), 2);
+    assert_eq!(marked("sinks/**/*.py", &nested), 2);
+}
+
+/// A base defined outside the workspace (a framework class) has no type to resolve to: the
+/// text of the heritage seeds, then the subclasses of those are followed.
+#[test]
+fn extends_seeds_from_the_heritage_text_of_an_undefined_base() {
+    let files = vec![
+        spec(
+            "/w/app/cmd.py",
+            CallFacts {
+                callables: vec![
+                    callable(Some("Cmd"), "handle", 2, 3),
+                    callable(Some("SubCmd"), "handle", 6, 7),
+                    callable(Some("Other"), "handle", 10, 11),
+                ],
+                call_sites: vec![
+                    site(0, "close_order", CallReceiver::ImportedSymbol, 3),
+                    site(1, "close_order", CallReceiver::ImportedSymbol, 7),
+                    site(2, "close_order", CallReceiver::ImportedSymbol, 11),
+                ],
+                imports: vec![import("close_order", "app.service")],
+                types: vec![
+                    extending("Cmd", "django.BaseCommand"),
+                    extending("SubCmd", "Cmd"),
+                    extending("Other", "BaseCommandX"),
+                ],
+                ..CallFacts::default()
+            },
+        ),
+        FileSpec {
+            path: "/w/app/service.py",
+            facts: CallFacts {
+                callables: vec![callable(None, "close_order", 3, 6)],
+                ..CallFacts::default()
+            },
+            consumers: vec![],
+            producers: vec![(5, "order.closed")],
+        },
+    ];
+    let rule = MarkRule {
+        extends: Some("BaseCommand".into()),
+        method: Some("handle".into()),
+        ..mark(MarkRole::Entry, "command")
+    };
+    let g = build_with(&[rule], &[], &files);
+    assert_eq!(
+        names(&g),
+        vec!["Cmd.handle", "SubCmd.handle", "close_order"]
+    );
+    assert_eq!(g.call_mark_hits(), &[(0, 2)]);
 }

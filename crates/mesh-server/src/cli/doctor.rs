@@ -241,7 +241,7 @@ impl DoctorCommand {
         for (i, n) in hits {
             if *n == 0 {
                 problems.push(format!(
-                    "rule #{} matched no callable (selectors {:?}): {:?}",
+                    "rule #{} matched no callable (selectors {:?}): {:?}{}",
                     i + 1,
                     rules[*i]
                         .extends
@@ -250,7 +250,13 @@ impl DoctorCommand {
                         .chain(&rules[*i].path)
                         .chain(&rules[*i].name)
                         .collect::<Vec<_>>(),
-                    rules[*i].reason
+                    rules[*i].reason,
+                    if rules[*i].extends.is_some() {
+                        "; no callable matched: check that the base class name is spelled as \
+                         written in the subclass (`class X(Base)`)"
+                    } else {
+                        ""
+                    }
                 ));
             }
         }

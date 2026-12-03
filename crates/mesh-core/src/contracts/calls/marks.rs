@@ -24,12 +24,25 @@ pub(super) struct MarkedSet {
 }
 
 impl<'g> Deriver<'g> {
-    /// Every transitive subclass of every type named `base`, the bases excluded.
+    /// Every transitive subclass of every type named `base`, the bases excluded. A type whose
+    /// heritage NAMES `base` as text also seeds, defined or not: a framework base (Django's
+    /// `BaseCommand`) lives outside the workspace and resolves to no type, so only the text of
+    /// `class X(BaseCommand)` finds its subclasses (a homonym base elsewhere seeds too).
     pub(super) fn subclasses_of(&self, base: &str) -> BTreeSet<TypeKey<'g>> {
         let mut seen: FastSet<TypeKey<'g>> =
             self.types.keys().copied().filter(|k| k.1 == base).collect();
-        let mut queue: VecDeque<TypeKey<'g>> = seen.iter().copied().collect();
         let mut subs: BTreeSet<TypeKey<'g>> = BTreeSet::new();
+        for (&k, t) in &self.types {
+            if t.extends
+                .iter()
+                .chain(&t.implements)
+                .any(|h| names_base(h, base))
+                && seen.insert(k)
+            {
+                subs.insert(k);
+            }
+        }
+        let mut queue: VecDeque<TypeKey<'g>> = seen.iter().copied().collect();
         while let Some(c) = queue.pop_front() {
             for &s in self.subtypes.get(&c).map_or(&[][..], Vec::as_slice) {
                 if seen.insert(s) {
@@ -43,10 +56,14 @@ impl<'g> Deriver<'g> {
 
     pub(super) fn marked_callables(&self) -> MarkedSet {
         let mut set = MarkedSet::default();
+        if self.graph.marks.is_empty() {
+            return set;
+        }
+        // Root-relative, so a rule reads the same tree wherever it is checked out.
         let paths: Vec<String> = self
             .files
             .iter()
-            .map(|(p, _)| p.to_string_lossy().replace('\\', "/"))
+            .map(|(p, _)| rule_path(p, &self.graph.mark_roots))
             .collect();
         for (ri, rule) in self.graph.marks.iter().enumerate() {
             let subs = rule.extends.as_deref().map(|b| self.subclasses_of(b));
@@ -88,6 +105,23 @@ impl<'g> Deriver<'g> {
             Display::OwnerMethod => Some(CompactStr::new(format!("{owner}.{}", c.name))),
         }
     }
+}
+
+/// Whether the heritage text `h` (`Base`, `pkg.Base`, `Base<T>`, `Base[T]`) names `base`.
+fn names_base(h: &str, base: &str) -> bool {
+    let bare = h.split(['<', '[']).next().unwrap_or(h).trim();
+    bare.rsplit('.').next() == Some(base)
+}
+
+/// The path a `path` selector is matched against: relative to the most specific root holding
+/// `path`, `/`-separated; the whole path when no root holds it.
+fn rule_path(path: &std::path::Path, roots: &[std::path::PathBuf]) -> String {
+    let root = roots
+        .iter()
+        .filter(|r| path.starts_with(r))
+        .max_by_key(|r| r.components().count());
+    let rel = root.and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path);
+    rel.to_string_lossy().replace('\\', "/")
 }
 
 /// Whether callable `c` of file `file` satisfies every selector of `rule` but its path

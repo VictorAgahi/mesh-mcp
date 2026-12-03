@@ -571,6 +571,8 @@ pub struct ContractGraph {
     dispatch_ignored: usize,
     /// `[[engines.calls.mark]]`, compiled (see `marks`): set once by the indexer like `dispatch`.
     marks: std::sync::Arc<Vec<marks::CompiledMark>>,
+    /// Workspace roots the `path` selector of a mark rule is relative to.
+    mark_roots: std::sync::Arc<Vec<std::path::PathBuf>>,
     /// Configured mark rules the engine does not read (invalid, or past the cap).
     marks_ignored: usize,
     /// Test override of [`MAX_DERIVED_CALL_SITES`] (0: the constant).

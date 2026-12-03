@@ -129,6 +129,16 @@ pub struct FlowStep<'g> {
 }
 
 impl FlowStep<'_> {
+    /// The confidence this step lends to its chain: a step on a callable the config declares
+    /// (an entry or sink mark) is the project's claim, not a resolution, so at most `heuristic`.
+    pub fn strength(&self) -> EdgeConfidence {
+        if self.mark.is_some() {
+            weakest(self.confidence, EdgeConfidence::Heuristic)
+        } else {
+            self.confidence
+        }
+    }
+
     /// The reason of the `[[engines.calls.dispatch]]` rule a `Call` step came from, `None` for a
     /// call resolved from the code.
     pub fn declared_reason(&self) -> Option<&str> {
@@ -912,6 +922,10 @@ impl ContractGraph {
                     && self.call_mark(x).is_some_and(|m| m.role == MarkRole::Sink)
                     && !idx.producers_in.contains_key(&x)
                 {
+                    if self.get_node(x).is_some_and(|c| hide(c)) {
+                        *hidden += 1;
+                        continue;
+                    }
                     let (calls, root) = self.call_steps(&walk, x);
                     let mut steps = vec![self.rooted_start(s, &start, root)];
                     steps.extend(calls);
@@ -1021,6 +1035,10 @@ impl ContractGraph {
                 if self.call_mark(x).is_some_and(|m| m.role == MarkRole::Entry)
                     && !idx.entries_in.contains_key(&x)
                 {
+                    if self.get_node(x).is_some_and(|c| hide(c)) {
+                        *hidden += 1;
+                        continue;
+                    }
                     let (calls, root) = self.call_steps(&walk, x);
                     let mut steps = vec![self.rooted_start(p, &start, root)];
                     steps.extend(calls);
@@ -1164,7 +1182,7 @@ impl ContractGraph {
                 let steps = seg
                     .steps
                     .iter()
-                    .fold(EdgeConfidence::Exact, |acc, s| weakest(acc, s.confidence));
+                    .fold(EdgeConfidence::Exact, |acc, s| weakest(acc, s.strength()));
                 for &h in &from {
                     for &to in idx
                         .produces
@@ -1360,8 +1378,8 @@ impl ContractGraph {
                     id: String::new(),
                     level: p.level,
                     parent: p.parent,
-                    confidence: start.confidence,
-                    chain_confidence: weakest(parent_conf, start.confidence),
+                    confidence: start.strength(),
+                    chain_confidence: weakest(parent_conf, start.strength()),
                     steps: vec![start],
                     fallback: false,
                     next: Vec::new(),
@@ -1383,7 +1401,7 @@ impl ContractGraph {
                 let confidence = seg
                     .steps
                     .iter()
-                    .fold(EdgeConfidence::Exact, |acc, s| weakest(acc, s.confidence));
+                    .fold(EdgeConfidence::Exact, |acc, s| weakest(acc, s.strength()));
                 let Some(last) = seg.steps.last() else {
                     continue;
                 };

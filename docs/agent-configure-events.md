@@ -173,7 +173,7 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    role = "entry"
    label = "action"
    reason = "jobs run through BaseAction.run"
-   extends = "BaseAction"        # transitive subclasses, the base itself excluded
+   extends = "BaseAction"        # transitive subclasses, the base itself excluded; written as in `class X(BaseAction)`
    method = "run"                # glob on the method name (the callable needs an owner class)
    display = "{owner}"           # or "{owner}.{method}" (the default name); `trace_flow` accepts it
 
@@ -182,9 +182,14 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    role = "sink"
    label = "step"
    reason = "a workflow step is the effect, it publishes nothing"
-   path = "jobs/steps/**"        # glob on the file path, comma lists and one level of braces
+   path = "jobs/steps/**"        # glob on the path relative to its root; `*` stays in one directory, `**` crosses; comma lists and one level of braces
    method = "execute"
    ```
+   `extends` also finds the subclasses of a base that lives OUTSIDE the workspace (a framework's
+   `BaseCommand`): it reads the base name as written in the subclass heritage, so spell it exactly
+   so; a homonym base defined in another repo seeds too. With `display`, the callable is addressed
+   by that name only (`trace_flow CloseOrder`, not `CloseOrder.run`), and two marked methods of one
+   class share it.
    `name` is a glob on the callable name (`Owner.name` when the glob holds a dot) and also selects free
    functions. Answers print `[declared entry: <label>]` or `[declared sink: <label>]` on the step, and a
    reverse `trace_flow` from a publish lists the declared entries that reach it, a forward one from
