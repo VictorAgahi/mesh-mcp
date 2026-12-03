@@ -1,3 +1,4 @@
+use super::java_topics::{annotation_names, ClassFacts, MethodFacts, TopicScope};
 use mesh_core::{CompactStr, ContractNode, FilePath, NodeKind, RepoId};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -16,241 +17,6 @@ type ExtractedRelations = (
 
 /// `@Value` placeholder fields (`name -> "${key}"`) of each class declaration, by node id.
 type ClassValueFields = HashMap<usize, HashMap<String, String>>;
-
-/// What a topic argument is read against: the method it sits in and its class.
-struct TopicScope<'a, 't> {
-    source: &'a [u8],
-    method: Node<'t>,
-    class: Option<Node<'t>>,
-    /// `@Value("${key}")` fields of the class, by name.
-    fields: &'a HashMap<String, String>,
-    /// Parameters and locals of `method`: they hide a field of the same name.
-    locals: HashSet<String>,
-}
-
-impl<'t> TopicScope<'_, 't> {
-    /// Nodes one assignment / helper search visits at most.
-    const MAX_NODES: usize = 20_000;
-    /// Helper methods followed (`send(record)` -> `buildRecord(topic)`).
-    const MAX_HOPS: usize = 2;
-
-    /// The topic a `send` / `ProducerRecord` / `TopicPartition` first argument writes: a string
-    /// literal, a `new ProducerRecord<>("t", ...)`, a field injected with `@Value("${...}")` (its
-    /// placeholder, resolved against the configuration at fold time), a field of this class or a
-    /// local of the method initialized by one string literal and assigned nowhere else, or a record
-    /// built by a same-class helper method from such values. Anything else names nothing.
-    fn topic_arg(&self, arg: Node<'t>, hops: usize) -> Option<String> {
-        let text = |n: Node| n.utf8_text(self.source).unwrap_or("");
-        match arg.kind() {
-            "string_literal" => text(arg)
-                .strip_prefix('"')
-                .and_then(|t| t.strip_suffix('"'))
-                .filter(|t| !t.is_empty() && !t.starts_with('"'))
-                .map(str::to_string),
-            "object_creation_expression" => {
-                let ty = arg
-                    .child_by_field_name("type")
-                    .and_then(|t| super::jvm_brokers::simple_type(t, self.source))?;
-                if ty != "ProducerRecord" {
-                    return None;
-                }
-                let first = arg.child_by_field_name("arguments")?.named_child(0)?;
-                self.topic_arg(first, hops)
-            }
-            // A bare name hidden by a parameter or local of the method is that variable, not
-            // the field; `this.name` is always the field.
-            "identifier" => {
-                let name = text(arg);
-                if self.locals.contains(name) {
-                    let init = self.sole_initializer(self.method, name)?;
-                    return self.topic_arg(init, hops);
-                }
-                self.field_topic(name)
-            }
-            "field_access" => {
-                let on_this = arg
-                    .child_by_field_name("object")
-                    .is_some_and(|o| o.kind() == "this");
-                let field = arg.child_by_field_name("field")?;
-                on_this.then(|| self.field_topic(text(field))).flatten()
-            }
-            "method_invocation" => self.helper_topic(arg, hops),
-            _ => None,
-        }
-    }
-
-    fn field_topic(&self, name: &str) -> Option<String> {
-        if let Some(v) = self.fields.get(name) {
-            return Some(v.clone());
-        }
-        // shortcut: a field is read as its literal when nothing in this class assigns it;
-        // another class could still, upgrade to a type-flow pass if that shows up.
-        let class = self.class?;
-        let body = class.child_by_field_name("body")?;
-        let mut cursor = body.walk();
-        let mut found: Option<Node> = None;
-        let mut count = 0;
-        for decl in body
-            .named_children(&mut cursor)
-            .filter(|d| d.kind() == "field_declaration")
-        {
-            let mut inner = decl.walk();
-            for d in decl.children_by_field_name("declarator", &mut inner) {
-                let named = d
-                    .child_by_field_name("name")
-                    .is_some_and(|n| n.utf8_text(self.source) == Ok(name));
-                if named {
-                    count += 1;
-                    found = d.child_by_field_name("value");
-                }
-            }
-        }
-        let value = found.filter(|v| count == 1 && v.kind() == "string_literal")?;
-        if self.assigns(class, name) {
-            return None;
-        }
-        self.topic_arg(value, 0)
-    }
-
-    /// The initializer of the one declarator named `name` under `root`, when nothing assigns it.
-    fn sole_initializer(&self, root: Node<'t>, name: &str) -> Option<Node<'t>> {
-        let mut found: Option<Node<'t>> = None;
-        let mut count = 0;
-        let mut seen = 0;
-        let mut stack = vec![root];
-        while let Some(n) = stack.pop() {
-            seen += 1;
-            if seen > Self::MAX_NODES {
-                return None;
-            }
-            if n.kind() == "variable_declarator"
-                && n.child_by_field_name("name")
-                    .is_some_and(|x| x.utf8_text(self.source) == Ok(name))
-            {
-                count += 1;
-                found = n.child_by_field_name("value");
-            }
-            let mut cursor = n.walk();
-            stack.extend(n.named_children(&mut cursor));
-        }
-        found.filter(|_| count == 1 && !self.assigns(root, name))
-    }
-
-    /// Whether `name` (or `this.name`) is assigned under `root`; true when the search is cut.
-    fn assigns(&self, root: Node, name: &str) -> bool {
-        let mut seen = 0;
-        let mut stack = vec![root];
-        while let Some(n) = stack.pop() {
-            seen += 1;
-            if seen > Self::MAX_NODES {
-                return true;
-            }
-            if n.kind() == "assignment_expression" {
-                let target = n.child_by_field_name("left").map(|l| {
-                    if l.kind() == "field_access" {
-                        l.child_by_field_name("field").unwrap_or(l)
-                    } else {
-                        l
-                    }
-                });
-                if target.is_some_and(|t| t.utf8_text(self.source) == Ok(name)) {
-                    return true;
-                }
-            }
-            let mut cursor = n.walk();
-            stack.extend(n.named_children(&mut cursor));
-        }
-        false
-    }
-
-    /// `buildRecord(key, value, topic)`: a method of this class (called bare or on `this`, one
-    /// declaration of that name) whose `return` is a `ProducerRecord`; a parameter it passes as
-    /// the topic is the call's argument at that position.
-    fn helper_topic(&self, call: Node<'t>, hops: usize) -> Option<String> {
-        if hops >= Self::MAX_HOPS {
-            return None;
-        }
-        let source = self.source;
-        if call
-            .child_by_field_name("object")
-            .is_some_and(|o| o.kind() != "this")
-        {
-            return None;
-        }
-        let name = call.child_by_field_name("name")?.utf8_text(source).ok()?;
-        let args: Vec<Node<'t>> = {
-            let list = call.child_by_field_name("arguments")?;
-            let mut cursor = list.walk();
-            list.named_children(&mut cursor).collect()
-        };
-        let body = self.class?.child_by_field_name("body")?;
-        let mut cursor = body.walk();
-        let mut methods = body.named_children(&mut cursor).filter(|m| {
-            m.kind() == "method_declaration"
-                && m.child_by_field_name("name")
-                    .is_some_and(|n| n.utf8_text(source) == Ok(name))
-                && m.child_by_field_name("parameters")
-                    .is_some_and(|l| l.named_child_count() == args.len())
-        });
-        let helper = methods.next()?;
-        if methods.next().is_some() {
-            return None;
-        }
-        let params: Vec<String> = {
-            let list = helper.child_by_field_name("parameters")?;
-            let mut inner = list.walk();
-            list.named_children(&mut inner)
-                .filter(|p| p.kind() == "formal_parameter")
-                .filter_map(|p| p.child_by_field_name("name"))
-                .filter_map(|n| n.utf8_text(source).ok().map(str::to_string))
-                .collect()
-        };
-        if params.len() != args.len() {
-            return None;
-        }
-        let inner_scope = TopicScope {
-            source,
-            method: helper,
-            class: self.class,
-            fields: self.fields,
-            locals: JavaExtractor::local_names(helper, source),
-        };
-        let mut seen = 0;
-        let mut stack = vec![helper.child_by_field_name("body")?];
-        while let Some(n) = stack.pop() {
-            seen += 1;
-            if seen > Self::MAX_NODES {
-                return None;
-            }
-            if n.kind() == "return_statement" {
-                let ret = n.named_child(0).filter(|r| {
-                    r.kind() == "object_creation_expression"
-                        && JavaExtractor::created_type(*r, source) == Some("ProducerRecord")
-                });
-                let topic = ret
-                    .and_then(|r| r.child_by_field_name("arguments"))
-                    .and_then(|a| a.named_child(0));
-                if let Some(topic) = topic {
-                    let param = (topic.kind() == "identifier")
-                        .then(|| topic.utf8_text(source).ok())
-                        .flatten()
-                        .and_then(|t| params.iter().position(|p| p == t));
-                    let resolved = match param {
-                        Some(i) => self.topic_arg(args[i], hops + 1),
-                        None => inner_scope.topic_arg(topic, hops + 1),
-                    };
-                    if resolved.is_some() {
-                        return resolved;
-                    }
-                }
-            }
-            let mut cursor = n.walk();
-            let children: Vec<Node<'t>> = n.named_children(&mut cursor).collect();
-            stack.extend(children.into_iter().rev());
-        }
-        None
-    }
-}
 
 pub struct JavaExtractor;
 
@@ -303,6 +69,10 @@ impl JavaExtractor {
         // `new DeadLetterPublishingRecoverer(..)` of spring-kafka's `listener` package.
         let dead_letters = content.contains("DeadLetterPublishingRecoverer")
             && content.contains("org.springframework.kafka.listener");
+        let mut class_facts = HashMap::new();
+        if !kafka_sends.is_empty() || dead_letters {
+            Self::collect_class_facts(root, source_bytes, &mut class_facts);
+        }
 
         Self::visit_node(
             root,
@@ -314,6 +84,7 @@ impl JavaExtractor {
             &mut producers,
             &mut rpc_calls,
             &value_fields,
+            &class_facts,
             &kafka_sends,
             dead_letters,
             None,
@@ -443,10 +214,11 @@ impl JavaExtractor {
     /// (`dead_letter_topics`, only when `dead_letters`). The `@Value` fields are those of the class
     /// it sits in (scoped per class, so a same-named field of another class is not mistaken for it);
     /// the parameters and locals of the method hide them.
-    fn kafka_topics_of(
-        decl: Node,
+    fn kafka_topics_of<'t>(
+        decl: Node<'t>,
         source: &[u8],
         value_fields: &ClassValueFields,
+        class_facts: &HashMap<usize, ClassFacts<'t>>,
         sends: &HashSet<(usize, usize)>,
         dead_letters: bool,
     ) -> Vec<String> {
@@ -455,14 +227,14 @@ impl JavaExtractor {
         }
         let class = Self::enclosing_class(decl);
         let no_fields = HashMap::new();
+        let method = MethodFacts::of(decl, source);
         let scope = TopicScope {
             source,
-            method: decl,
-            class,
+            method: &method,
+            class: class.and_then(|c| class_facts.get(&c.id())),
             fields: class
                 .and_then(|c| value_fields.get(&c.id()))
                 .unwrap_or(&no_fields),
-            locals: Self::local_names(decl, source),
         };
         let mut out: Vec<String> = Vec::new();
         out.extend(Self::kafka_producer_topic(decl, sends, &scope));
@@ -479,10 +251,10 @@ impl JavaExtractor {
     /// itself writes it ([`TopicScope::topic_arg`]). A variable the file does not pin to one
     /// literal, a concatenation or a method result names nothing: no topic is guessed. Comments
     /// and strings are not call sites, the walk is iterative.
-    fn kafka_producer_topic(
-        method: Node,
+    fn kafka_producer_topic<'t>(
+        method: Node<'t>,
         sends: &HashSet<(usize, usize)>,
-        scope: &TopicScope,
+        scope: &TopicScope<'_, 't>,
     ) -> Option<String> {
         if sends.is_empty() {
             return None;
@@ -493,7 +265,7 @@ impl JavaExtractor {
                 let first = n
                     .child_by_field_name("arguments")
                     .and_then(|a| a.named_child(0));
-                if let Some(topic) = first.and_then(|a| scope.topic_arg(a, 0)) {
+                if let Some(topic) = first.and_then(|a| scope.topic_arg(a, 0, 0)) {
                     return Some(topic);
                 }
             }
@@ -508,7 +280,7 @@ impl JavaExtractor {
     /// publish to: every `new TopicPartition(topic, ...)` its arguments write (the destination
     /// resolver lambda), the topic read like a `send` topic. The one-argument form routes to
     /// `<topic>.DLT` of the failed record at runtime and names nothing here.
-    fn dead_letter_topics(method: Node, scope: &TopicScope) -> Vec<String> {
+    fn dead_letter_topics<'t>(method: Node<'t>, scope: &TopicScope<'_, 't>) -> Vec<String> {
         const MAX_NODES: usize = 4096;
         let source = scope.source;
         let mut out = Vec::new();
@@ -535,7 +307,7 @@ impl JavaExtractor {
                         let first = m
                             .child_by_field_name("arguments")
                             .and_then(|a| a.named_child(0));
-                        out.extend(first.and_then(|a| scope.topic_arg(a, 0)));
+                        out.extend(first.and_then(|a| scope.topic_arg(a, 0, 0)));
                     }
                     let mut cursor = m.walk();
                     inner.extend(m.named_children(&mut cursor));
@@ -550,15 +322,18 @@ impl JavaExtractor {
     }
 
     /// The simple name of the class a `new` expression creates.
-    fn created_type<'s>(new: Node, source: &'s [u8]) -> Option<&'s str> {
+    pub(super) fn created_type<'s>(new: Node, source: &'s [u8]) -> Option<&'s str> {
         let ty = new.child_by_field_name("type")?;
         let text = ty.utf8_text(source).ok()?;
         let base = text.split('<').next().unwrap_or(text).trim();
         Some(base.rsplit('.').next().unwrap_or(base))
     }
 
-    /// Whether `node` sits in a class whose bean stereotype is commented out (`//@Component`) and
-    /// not otherwise present: Spring never registers it, so its listeners and sends are dead.
+    /// Whether `node` sits in a class whose bean stereotype is commented out (`//@Component`,
+    /// `/* @Service */`: a comment that is nothing but annotations) and that carries no live
+    /// annotation the rule does not know: Spring never registers it, so its Kafka listeners and
+    /// sends are dead. A live stereotype, `@Named` or a custom (possibly meta-annotated)
+    /// annotation keeps the sites.
     fn in_disabled_bean(node: Node, source: &[u8]) -> bool {
         const STEREOTYPES: &[&str] = &[
             "Component",
@@ -570,20 +345,60 @@ impl JavaExtractor {
             "ControllerAdvice",
             "RestControllerAdvice",
         ];
+        // Annotations that neither register the class nor can stand for a stereotype.
+        const INERT: &[&str] = &[
+            "Slf4j",
+            "Log",
+            "Log4j",
+            "Log4j2",
+            "CommonsLog",
+            "JBossLog",
+            "Getter",
+            "Setter",
+            "Data",
+            "Builder",
+            "ToString",
+            "EqualsAndHashCode",
+            "NoArgsConstructor",
+            "AllArgsConstructor",
+            "RequiredArgsConstructor",
+            "SuppressWarnings",
+            "Deprecated",
+            "EnableKafka",
+        ];
+        // `@Name` or `@Name(..)`: the name, when the text is exactly one annotation.
+        fn annotation(segment: &str) -> Option<&str> {
+            let rest = segment.strip_prefix('@')?;
+            let end = rest
+                .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+                .unwrap_or(rest.len());
+            let (name, tail) = rest.split_at(end);
+            let tail = tail.trim();
+            (!name.is_empty()
+                && (tail.is_empty() || (tail.starts_with('(') && tail.ends_with(')'))))
+            .then_some(name)
+        }
+        // A comment whose whole text is annotations (`//@A //@B`, `/* @A */`), one a stereotype.
         let is_commented_stereotype = |text: &str| -> bool {
-            let body = text
-                .trim()
-                .trim_start_matches("//")
-                .trim_start_matches("/*")
-                .trim_end_matches("*/")
-                .trim();
-            let name: String = body
-                .strip_prefix('@')
-                .unwrap_or("")
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect();
-            STEREOTYPES.contains(&name.as_str())
+            let text = text.trim();
+            let body = match text.strip_prefix("//") {
+                Some(b) => b,
+                None => text
+                    .strip_prefix("/*")
+                    .map_or("", |b| b.strip_suffix("*/").unwrap_or(b)),
+            };
+            let mut stereotype = false;
+            for segment in body.trim_start_matches('*').split("//") {
+                let segment = segment.trim();
+                if segment.is_empty() {
+                    continue;
+                }
+                match annotation(segment) {
+                    Some(name) => stereotype |= STEREOTYPES.contains(&name),
+                    None => return false,
+                }
+            }
+            stereotype
         };
         let mut cur = node.parent();
         while let Some(class) = cur {
@@ -591,31 +406,17 @@ impl JavaExtractor {
             if class.kind() != "class_declaration" {
                 continue;
             }
+            let mut commented = false;
             let mut cursor = class.walk();
             let modifiers = class
                 .children(&mut cursor)
                 .find(|c| c.kind() == "modifiers");
-            let mut commented = false;
-            let mut active = false;
             if let Some(m) = modifiers {
                 let mut inner = m.walk();
-                for c in m.children(&mut inner) {
-                    let text = c.utf8_text(source).unwrap_or("");
-                    match c.kind() {
-                        "line_comment" | "block_comment" => {
-                            commented |= is_commented_stereotype(text);
-                        }
-                        "annotation" | "marker_annotation" => {
-                            let name = c
-                                .child_by_field_name("name")
-                                .and_then(|n| n.utf8_text(source).ok())
-                                .unwrap_or("");
-                            active |=
-                                STEREOTYPES.contains(&name.rsplit('.').next().unwrap_or(name));
-                        }
-                        _ => {}
-                    }
-                }
+                commented |= m
+                    .children(&mut inner)
+                    .filter(|c| matches!(c.kind(), "line_comment" | "block_comment"))
+                    .any(|c| is_commented_stereotype(c.utf8_text(source).unwrap_or("")));
             }
             let mut prev = class.prev_sibling();
             while let Some(p) =
@@ -624,7 +425,10 @@ impl JavaExtractor {
                 commented |= is_commented_stereotype(p.utf8_text(source).unwrap_or(""));
                 prev = p.prev_sibling();
             }
-            if commented && !active {
+            let keeps = annotation_names(class, source)
+                .iter()
+                .any(|a| !INERT.contains(a));
+            if commented && !keeps {
                 return true;
             }
         }
@@ -632,8 +436,8 @@ impl JavaExtractor {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn visit_node(
-        node: Node,
+    fn visit_node<'t>(
+        node: Node<'t>,
         source: &[u8],
         file_path: &FilePath,
         repo_id: RepoId,
@@ -642,6 +446,7 @@ impl JavaExtractor {
         producers: &mut Vec<(usize, CompactStr)>,
         rpc_calls: &mut Vec<(usize, CompactStr)>,
         value_fields: &ClassValueFields,
+        class_facts: &HashMap<usize, ClassFacts<'t>>,
         kafka_sends: &HashSet<(usize, usize)>,
         dead_letters: bool,
         enclosing_class_idx: Option<usize>,
@@ -737,8 +542,14 @@ impl JavaExtractor {
                 }
 
                 let is_listener = Self::has_annotation(&full_anno, "KafkaListener");
-                let producer_topics =
-                    Self::kafka_topics_of(node, source, value_fields, kafka_sends, dead_letters);
+                let producer_topics = Self::kafka_topics_of(
+                    node,
+                    source,
+                    value_fields,
+                    class_facts,
+                    kafka_sends,
+                    dead_letters,
+                );
                 // A class whose stereotype is commented out is no bean: it has no sites.
                 let dead_class = (is_listener || !producer_topics.is_empty())
                     && Self::in_disabled_bean(node, source);
@@ -820,6 +631,7 @@ impl JavaExtractor {
                         node,
                         source,
                         value_fields,
+                        class_facts,
                         kafka_sends,
                         dead_letters,
                     );
@@ -849,6 +661,7 @@ impl JavaExtractor {
                 producers,
                 rpc_calls,
                 value_fields,
+                class_facts,
                 kafka_sends,
                 dead_letters,
                 child_enclosing_class_idx,
@@ -915,43 +728,42 @@ impl JavaExtractor {
         None
     }
 
-    /// The parameters and local variables a method declares (bounded walk): a bare name among
-    /// them is not a field of the class.
+    /// The names a method declares (parameters, locals, lambda parameters, pattern variables):
+    /// a bare name among them is not a field of the class.
     pub(super) fn local_names(method: Node, source: &[u8]) -> HashSet<String> {
-        fn walk(node: Node, source: &[u8], out: &mut HashSet<String>, depth: usize) {
-            if depth > crate::guard::AstGuard::MAX_NESTING_DEPTH || out.len() > 512 {
-                return;
-            }
-            if matches!(
-                node.kind(),
-                "formal_parameter"
-                    | "variable_declarator"
-                    | "catch_formal_parameter"
-                    | "enhanced_for_statement"
-            ) {
-                if let Some(name) = node
-                    .child_by_field_name("name")
-                    .and_then(|n| n.utf8_text(source).ok())
-                {
-                    out.insert(name.to_string());
-                }
-            }
-            let mut cursor = node.walk();
-            for child in node.children(&mut cursor) {
-                walk(child, source, out, depth + 1);
-            }
-        }
-        let mut out = HashSet::new();
-        walk(method, source, &mut out, 0);
-        out
+        MethodFacts::of(method, source).names()
     }
 
-    /// The nearest class or record declaration around `node`.
+    /// Fills `out` with the [`ClassFacts`] of every class and record declaration, by node id.
+    fn collect_class_facts<'t>(
+        root: Node<'t>,
+        source: &[u8],
+        out: &mut HashMap<usize, ClassFacts<'t>>,
+    ) {
+        let mut stack = vec![root];
+        while let Some(n) = stack.pop() {
+            if matches!(n.kind(), "class_declaration" | "record_declaration") {
+                out.insert(n.id(), ClassFacts::of(n, source));
+            }
+            let mut cursor = n.walk();
+            stack.extend(n.named_children(&mut cursor));
+        }
+    }
+
+    /// The nearest class or record declaration around `node`; none inside an anonymous class
+    /// body (`new T() { .. }`, an enum constant body), whose members may shadow the outer fields.
     fn enclosing_class(node: Node) -> Option<Node> {
         let mut cur = node.parent();
         while let Some(n) = cur {
             if matches!(n.kind(), "class_declaration" | "record_declaration") {
                 return Some(n);
+            }
+            if n.kind() == "class_body"
+                && n.parent().is_some_and(|p| {
+                    matches!(p.kind(), "object_creation_expression" | "enum_constant")
+                })
+            {
+                return None;
             }
             cur = n.parent();
         }
