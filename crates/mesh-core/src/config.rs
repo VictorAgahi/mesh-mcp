@@ -489,8 +489,14 @@ fn file_pattern_alternatives(fp: &str) -> Vec<String> {
         }
         match (text.find('{'), text.find('}')) {
             (Some(open), Some(close)) if open < close => {
-                let (head, inner, tail) = (&text[..open], &text[open + 1..close], &text[close + 1..]);
-                work.extend(inner.split(',').rev().map(|alt| format!("{head}{alt}{tail}")));
+                let (head, inner, tail) =
+                    (&text[..open], &text[open + 1..close], &text[close + 1..]);
+                work.extend(
+                    inner
+                        .split(',')
+                        .rev()
+                        .map(|alt| format!("{head}{alt}{tail}")),
+                );
             }
             _ => out.push(text.trim().trim_start_matches('*').to_string()),
         }
@@ -519,9 +525,13 @@ pub fn file_pattern_matches(file_pattern: &str, path: &str) -> bool {
 /// and the "matches no file" warning read it: an alternative that starts with `.` (an extension,
 /// `*.tsx`) is a suffix; any other is a substring.
 pub fn file_pattern_selects(file_pattern: &str, path: &str) -> bool {
-    file_pattern_alternatives(file_pattern)
-        .iter()
-        .any(|a| if a.starts_with('.') { path.ends_with(a.as_str()) } else { path.contains(a.as_str()) })
+    file_pattern_alternatives(file_pattern).iter().any(|a| {
+        if a.starts_with('.') {
+            path.ends_with(a.as_str())
+        } else {
+            path.contains(a.as_str())
+        }
+    })
 }
 
 impl CustomPatternConfig {
@@ -872,8 +882,14 @@ mod tests {
         assert!(file_pattern_matches("*.ts", "/w/ts-utils/a.py"));
         // The coverage reading keeps an extension a suffix: `.rs` is not found in `/Users/`.
         assert!(!file_pattern_selects("*.ts", "/w/ts-utils/a.py"));
-        assert!(!file_pattern_selects("*.{go,rs}", "/Users/me/workspaces/a.ts"));
-        assert!(file_pattern_selects("*.{go,rs}", "/Users/me/workspaces/a.rs"));
+        assert!(!file_pattern_selects(
+            "*.{go,rs}",
+            "/Users/me/workspaces/a.ts"
+        ));
+        assert!(file_pattern_selects(
+            "*.{go,rs}",
+            "/Users/me/workspaces/a.rs"
+        ));
         assert!(file_pattern_selects("*.{ts,tsx}", "/w/a/button.tsx"));
         assert!(file_pattern_selects("outbox", "/w/svc/outbox/a.ts"));
         // Without braces or commas nothing changes.

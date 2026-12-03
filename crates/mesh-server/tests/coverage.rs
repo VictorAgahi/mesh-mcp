@@ -285,7 +285,10 @@ fn a_declared_candidate_row_adds_the_codebases_own_api_and_is_listed_with_its_co
         stderr.contains("+2 candidates (0 bound)  reason: in-house domain event API"),
         "{stderr}"
     );
-    assert!(stderr.contains("domain.ts:2  emitDomain('x.created'"), "{stderr}");
+    assert!(
+        stderr.contains("domain.ts:2  emitDomain('x.created'"),
+        "{stderr}"
+    );
 }
 
 #[test]
