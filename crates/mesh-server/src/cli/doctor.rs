@@ -99,6 +99,36 @@ impl DoctorCommand {
         check
     }
 
+    /// A `file_pattern` (contract pattern, `[[coverage.candidates]]`, `[[coverage.ignore_rule]]`)
+    /// that selects no crawled file does nothing; nothing else says so. Silent when all match.
+    fn file_pattern_check(config_path: Option<&Path>) -> Option<DoctorCheck> {
+        let (config, base_dir) = WorkspaceIndexer::discover_config(config_path).ok()?;
+        WorkspaceIndexer::guard_workspace(config_path, &base_dir).ok()?;
+        let has_pattern = config
+            .engines
+            .contracts
+            .iter()
+            .flat_map(|c| &c.patterns)
+            .any(|p| p.file_pattern.is_some())
+            || config
+                .coverage
+                .candidates
+                .iter()
+                .any(|c| c.file_pattern.is_some())
+            || config
+                .coverage
+                .ignore_rule
+                .iter()
+                .any(|r| r.file_pattern.is_some());
+        if !has_pattern {
+            return None;
+        }
+        let roots = WorkspaceIndexer::resolve_roots(&config, &base_dir);
+        let (files, _crawl) = WorkspaceIndexer::crawl_all_counted(&config, &roots);
+        let unmatched = crate::coverage_scan::unmatched_file_patterns(&config, &files);
+        (!unmatched.is_empty()).then(|| DoctorCheck::warn("File patterns", unmatched.join("; ")))
+    }
+
     fn index_health_inner(config_path: Option<&Path>) -> DoctorCheck {
         let Ok((config, base_dir)) = WorkspaceIndexer::discover_config(config_path) else {
             return DoctorCheck::info("Index health", "skipped (no config to scan)");
@@ -356,6 +386,11 @@ impl DoctorCommand {
 
         Self::pattern_checks(&cfg, checks);
         Self::producer_call_checks(&cfg, checks);
+        // Silent for the default list and for an explicit one that keeps the secret excludes.
+        checks.extend(
+            crate::coverage_scan::exclude_secret_warning(&cfg)
+                .map(|w| DoctorCheck::warn("Exclude patterns", w)),
+        );
 
         let Ok(roots) = expand_roots(
             &cfg.workspace.roots,
@@ -812,6 +847,7 @@ impl DoctorCommand {
         // 7. Index health: the files a search can never
         // return, with the same reasons and sizes the tools' notes give.
         checks.push(Self::index_health_check(config_path));
+        checks.extend(Self::file_pattern_check(config_path));
 
         // 8. Repairable health: socket permissions, daemon
         // version drift, corrupt or legacy caches, orphaned per-version

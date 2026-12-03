@@ -16,6 +16,12 @@ pub enum ConfigError {
     #[error("Environment variable expansion failed: {0}")]
     EnvExpansionFailed(String),
 
+    #[error("Invalid regex in [[{0}]] `{1}`: {2}")]
+    InvalidRegex(&'static str, String, String),
+
+    #[error("Invalid file_pattern in [[{0}]] `{1}`: {2}")]
+    InvalidFilePattern(&'static str, String, &'static str),
+
     #[error("Invalid glob pattern '{0}': {1}")]
     GlobPatternError(String, String),
 
@@ -65,6 +71,38 @@ pub struct CoverageConfig {
     /// site. Listed with their reason in the `coverage` output, never dropped silently.
     #[serde(default)]
     pub ignore: Vec<CoverageIgnore>,
+    /// Extra candidate rows for this codebase's own event API (`emitDomain(`, a hook manager,
+    /// a queue wrapper). They only add to the denominator and are listed with their counts.
+    #[serde(default)]
+    pub candidates: Vec<CoverageCandidate>,
+    /// Candidates an agent has judged not to be message sites, by rule instead of by line.
+    /// Printed with the number of candidates each removed.
+    #[serde(default)]
+    pub ignore_rule: Vec<CoverageIgnoreRule>,
+}
+
+/// One `[[coverage.candidates]]` entry: every source line the regex matches (after comments and
+/// string contents are blanked) is a candidate, in the files its `file_pattern` selects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoverageCandidate {
+    pub regex: String,
+    #[serde(default)]
+    pub file_pattern: Option<String>,
+    /// Why this call is a message site (required: it is printed with the row).
+    pub reason: String,
+}
+
+/// One `[[coverage.ignore_rule]]` entry: a candidate whose printed text the regex matches (in the
+/// files its `file_pattern` selects) is not counted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoverageIgnoreRule {
+    pub regex: String,
+    #[serde(default)]
+    pub file_pattern: Option<String>,
+    /// Why these are not message sites (required: it is printed with the count).
+    pub reason: String,
 }
 
 /// One `[[coverage.ignore]]` entry: the candidate at `path:line` is not a message site.
@@ -210,6 +248,22 @@ where
         }
     }
     Ok(patterns)
+}
+
+/// The secret-related defaults an explicit `exclude_patterns` (which replaces the default list)
+/// no longer holds, by the name the guide gives them. Empty for the default list.
+pub fn missing_secret_excludes(patterns: &[String]) -> Vec<&'static str> {
+    [
+        (".env", ".env*"),
+        (".pem", "*.pem"),
+        (".key", "*.key"),
+        ("id_rsa", "id_rsa*"),
+        ("secrets", "secrets/"),
+    ]
+    .into_iter()
+    .filter(|(token, _)| !patterns.iter().any(|p| p.contains(token)))
+    .map(|(_, name)| name)
+    .collect()
 }
 
 fn default_exclude_patterns() -> Vec<String> {
@@ -418,24 +472,127 @@ pub enum PatternConfidence {
     Heuristic,
 }
 
+/// Splits `text` at the commas that are not inside braces.
+fn split_top_level(text: &str) -> Vec<&str> {
+    let (mut parts, mut depth, mut from) = (Vec::new(), 0usize, 0);
+    for (i, c) in text.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&text[from..i]);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[from..]);
+    parts
+}
+
+/// Why a `file_pattern` is refused at load, if it is: braces that nest or do not close.
+/// Accepted: one level of braces (`*.{ts,tsx}`), comma lists (`*.ts,*.tsx`), whitespace around
+/// an alternative trimmed.
+pub fn file_pattern_error(fp: &str) -> Option<&'static str> {
+    let mut depth = 0usize;
+    for c in fp.chars() {
+        match c {
+            '{' if depth == 1 => return Some("nested braces are not supported"),
+            '{' => depth += 1,
+            '}' if depth == 0 => return Some("a `}` has no opening `{`"),
+            '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    (depth != 0).then_some("a `{` is never closed")
+}
+
+/// The alternatives of a `file_pattern`: a comma list (`*.ts,*.tsx`) and braces
+/// (`*.{ts,tsx}`) expanded, each trimmed and without its leading `*`. At most 256. An
+/// alternative that is empty (`*.ts,`, `*.{ts,}`) is dropped, so it cannot match every file;
+/// only a pattern that is `*` alone selects all. Braces that nest are refused at load
+/// ([`file_pattern_error`]).
+fn file_pattern_alternatives(fp: &str) -> Vec<String> {
+    const MAX_ALTERNATIVES: usize = 256;
+    // An empty pattern or `*` alone selects every file, as the legacy matcher did.
+    let select_all = fp.trim().chars().all(|c| c == '*');
+    let mut work: Vec<String> = split_top_level(fp)
+        .into_iter()
+        .rev()
+        .map(str::to_string)
+        .collect();
+    let mut out: Vec<String> = Vec::new();
+    while let Some(text) = work.pop() {
+        if out.len() + work.len() >= MAX_ALTERNATIVES {
+            break;
+        }
+        match (text.find('{'), text.find('}')) {
+            (Some(open), Some(close)) if open < close => {
+                let (head, inner, tail) =
+                    (&text[..open], &text[open + 1..close], &text[close + 1..]);
+                work.extend(
+                    inner
+                        .split(',')
+                        .rev()
+                        .map(|alt| format!("{head}{alt}{tail}")),
+                );
+            }
+            _ => {
+                let alt = text.trim().trim_start_matches('*');
+                if select_all || !alt.trim_start_matches('.').is_empty() {
+                    out.push(alt.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The alternatives of a `file_pattern` as the legacy matcher reads them: also without their
+/// leading `.`, compared by suffix or substring.
+pub fn file_pattern_needles(fp: &str) -> Vec<String> {
+    file_pattern_alternatives(fp)
+        .into_iter()
+        .map(|a| a.trim_start_matches('.').to_string())
+        .collect()
+}
+
+/// Whether `path` matches any alternative of `file_pattern`, the way contract patterns read it:
+/// suffix or substring of the whole path, so `*.ts` also selects `/w/ts-utils/a.py`.
+// shortcut: `*.ts` needles `ts` and over-matches `ts-utils/a.py`, `*.{go,rs}` matches `/Users/`; kept so
+// extraction does not change, fix in a later ticket with a SCHEMA_VERSION bump.
+pub fn file_pattern_matches(file_pattern: &str, path: &str) -> bool {
+    file_pattern_needles(file_pattern)
+        .iter()
+        .any(|n| path.ends_with(n.as_str()) || path.contains(n.as_str()))
+}
+
+/// Whether `path` is selected by `file_pattern` as `[[coverage.candidates]]`, `[[coverage.ignore_rule]]`
+/// and the "matches no file" warning read it: an alternative that starts with `.` (an extension,
+/// `*.tsx`) is a suffix; any other is a substring.
+pub fn file_pattern_selects(file_pattern: &str, path: &str) -> bool {
+    file_pattern_alternatives(file_pattern).iter().any(|a| {
+        if a.starts_with('.') {
+            path.ends_with(a.as_str())
+        } else {
+            path.contains(a.as_str())
+        }
+    })
+}
+
 impl CustomPatternConfig {
-    /// The `file_pattern` as the matcher reads it: leading `*` and `.` stripped,
-    /// compared by suffix or substring. `None` means every file.
-    pub fn file_needle(&self) -> Option<String> {
-        self.file_pattern.as_deref().map(|fp| {
-            fp.trim_start_matches('*')
-                .trim_start_matches('.')
-                .to_string()
-        })
+    /// The `file_pattern` as the matcher reads it: one needle per alternative (see
+    /// [`file_pattern_needles`]). `None` means every file.
+    pub fn file_needles(&self) -> Option<Vec<String>> {
+        self.file_pattern.as_deref().map(file_pattern_needles)
     }
 
     /// Whether this pattern is evaluated on `path` (a `file_pattern` match on the
     /// whole path string, exactly as `CompiledPattern` does).
     pub fn applies_to(&self, path: &str) -> bool {
-        match self.file_needle() {
-            Some(needle) => path.ends_with(needle.as_str()) || path.contains(needle.as_str()),
-            None => true,
-        }
+        self.file_pattern
+            .as_deref()
+            .is_none_or(|fp| file_pattern_matches(fp, path))
     }
 
     /// Whether the topic edges of this pattern are reported as `exact`.
@@ -702,6 +859,64 @@ impl Config {
 
     pub fn load_from_str(content: &str) -> Result<Self, ConfigError> {
         let cfg: Config = toml::from_str(content)?;
+        let contract_patterns = cfg.engines.contracts.iter().flat_map(|c| &c.patterns);
+        let patterns = contract_patterns
+            .map(|p| ("engines.contracts.patterns", &p.file_pattern))
+            .chain(
+                cfg.coverage
+                    .candidates
+                    .iter()
+                    .map(|c| ("coverage.candidates", &c.file_pattern)),
+            )
+            .chain(
+                cfg.coverage
+                    .ignore_rule
+                    .iter()
+                    .map(|r| ("coverage.ignore_rule", &r.file_pattern)),
+            );
+        for (table, fp) in patterns {
+            if let Some(why) = fp
+                .as_deref()
+                .and_then(|fp| file_pattern_error(fp).map(|w| (fp, w)))
+            {
+                return Err(ConfigError::InvalidFilePattern(
+                    table,
+                    why.0.to_string(),
+                    why.1,
+                ));
+            }
+        }
+        for (table, regex) in cfg
+            .coverage
+            .candidates
+            .iter()
+            .map(|c| ("coverage.candidates", &c.regex))
+            .chain(
+                cfg.coverage
+                    .ignore_rule
+                    .iter()
+                    .map(|r| ("coverage.ignore_rule", &r.regex)),
+            )
+        {
+            match regex::Regex::new(regex) {
+                Err(e) => {
+                    return Err(ConfigError::InvalidRegex(
+                        table,
+                        regex.clone(),
+                        e.to_string(),
+                    ))
+                }
+                // Every position would match: one candidate per line, or every candidate ignored.
+                Ok(re) if re.is_match("") => {
+                    return Err(ConfigError::InvalidRegex(
+                        table,
+                        regex.clone(),
+                        "matches the empty text".to_string(),
+                    ))
+                }
+                Ok(_) => {}
+            }
+        }
         Ok(cfg)
     }
 
@@ -723,6 +938,108 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_patterns_expand_braces_and_commas() {
+        assert_eq!(file_pattern_needles("*.ts"), vec!["ts"]);
+        assert_eq!(file_pattern_needles("*.{ts,tsx}"), vec!["ts", "tsx"]);
+        assert_eq!(file_pattern_needles("*.ts, *.tsx"), vec!["ts", "tsx"]);
+        assert_eq!(
+            file_pattern_needles("src/{a,b}/*.{ts,js},*.py"),
+            vec!["src/a/*.ts", "src/a/*.js", "src/b/*.ts", "src/b/*.js", "py"]
+        );
+        assert!(file_pattern_matches("*.{ts,tsx}", "/w/a/button.tsx"));
+        assert!(file_pattern_matches("*.{ts,tsx}", "/w/a/x.ts"));
+        assert!(!file_pattern_matches("*.{kt,swift}", "/w/a/x.ts"));
+        // The legacy matcher reads `ts` as a substring: it selects a Python file in `ts-utils`.
+        assert!(file_pattern_matches("*.ts", "/w/ts-utils/a.py"));
+        // The coverage reading keeps an extension a suffix: `.rs` is not found in `/Users/`.
+        assert!(!file_pattern_selects("*.ts", "/w/ts-utils/a.py"));
+        assert!(!file_pattern_selects(
+            "*.{go,rs}",
+            "/Users/me/workspaces/a.ts"
+        ));
+        assert!(file_pattern_selects(
+            "*.{go,rs}",
+            "/Users/me/workspaces/a.rs"
+        ));
+        assert!(file_pattern_selects("*.{ts,tsx}", "/w/a/button.tsx"));
+        assert!(file_pattern_selects("outbox", "/w/svc/outbox/a.ts"));
+        // Without braces or commas nothing changes.
+        assert!(file_pattern_matches("outbox.ts", "/w/outbox.ts"));
+    }
+
+    #[test]
+    fn empty_alternatives_select_nothing_and_nested_braces_are_refused() {
+        for fp in ["*.ts,", "*.{ts,}", "*.ts, ", ",*.ts", "*.ts,,"] {
+            assert!(file_pattern_selects(fp, "/w/a.ts"), "{fp}");
+            assert!(!file_pattern_selects(fp, "/w/a.py"), "{fp}");
+            assert!(!file_pattern_matches(fp, "/w/a.py"), "{fp}");
+        }
+        // `*` alone is the one pattern that selects everything.
+        assert!(file_pattern_selects("*", "/w/a.py"));
+        // An empty pattern keeps the legacy meaning (every file): extraction must not change.
+        assert!(file_pattern_matches("", "/w/a.py"));
+        assert_eq!(file_pattern_error("*.{ts,tsx}"), None);
+        assert_eq!(
+            file_pattern_error("*.{a,{b,c}}"),
+            Some("nested braces are not supported")
+        );
+        assert_eq!(file_pattern_error("*.{ts"), Some("a `{` is never closed"));
+        assert_eq!(
+            file_pattern_error("*.ts}"),
+            Some("a `}` has no opening `{`")
+        );
+        let base = "[workspace]\nname = \"w\"\nroots = [\".\"]\n";
+        let nested = format!(
+            "{base}[[coverage.candidates]]\nregex = 'a'\nfile_pattern = \"*.{{a,{{b,c}}}}\"\nreason = \"r\"\n"
+        );
+        let err = Config::load_from_str(&nested)
+            .expect_err("nested")
+            .to_string();
+        assert!(
+            err.contains("[[coverage.candidates]]") && err.contains("nested braces"),
+            "{err}"
+        );
+        let pattern = format!(
+            "{base}[engines.contracts]\nenabled = true\n[[engines.contracts.patterns]]\nname = \"p\"\nkind = \"saga\"\nregex = 'x'\nfile_pattern = \"*.{{ts\"\n"
+        );
+        assert!(Config::load_from_str(&pattern).is_err());
+    }
+
+    #[test]
+    fn an_explicit_exclude_list_is_checked_for_the_secret_defaults() {
+        let list = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(missing_secret_excludes(&default_exclude_patterns()).is_empty());
+        assert_eq!(
+            missing_secret_excludes(&list(&["**/node_modules/**", "**/dist/**"])),
+            vec![".env*", "*.pem", "*.key", "id_rsa*", "secrets/"]
+        );
+        assert_eq!(
+            missing_secret_excludes(&list(&[".env*", "**/*.pem", "**/*.key", "**/id_rsa*"])),
+            vec!["secrets/"]
+        );
+    }
+
+    #[test]
+    fn a_coverage_regex_that_does_not_compile_or_matches_nothing_in_particular_is_refused() {
+        let base = "[workspace]\nname = \"w\"\nroots = [\".\"]\n";
+        let ok = format!(
+            "{base}[[coverage.candidates]]\nregex = 'emitDomain\\('\nreason = \"r\"\n[[coverage.ignore_rule]]\nregex = 'res'\nfile_pattern = \"*.ts\"\nreason = \"r\"\n"
+        );
+        let cfg = Config::load_from_str(&ok).expect("valid");
+        assert_eq!(cfg.coverage.candidates.len(), 1);
+        assert_eq!(cfg.coverage.ignore_rule.len(), 1);
+        let bad = format!("{base}[[coverage.candidates]]\nregex = 'a('\nreason = \"r\"\n");
+        assert!(Config::load_from_str(&bad)
+            .expect_err("bad regex")
+            .to_string()
+            .contains("[[coverage.candidates]]"));
+        let empty = format!("{base}[[coverage.ignore_rule]]\nregex = 'a*'\nreason = \"r\"\n");
+        assert!(Config::load_from_str(&empty).is_err());
+        let no_reason = format!("{base}[[coverage.candidates]]\nregex = 'a'\n");
+        assert!(Config::load_from_str(&no_reason).is_err());
+    }
 
     #[test]
     fn cache_section_defaults_parses_and_rejects_unknown_keys() {

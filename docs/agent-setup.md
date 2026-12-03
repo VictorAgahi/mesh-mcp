@@ -84,9 +84,12 @@ roots = [                                   # one entry per repository or source
   "${workspace_root}/services/*",           # a glob expands to one root per directory
   "${workspace_root}/docs",
 ]
-exclude_patterns = [                        # .gitignore is honored as well
-  "**/node_modules/**", "**/dist/**", "**/build/**", "**/target/**", "**/coverage/**",
-  "**/.env*", "**/secrets/**", "**/*.pem", "**/*.key",
+exclude_patterns = [                        # REPLACES the default list: keep the secret excludes
+  "**/.env*", "**/secrets/**", "**/*.pem", "**/*.key", "**/id_rsa*", "**/id_ed25519*",
+  "**/id_ecdsa*", "**/.npmrc", "**/.pypirc", "**/.dockercfg", "**/.docker/**", "**/.kube/**",
+  "**/*.jks", "**/*.p12", "**/*.pfx", "**/*.keystore",       # the default list, then your own:
+  "**/node_modules/**", "**/target/**", "**/build/**", "**/.venv/**", "**/.git/**",
+  "**/dist/**", "**/coverage/**",           # .gitignore is honored as well
 ]
 ```
 

@@ -258,7 +258,7 @@ async fn an_ignored_candidate_is_not_listed_and_leaves_the_counts() {
     assert!(!text.contains("orders.ts:15"), "{text}");
     assert!(!text.contains(SECTION), "{text}");
     assert!(
-        text.contains("coverage 50.0 %: 2 unbound message-like calls in the workspace"),
+        text.contains("coverage 50.0 % (raw 40.0 % before 1 ignored): 2 unbound message-like calls in the workspace"),
         "{text}"
     );
 }

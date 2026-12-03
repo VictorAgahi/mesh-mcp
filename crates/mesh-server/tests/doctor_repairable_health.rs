@@ -788,3 +788,62 @@ fn doctor_warns_when_configuration_is_degraded() {
         );
     }
 }
+
+/// 9.0 T90: a `file_pattern` that selects no crawled file is a warning naming the entry; a brace
+/// list that selects one is silent.
+#[test]
+fn doctor_warns_about_a_file_pattern_that_matches_no_indexed_file() {
+    let home = tempfile::tempdir().expect("home");
+    let project = tempfile::tempdir().expect("project");
+    let config = project.path().join("mesh-mcp.toml");
+    std::fs::write(project.path().join("a.tsx"), "export const a = 1;\n").expect("source");
+    let table = |pattern: &str| {
+        format!("[[coverage.candidates]]\nregex = 'emitDomain\\('\nfile_pattern = \"{pattern}\"\nreason = \"r\"\n")
+    };
+    let base = "[workspace]\nname = \"d\"\nversion = \"0\"\nroots = [\".\"]\n";
+    std::fs::write(&config, format!("{base}{}", table("*.{go,rs}"))).expect("config");
+    let checks = run_doctor(home.path(), &config, false);
+    let check = find(&checks, "File patterns").expect("File patterns check present");
+    assert_eq!(check["status"], "warn", "{check}");
+    assert!(
+        check["message"].as_str().expect("message").contains(
+            "[[coverage.candidates]] `emitDomain\\(`: file_pattern `*.{go,rs}` matches no indexed file"
+        ),
+        "{check}"
+    );
+    std::fs::write(&config, format!("{base}{}", table("*.{ts,tsx}"))).expect("config");
+    let checks = run_doctor(home.path(), &config, false);
+    assert!(find(&checks, "File patterns").is_none(), "{checks:?}");
+}
+
+/// 9.0 T90 review: `exclude_patterns` replaces the default list, so an explicit one without the
+/// secret defaults is a warning naming what is missing; the default list and a complete one are silent.
+#[test]
+fn doctor_warns_when_an_explicit_exclude_list_drops_the_secret_defaults() {
+    let home = tempfile::tempdir().expect("home");
+    let project = tempfile::tempdir().expect("project");
+    let config = project.path().join("mesh-mcp.toml");
+    let base = "[workspace]\nname = \"d\"\nversion = \"0\"\nroots = [\".\"]\n";
+    std::fs::write(
+        &config,
+        format!("{base}exclude_patterns = [\"**/dist/**\", \"**/*.pem\"]\n"),
+    )
+    .expect("config");
+    let checks = run_doctor(home.path(), &config, false);
+    let check = find(&checks, "Exclude patterns").expect("Exclude patterns check present");
+    assert_eq!(check["status"], "warn", "{check}");
+    let message = check["message"].as_str().expect("message");
+    assert!(
+        message.contains(".env*, *.key, id_rsa*, secrets/"),
+        "{check}"
+    );
+    assert!(!message.contains("*.pem"), "{check}");
+    std::fs::write(&config, base).expect("config");
+    assert!(find(&run_doctor(home.path(), &config, false), "Exclude patterns").is_none());
+    std::fs::write(
+        &config,
+        format!("{base}exclude_patterns = [\"**/.env*\", \"**/*.pem\", \"**/*.key\", \"**/id_rsa*\", \"**/secrets/**\"]\n"),
+    )
+    .expect("config");
+    assert!(find(&run_doctor(home.path(), &config, false), "Exclude patterns").is_none());
+}

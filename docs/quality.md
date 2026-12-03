@@ -1337,3 +1337,66 @@ Incremental reload (PR7), 30,000-file synthetic workspace, one file edited per r
 build: median reload 289 ms -> 106 ms and median reconcile 181.4 ms -> 2.4 ms. The delta path was
 checked against the full rebuild on 520,000 seeded random-edit stress steps (delta == full each
 time).
+
+
+## 2026-12-03 blind agent init on saleor+novu+vendure
+
+One blind Sonnet agent followed `mesh-mcp agent-guide` on saleor, novu and vendure (binary
+`5f1556c`). Coverage went from 2.2 % to 95.1 % (TOTAL line), but the raw coverage before the
+ignores was 35.6 %: the agent wrote 929 per-line `[[coverage.ignore]]` entries by script.
+
+| Root | Start | Final | Raw (before ignores) | Ignored |
+|---|---|---|---|---|
+| saleor | 25.0 % | 98.3 % | 91.4 % | 9 |
+| novu | 0.0 % | 92.1 % | 34.5 % | 400 |
+| vendure | 0.1 % | 97.0 % | 26.6 % | 520 |
+| TOTAL | 2.2 % | 95.1 % | 35.6 % | 929 entries (928 effective, 1 stale) |
+
+Figures from the init agent's own report. The noise rows of T90 reduce the baseline candidates
+1485 -> 1238 (novu 640 -> 499, vendure 717 -> 611).
+
+`tool_check.py` mention recall on the six tasks, control (no init) against init:
+
+| Task | Control | Init |
+|---|---|---|
+| E1 | .027 | .027 |
+| E2 | .059 | .059 |
+| E3 | .083 | .083 |
+| E4 | .056 | .056 |
+| E5 | 0.348 reported, 0 real (query echo, see note) | 0.348 reported, 0 real (query echo, see note) |
+| E6 | 0 | .385 |
+
+Note on E5: the row names of that task end in the queue name, which the tool prints in its own
+heading ("Impact Matrix for `trigger-handler`"), so all 8 mentions come from that echo and the real
+recall is 0. Verified 2026-12-03: all 10 matching lines of the control output
+(`~/bench-results/eda/tool-check-init/ctrl/E5.md` lines 7-46) are the tool's own headings or "No
+entry matched" lines for the queried name. `tool_check.py` is not changed here.
+
+Only E6 (vendure) moved. Two causes of the flat rest. Ticket 90 gives the agent the means (declared
+candidates, rules, less noise); the recall effect is not measured yet:
+
+1. The generic-verb candidate scan does not see a codebase's own dispatch API (saleor
+   `manager.order_updated(...)` hooks, novu queue wrappers), so the 95.1 % was measured on the
+   wrong denominator. `[[coverage.candidates]]` adds those rows and the guide asks for them first.
+2. Noise classes dominate the candidates (rxjs `.subscribe()`, stream and process lifecycle
+   `.on('data' | 'end' | ...)`, BullMQ worker lifecycle `.on('completed' | 'failed' | ...)`), which
+   pushes an agent to mass-ignore. The table now drops those (JS and TS only), and
+   `[[coverage.ignore_rule]]` replaces per-line entries for a class.
+
+Candidate counts of the scan with and without the noise rows (`.on` lifecycle names unless the
+receiver name holds bus, event, emitter, consumer, subscriber, queue, kafka, broker or channel;
+`.subscribe()` with no argument), same binary and config (`meta/eda.baseline.toml` copied,
+isolated `HOME`). A `.pipe(...).subscribe(fn)` is NOT dropped (vendure `eventBus.ofType(X)` consumers):
+
+| Root | Before | After (dropped as noise) |
+|---|---|---|
+| saleor | 128 | 128 (0) |
+| novu | 640 | 499 (141) |
+| vendure | 717 | 611 (106) |
+| TOTAL | 1485 | 1238 (247) |
+| `examples/` (all example configs, summed) | 314 | 314 (0) |
+
+Config-language gaps the agent hit and that are NOT closed by this ticket: a topic held in a
+variable or a field; a constant-keyed producer against a literal-keyed consumer; `.ofType(X)` to
+`.subscribe(` more than 3 lines apart (the pairing window); `filter(e => e instanceof X)`; saleor
+`getattr` hook dispatch. No claim beyond these numbers.
