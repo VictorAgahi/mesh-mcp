@@ -145,9 +145,12 @@ pub struct EventAnomalies<'g> {
     pub test_only_consumers: Vec<TopicEntry<'g>>,
     /// Topic hubs read.
     pub topics: usize,
-    /// Distinct producer and consumer sites behind them.
+    /// Distinct production producer and consumer sites behind them (test-file sites are not
+    /// counted: `test_sites`).
     pub producer_sites: usize,
     pub consumer_sites: usize,
+    /// Distinct producer and consumer sites in test files, left out of the two counts above.
+    pub test_sites: usize,
     /// Hubs named by a `${KEY}` placeholder: never part of the cycle or fan-out search, since a
     /// placeholder can stand for several unrelated names.
     pub placeholder_topics: usize,
@@ -388,12 +391,24 @@ impl ContractGraph {
         };
         let mut producer_ids: HashSet<NodeId> = HashSet::new();
         let mut consumer_ids: HashSet<NodeId> = HashSet::new();
+        let mut test_ids: HashSet<NodeId> = HashSet::new();
         for h in &all {
-            producer_ids.extend(h.producers.iter().map(|s| s.node.id));
-            consumer_ids.extend(h.consumers.iter().map(|s| s.node.id));
+            for (ids, sites) in [
+                (&mut producer_ids, &h.producers),
+                (&mut consumer_ids, &h.consumers),
+            ] {
+                for s in sites {
+                    if s.test {
+                        test_ids.insert(s.node.id);
+                    } else {
+                        ids.insert(s.node.id);
+                    }
+                }
+            }
         }
         out.producer_sites = producer_ids.len();
         out.consumer_sites = consumer_ids.len();
+        out.test_sites = test_ids.len();
 
         for h in &all {
             let placeholder = is_placeholder(h.key);

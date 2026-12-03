@@ -110,7 +110,8 @@ handler's decapitated declaration (exact file and `L<start>-L<end>`). Routes dec
 to the ordinary symbol search, and when that also finds nothing, the nearest routes are listed. A
 fragment-only route hit (`/state`) never replaces the symbol results of the same query: it is shown
 only when no symbol matches. Test code is judged on the path relative to its workspace root, so a
-checkout living under a directory named `testing` or `e2e` keeps its routes visible. The
+checkout living under a directory named `testing` or `e2e` keeps its routes visible, and so does a
+directory under `src/main/` (the Kotlin package `kafka.e2e`). The
 workspace key `http_prefix` (see below) is accepted with or without in the query and prepended
 when displayed; `[workspace.http_prefixes]` overrides it per root (keyed by root directory name,
 path relative to the workspace root, or a glob on either), so a route is shown, and matched with
@@ -1258,7 +1259,7 @@ footer also counts the files the index did not read). A placeholder topic is `un
 part of a cycle or a fan-out (one `${KEY}` can stand for several unrelated names). A topic is one
 row per broker: two brokers sharing a name are two rows and are never joined
 (`FlowIndex::crosses_brokers` and the broker-qualified hubs of 9.0 T7); a site whose broker is not
-known joins every channel of its name and makes the row `heuristic`. A row whose broker is unknown is never `exact` (the sites come from extractors that do not identify the transport: a decorator such as a Python `@task`, a NestJS `@EventPattern`, a declarative pattern) and the footer counts such rows and says to verify them with `rg`. A concrete subject is heard by a wildcard subscription when it matches the pattern (each subject of a producer that publishes several is matched on its own). Test files do not count as
+known joins every channel of its name and makes the row `heuristic`. A row whose broker is unknown is never `exact` (the sites come from extractors that do not identify the transport: a decorator such as a Python `@task`, a NestJS `@EventPattern`, a declarative pattern) and the footer counts such rows and says to verify them with `rg`. A concrete subject is heard by a wildcard subscription when it matches the pattern (each subject of a producer that publishes several is matched on its own). The header counts production sites only and ends the count with "(n test-file site(s) not counted)" when test files held some. Test files do not count as
 production sites (`*.spec.ts`, `__tests__/`, `conftest.py`, Go `testdata/`, ...): a topic both ends of which are test code is scaffolding and is reported nowhere.
 Cycles rest on resolved call paths only: the "same file, no call path" guess of `trace_flow` is not
 a reason to say a chain loops back (those hops are counted in the footer), so a language without

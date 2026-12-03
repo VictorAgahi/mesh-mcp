@@ -162,9 +162,13 @@ impl MarkdownFormatter {
         let scope = view.scope.map_or("the whole workspace".to_string(), |s| {
             format!("`{}`", s.replace(['`', '\n', '\r'], "'"))
         });
+        let tests = match report.test_sites {
+            0 => String::new(),
+            n => format!(" ({n} test-file site(s) not counted)"),
+        };
         let _ = writeln!(
             out,
-            "*Read {} topic(s) over {} root(s): {} producer site(s), {} consumer site(s); rows shown for {scope}. Test files do not count as production sites.*\n",
+            "*Read {} topic(s) over {} root(s): {} producer site(s), {} consumer site(s){tests}; rows shown for {scope}. Test files do not count as production sites.*\n",
             report.topics, view.roots, report.producer_sites, report.consumer_sites
         );
         out.push_str("| Class | Rows |\n| :--- | ---: |\n");

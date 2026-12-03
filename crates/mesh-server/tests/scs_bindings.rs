@@ -239,6 +239,51 @@ fn stream_bridge_stream_listener_and_kotlin_beans() {
     assert_eq!(state.snapshot().health.scs.names_unresolved, 1);
 }
 
+/// The legacy `@EnableBinding(Source::class)` producer: `source.output().send(..)`.
+#[test]
+fn a_legacy_source_output_send_is_a_producer_on_the_output_binding() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    write(&root, "c/pom.xml", POM);
+    write(
+        &root,
+        "c/src/main/resources/application.yml",
+        "spring:\n  cloud:\n    stream:\n      bindings:\n        output:\n          destination: customer\n",
+    );
+    let kt = "package kafka.e2e.customer\n\nimport org.springframework.cloud.stream.messaging.Source\nimport org.springframework.stereotype.Service\n\n@Service\nclass Impl(private val producer: Source) {\n    fun save(c: Any) {\n        producer.output().send(c)\n    }\n}\n";
+    write(&root, "c/src/main/kotlin/kafka/e2e/customer/Impl.kt", kt);
+    write(
+        &root,
+        "c/src/main/java/Gate.java",
+        "import org.springframework.cloud.stream.messaging.Processor;\nclass Gate {\n  private final Processor proc;\n  void go(Object m) {\n    this.proc\n      .output().send(m);\n  }\n}\n",
+    );
+    // Decoys: another `Source`, a receiver that is no binding interface, a file that is no
+    // Spring Cloud Stream, a receiver declared two ways.
+    write(
+        &root,
+        "c/src/main/kotlin/Local.kt",
+        "import org.springframework.cloud.stream.messaging.Sink\n\nclass Source { fun output() = this }\nclass Local(private val source: Source, private val mail: Mailer, private val s: Sink) {\n    fun go(c: Any) {\n        source.output().send(c)\n        mail.output().send(c)\n        s.output().send(c)\n    }\n}\n",
+    );
+    write(
+        &root,
+        "c/src/main/kotlin/Twice.kt",
+        "import org.springframework.cloud.stream.messaging.Source\n\nclass Twice(private val source: Source) {\n    fun go(source: Mailer, c: Any) {\n        source.output().send(c)\n    }\n}\n",
+    );
+    write(
+        &root,
+        "c/src/main/kotlin/Other.kt",
+        "import javax.xml.transform.Source\n\nclass Other(private val source: Source) {\n    fun go(c: Any) {\n        source.output().send(c)\n    }\n}\n",
+    );
+    let state = state_for(&root);
+    assert_eq!(
+        rows(&state),
+        [
+            row("c/Gate.java", "pub", "customer", "exact"),
+            row("c/Impl.kt", "pub", "customer", "exact"),
+        ]
+    );
+}
+
 /// Commandment 5: nothing else a Spring file holds, and no unprintable destination, reaches
 /// the graph, a tool answer, the health summary or the parse cache files.
 #[tokio::test]
