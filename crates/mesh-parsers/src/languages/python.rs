@@ -994,7 +994,9 @@ impl PythonExtractor {
                 words.push(String::new());
             }
             if c != '_' {
-                words.last_mut().map(|w| w.push(c.to_ascii_lowercase()));
+                if let Some(w) = words.last_mut() {
+                    w.push(c.to_ascii_lowercase());
+                }
             }
             prev_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
         }
