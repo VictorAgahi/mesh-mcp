@@ -1272,7 +1272,15 @@ fn projector_class(class: Node, ctx: &Ctx, found: &mut Vec<Site>) {
         .named_children(&mut c)
         .filter(|b| b.kind() == "base_list")
         .flat_map(|l| l.named_children(&mut l.walk()).collect::<Vec<_>>())
-        .any(|b| named_type(b, source).is_some_and(|n| AGGREGATE_BASES.contains(&n.as_str())));
+        .any(|b| {
+            // `AggregateRoot<Guid>` is a generic_name: its identifier is the first child.
+            let b = if b.kind() == "generic_name" {
+                b.named_child(0).unwrap_or(b)
+            } else {
+                b
+            };
+            named_type(b, source).is_some_and(|n| AGGREGATE_BASES.contains(&n.as_str()))
+        });
     let mut raises = false;
     walk(body, |n| {
         if n.kind() == "invocation_expression" {

@@ -465,4 +465,11 @@ fn an_aggregate_or_a_plain_class_with_when_methods_consumes_nothing() {
     );
     let based = "namespace Svc;\nclass FeeProjector : AggregateRoot\n{\n    private void When(FeeCreatedDomainEvent e) { }\n}\n";
     assert!(in_project(based, project).is_empty());
+    let generic = "namespace Svc;\nclass FeeProjector : AggregateRoot<Guid>\n{\n    private void When(FeeCreatedDomainEvent e) { }\n}\n";
+    assert!(in_project(generic, project).is_empty());
+    let generic_entity = "namespace Svc;\nclass FeeProjector : Entity<Guid>, IAggregateRoot\n{\n    private void When(FeeCreatedDomainEvent e) { }\n}\n";
+    assert!(in_project(generic_entity, project).is_empty());
+    // `Apply(new X())` raises an event too (event-sourced aggregates).
+    let applying = "namespace Svc;\nclass FeeProjector\n{\n    void Go() { Apply(new FeeSent()); }\n    private void When(FeeCreatedDomainEvent e) { }\n}\n";
+    assert!(in_project(applying, project).is_empty());
 }
