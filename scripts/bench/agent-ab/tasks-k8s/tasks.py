@@ -34,7 +34,42 @@ MODULES = ["api", "apiextensions-apiserver", "apimachinery", "apiserver", "cli-r
 REPOS = ["kubernetes"] + MODULES
 
 # The commit `prepare` must produce in each repository (fixed identity and date). Asserted, like tasks-multi2.
-SPLIT_COMMITS = {}
+SPLIT_COMMITS = {
+    "kubernetes": "35fcdbc1b5722ce4541dc2d32404ccdd9e1cddd5",
+    "api": "7c8d8136f8ab6e16774d6a90b01868115878f2c5",
+    "apiextensions-apiserver": "adc4c6da20e5ca2ba9b7c1ae4a5f81df1dfcbf47",
+    "apimachinery": "8cf0a77c6deb4a07b89603bc19473dd46fcd2265",
+    "apiserver": "af98a2f5248f50c5929f9664d0ea3ea23528e239",
+    "cli-runtime": "3d3eb20afc6e7ad9b043138ac64a3b69ede0e4dd",
+    "client-go": "e96e381e40f8d0218cb9220141b545fa99d74dfd",
+    "cloud-provider": "ebb8f7c1d3b039448962a6c0c831dba3d12ec421",
+    "cluster-bootstrap": "833a229d36c9a36970a0c356e9dae5fd5223a939",
+    "code-generator": "fe8cea444422734b62b7f63d3968022bb4b3cde7",
+    "component-base": "46a717e9c6f4af443f5a62a372245cb8b5c123e3",
+    "component-helpers": "08caccfdda7415f25f13c88b3daaa6c1d175c7eb",
+    "controller-manager": "81cb98f2a6e114f3b53dff719dff24030ea2ef5f",
+    "cri-api": "76c44b87b0dfdb517b48b1c995842d454b7d0400",
+    "cri-client": "ddf239c5ccc361b96888fa06f7a8aebba2cf6e0f",
+    "cri-streaming": "5fd3903bea23551fb68eab097c6e59f555f4a746",
+    "csi-translation-lib": "4a64ef7132b4d874215e1b83c0309507665614b0",
+    "dynamic-resource-allocation": "2ade8a540fe604cb92cfccf638ff626f1c3711c5",
+    "endpointslice": "3a9c918642a5ed4eb18ab25ad8175630976a3c8c",
+    "externaljwt": "4ee4cfe72094464bfbcaf4ce8513d562008293a6",
+    "kms": "57317af2ae722adac15757a78a79a8cde4b8b1f9",
+    "kube-aggregator": "3e8cc7bc2d2e6aaceb8486c6b9565eadefb4d841",
+    "kube-controller-manager": "fa0e6103bd05f74bb8da4a7b56e075d78098eb4f",
+    "kube-proxy": "34a4fa69850154eaf1bea776a5099ba349822cd1",
+    "kube-scheduler": "577e0c8d0fcb32632c421866e7a1899c4d8ce701",
+    "kubectl": "4601eeb8847df3c7e11294609acca0d210287083",
+    "kubelet": "db816f9a10d1224687c9cc056637e5cdc9f5c46d",
+    "metrics": "60c894af584c30c4cf8c9e1b66553dedf4994657",
+    "mount-utils": "08ca12f8beabe9917ca9c824e245039b35b9187a",
+    "pod-security-admission": "7536916c6e3ade581d81d2bf0a4cc036652d9d81",
+    "sample-apiserver": "c45e63f3ccd03d7bc2cbe42b4cd434c10b21b8b4",
+    "sample-cli-plugin": "c2f52aa879da9f900d230c4b13c7a20f151d19c9",
+    "sample-controller": "2167e90e346fb7aa0a23f9f38e16d351badb2045",
+    "streaming": "fc18674fe46a602273a4a77fed031fadc7d17bfa",
+}
 
 # Score = F1 of the answer set against the expected set, for every task (Amendment 1, item 6). `ok` (the exit status of
 # `check`, a pass/fail column only) is F1 >= this threshold; the reported number is the F1.
@@ -150,29 +185,44 @@ def upstream_files(clone, prefix=None):
     return out
 
 
+def materialize(clone, dest, files):
+    """Write {path: (mode, blob)} under dest straight from the blobs (no `git archive`: its export-subst rewrites two
+    upstream files, so the tree would differ from the pinned commit)."""
+    proc = subprocess.Popen(["git", "-C", str(clone), "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    for path, (mode, blob) in sorted(files.items()):
+        proc.stdin.write(blob.encode() + b"\n")
+        proc.stdin.flush()
+        _, _, size = proc.stdout.readline().split()
+        data = proc.stdout.read(int(size))
+        proc.stdout.read(1)
+        target = dest / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if mode == "120000":
+            os.symlink(data.decode(), target)
+        else:
+            target.write_bytes(data)
+            if mode == "100755":
+                target.chmod(0o755)
+    proc.stdin.close()
+    proc.wait()
+
+
 def split(clone, dest, name):
     """One repository: the module directory of the staging tree, or the monorepo minus the 33 module directories."""
     path = None if name == "kubernetes" else f"{STAGING}/{name}"
-    dest.mkdir(parents=True)
-    archive = subprocess.Popen(["git", "-C", str(clone), "archive", f"{COMMIT}:{path}" if path else COMMIT],
-                               stdout=subprocess.PIPE)
-    subprocess.run(["tar", "-x", "-C", str(dest)], stdin=archive.stdout, check=True)
-    archive.stdout.close()
-    if archive.wait():
-        sys.exit(f"error: git archive failed for {name}")
+    want = upstream_files(clone, path)
     if path is None:
-        for m in MODULES:
-            subprocess.run(["rm", "-rf", str(dest / STAGING / m)], check=True)
+        want = {p: v for p, v in want.items() if not any(p.startswith(f"{STAGING}/{m}/") for m in MODULES)}
+    dest.mkdir(parents=True)
+    materialize(clone, dest, want)
     ident = {"GIT_AUTHOR_NAME": "ab-split", "GIT_AUTHOR_EMAIL": "ab-split@invalid", "GIT_AUTHOR_DATE": "2000-01-01T00:00:00Z",
              "GIT_COMMITTER_NAME": "ab-split", "GIT_COMMITTER_EMAIL": "ab-split@invalid",
              "GIT_COMMITTER_DATE": "2000-01-01T00:00:00Z"}
     env = {**os.environ, **ident, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
     git(dest, "init", "-q", "-b", "main", env=env)
+    (dest / ".git" / "info" / "attributes").write_text("* -text -eol -filter -ident\n")  # the repo's `text=auto eol=lf` rewrote a CRLF file
     git(dest, "add", "-A", "-f", env=env)  # -f: the upstream .gitignore files must not drop tracked files
     git(dest, "commit", "-q", "-m", f"split of kubernetes {path or '(monorepo)'} at {COMMIT}", env=env)
-    want = upstream_files(clone, path)
-    if path is None:
-        want = {p: v for p, v in want.items() if not any(p.startswith(f"{STAGING}/{m}/") for m in MODULES)}
     got = {}
     for row in git(dest, "ls-files", "-s", "-z").split("\0"):
         if row:
