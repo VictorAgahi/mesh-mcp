@@ -219,5 +219,25 @@ class Truth(unittest.TestCase):
         self.assertEqual(strict, ["task order.tasks.via_tuple"])  # own-method matches dropped: Bulk was a false positive
 
 
+class ToolCheckEcho(unittest.TestCase):
+    """The tool repeating the queried name is not a mention (the E5 artifact of the first run)."""
+
+    def test_heading_and_no_match_lines_are_not_mentions(self):
+        import tool_check
+        echo = ("## Impact Matrix for `trigger-handler`\n## Flow trace for `standard` (forward)\n"
+                "*No entry matched `ws_socket_queue` across 3 indexed workspace roots (0 matches).*\n")
+        self.assertEqual(tool_check.score("E5", echo)["mentioned"], 0)
+
+    def test_a_result_line_still_counts(self):
+        import tool_check
+        out = "## Impact Matrix for `x`\n| 1 | INTERNAL | consumer | `trigger-handler` | `novu` |\n"
+        self.assertGreater(tool_check.score("E5", out)["mentioned"], 0)
+
+    def test_strict_recall_leaves_out_rows_named_like_a_query(self):
+        import tool_check
+        s = tool_check.score("E4", "*Entry: handler `order_fully_paid`, 2 entry site(s).*\n")
+        self.assertEqual((s["mentioned"], s["strict_mentioned"], s["strict_expected"]), (1, 0, 17))
+
+
 if __name__ == "__main__":
     unittest.main()
