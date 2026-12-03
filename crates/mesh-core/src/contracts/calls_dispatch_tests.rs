@@ -1,0 +1,467 @@
+//! `[[engines.calls.dispatch]]` (9.0 T93): declared call edges, their pruning, labels and reloads.
+//! Names are invented (`registry`, `HookRegistry`, `BaseHook`).
+
+use super::calls_tests::{callable, calls, class, import, node, path, site, FileSpec};
+use super::*;
+use crate::config::DispatchRule;
+
+const H: EdgeConfidence = EdgeConfidence::Heuristic;
+const A: EdgeConfidence = EdgeConfidence::Ambiguous;
+
+fn rule(receiver: Option<&str>, caller: Option<&str>, to: &str, reason: &str) -> DispatchRule {
+    DispatchRule {
+        receiver: receiver.map(str::to_string),
+        caller: caller.map(str::to_string),
+        to: to.to_string(),
+        reason: reason.to_string(),
+    }
+}
+
+fn local(name: &str) -> CallReceiver {
+    CallReceiver::Local(CompactStr::new(name))
+}
+
+fn spec(
+    path: &'static str,
+    facts: CallFacts,
+    consumers: Vec<(usize, &'static str)>,
+    producers: Vec<(usize, &'static str)>,
+) -> FileSpec {
+    FileSpec {
+        path,
+        facts,
+        consumers,
+        producers,
+    }
+}
+
+fn refold(g: &mut ContractGraph, f: &FileSpec) {
+    g.add_call_facts(path(f.path), 0, CompactStr::new("app"), f.facts.clone());
+    g.add_node(node("decl", NodeKind::ServiceClass, f.path, 1));
+    for (line, topic) in &f.consumers {
+        let id = g.add_node(node(topic, NodeKind::KafkaTopic, f.path, *line));
+        g.add_consumer(id, topic);
+    }
+    for (line, topic) in &f.producers {
+        let id = g.add_node(node(topic, NodeKind::KafkaTopic, f.path, *line));
+        g.add_producer(id, topic);
+    }
+}
+
+fn build_with(rules: &[DispatchRule], files: &[FileSpec]) -> ContractGraph {
+    let mut g = ContractGraph::new();
+    g.set_dispatch_rules(rules);
+    for f in files {
+        refold(&mut g, f);
+    }
+    g.reconcile_edges();
+    g
+}
+
+fn extending(name: &str, base: &str) -> TypeFact {
+    TypeFact {
+        extends: vec![CompactStr::new(base)],
+        ..class(name, TypeFactKind::Class, &[])
+    }
+}
+
+fn import_from(local: &str, module: &str) -> ImportFact {
+    import(local, module)
+}
+
+/// `handle` (entry, calls `registry.order_closed` and, as a decoy, `cache.order_closed`), the
+/// registry, a base hook, two hooks (one a subclass of the other) and a hook with no
+/// `order_closed`.
+fn hooks() -> Vec<FileSpec> {
+    vec![
+        spec(
+            "/w/app/api.py",
+            CallFacts {
+                callables: vec![callable(None, "handle", 3, 7)],
+                call_sites: vec![
+                    site(0, "order_closed", local("registry"), 5),
+                    site(0, "order_closed", local("cache"), 6),
+                ],
+                ..CallFacts::default()
+            },
+            vec![(3, "orders")],
+            vec![],
+        ),
+        spec(
+            "/w/app/hooks/registry.py",
+            CallFacts {
+                callables: vec![
+                    callable(Some("HookRegistry"), "order_closed", 3, 6),
+                    callable(Some("HookRegistry"), "other", 7, 8),
+                ],
+                types: vec![class("HookRegistry", TypeFactKind::Class, &[])],
+                ..CallFacts::default()
+            },
+            vec![],
+            vec![],
+        ),
+        spec(
+            "/w/app/hooks/base.py",
+            CallFacts {
+                callables: vec![callable(Some("BaseHook"), "order_closed", 2, 3)],
+                types: vec![class("BaseHook", TypeFactKind::Class, &[])],
+                ..CallFacts::default()
+            },
+            vec![],
+            vec![],
+        ),
+        spec(
+            "/w/app/hooks/mail.py",
+            CallFacts {
+                callables: vec![callable(Some("MailHook"), "order_closed", 5, 7)],
+                imports: vec![import_from("BaseHook", "app.hooks.base")],
+                types: vec![extending("MailHook", "BaseHook")],
+                ..CallFacts::default()
+            },
+            vec![],
+            vec![(6, "mail.order_closed")],
+        ),
+        spec(
+            "/w/app/hooks/sms.py",
+            CallFacts {
+                callables: vec![callable(Some("SmsHook"), "order_closed", 5, 7)],
+                imports: vec![import_from("MailHook", "app.hooks.mail")],
+                types: vec![extending("SmsHook", "MailHook")],
+                ..CallFacts::default()
+            },
+            vec![],
+            vec![(6, "sms.order_closed")],
+        ),
+        spec(
+            "/w/app/hooks/audit.py",
+            CallFacts {
+                callables: vec![callable(Some("AuditHook"), "audit", 5, 7)],
+                imports: vec![import_from("BaseHook", "app.hooks.base")],
+                types: vec![extending("AuditHook", "BaseHook")],
+                ..CallFacts::default()
+            },
+            vec![],
+            vec![(6, "audit.written")],
+        ),
+    ]
+}
+
+fn both_rules() -> Vec<DispatchRule> {
+    vec![
+        rule(
+            Some("registry"),
+            None,
+            "HookRegistry.{callee}",
+            "handlers call the hook registry through a local",
+        ),
+        rule(
+            None,
+            Some("HookRegistry.*"),
+            "BaseHook+.{caller}",
+            "the registry runs every registered hook by name",
+        ),
+    ]
+}
+
+fn edge(from: &str, to: &str, c: EdgeConfidence) -> (String, String, EdgeConfidence) {
+    (from.into(), to.into(), c)
+}
+
+fn sorted(mut v: Vec<(String, String, EdgeConfidence)>) -> Vec<(String, String, EdgeConfidence)> {
+    v.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    v
+}
+
+fn metadata(g: &ContractGraph) -> Vec<String> {
+    let mut v: Vec<String> = g
+        .call_edges()
+        .iter()
+        .map(|e| e.metadata.clone().unwrap_or_default().to_string())
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn a_receiver_rule_and_a_fan_out_rule_connect_an_entry_to_every_hook_that_publishes() {
+    let g = build_with(&both_rules(), &hooks());
+    // SmsHook is a subclass of a subclass; BaseHook itself and AuditHook (no `order_closed`)
+    // get no edge; `cache.order_closed` names no rule.
+    assert_eq!(
+        sorted(calls(&g)),
+        sorted(vec![
+            edge("handle", "HookRegistry.order_closed", H),
+            edge("HookRegistry.order_closed", "MailHook.order_closed", H),
+            edge("HookRegistry.order_closed", "SmsHook.order_closed", H),
+        ])
+    );
+    assert_eq!(
+        metadata(&g),
+        vec![
+            "declared: handlers call the hook registry through a local L5",
+            "declared: the registry runs every registered hook by name L3",
+            "declared: the registry runs every registered hook by name L3",
+        ]
+    );
+    assert_eq!(g.dispatch_rule_hits(), &[(0, 1), (1, 2)]);
+}
+
+#[test]
+fn without_rules_the_same_facts_declare_nothing() {
+    let g = build_with(&[], &hooks());
+    assert!(calls(&g).is_empty());
+    assert!(g.dispatch_rule_hits().is_empty());
+}
+
+#[test]
+fn a_rule_that_matches_nothing_says_so() {
+    let rules = vec![
+        rule(Some("registry"), None, "HookRegistry.{callee}", "a"),
+        rule(Some("missing"), None, "HookRegistry.{callee}", "b"),
+        rule(None, Some("Nothing.*"), "BaseHook+.{caller}", "c"),
+    ];
+    let g = build_with(&rules, &hooks());
+    assert_eq!(g.dispatch_rule_hits(), &[(0, 1), (1, 0), (2, 0)]);
+}
+
+#[test]
+fn a_fixed_method_receiver_rule_ignores_the_callee_name() {
+    let rules = vec![rule(Some("registry"), None, "HookRegistry.other", "fixed")];
+    let mut files = hooks();
+    files[0].facts.call_sites = vec![site(0, "anything", local("registry"), 5)];
+    let g = build_with(&rules, &files);
+    // `other` reaches no producer: the edge is pruned, the rule still matched.
+    assert!(calls(&g).is_empty());
+    assert_eq!(g.dispatch_rule_hits(), &[(0, 1)]);
+}
+
+fn table_files() -> Vec<FileSpec> {
+    vec![
+        spec(
+            "/w/app/jobs.py",
+            CallFacts {
+                callables: vec![
+                    callable(None, "fire_order", 3, 5),
+                    callable(None, "fire_refund", 6, 8),
+                    callable(None, "sync_order", 9, 11),
+                ],
+                ..CallFacts::default()
+            },
+            vec![(3, "orders"), (6, "refunds"), (9, "syncs")],
+            vec![],
+        ),
+        spec(
+            "/w/app/handlers.py",
+            CallFacts {
+                callables: vec![
+                    callable(Some("Handlers"), "on_order", 3, 5),
+                    callable(Some("Handlers"), "on_refund", 6, 8),
+                    callable(Some("Handlers"), "helper", 9, 10),
+                ],
+                types: vec![class("Handlers", TypeFactKind::Class, &[])],
+                ..CallFacts::default()
+            },
+            vec![],
+            vec![(4, "order.done"), (7, "refund.done"), (9, "helper.ran")],
+        ),
+    ]
+}
+
+#[test]
+fn a_table_rule_links_every_matching_caller_to_every_matching_method() {
+    let rules = vec![rule(None, Some("fire_*"), "Handlers.on_*", "events table")];
+    let g = build_with(&rules, &table_files());
+    // The over-approximation: both `fire_*` callables reach both `on_*` methods; `sync_order`
+    // (caller glob) and `helper` (method glob) are decoys.
+    assert_eq!(
+        sorted(calls(&g)),
+        sorted(vec![
+            edge("fire_order", "Handlers.on_order", H),
+            edge("fire_order", "Handlers.on_refund", H),
+            edge("fire_refund", "Handlers.on_order", H),
+            edge("fire_refund", "Handlers.on_refund", H),
+        ])
+    );
+    assert_eq!(g.dispatch_rule_hits(), &[(0, 4)]);
+}
+
+#[test]
+fn a_table_rule_past_its_edge_cap_is_counted_not_silent() {
+    let mut files = table_files();
+    let many: Vec<CallableFact> = (0..300)
+        .map(|i| callable(Some("Wide"), &format!("on_{i}"), 3 + i * 2, 4 + i * 2))
+        .collect();
+    files[1].facts.callables.extend(many);
+    files[1]
+        .facts
+        .types
+        .push(class("Wide", TypeFactKind::Class, &[]));
+    let callers: Vec<CallableFact> = (0..100)
+        .map(|i| callable(None, &format!("fire_{i}"), 100 + i * 2, 101 + i * 2))
+        .collect();
+    files[0].facts.callables.extend(callers);
+    let rules = vec![rule(None, Some("fire_*"), "Wide.on_*", "wide")];
+    let g = build_with(&rules, &files);
+    assert_eq!(g.call_stats().dispatch_capped, 1);
+}
+
+fn homonyms() -> Vec<FileSpec> {
+    let mut files = hooks();
+    files.push(spec(
+        "/w/app/legacy/registry.py",
+        CallFacts {
+            callables: vec![callable(Some("HookRegistry"), "order_closed", 3, 6)],
+            types: vec![class("HookRegistry", TypeFactKind::Class, &[])],
+            ..CallFacts::default()
+        },
+        vec![],
+        vec![(5, "legacy.closed")],
+    ));
+    files
+}
+
+#[test]
+fn two_classes_of_the_same_name_are_both_kept_and_ambiguous() {
+    let rules = vec![rule(
+        Some("registry"),
+        None,
+        "HookRegistry.{callee}",
+        "registry",
+    )];
+    let mut files = homonyms();
+    files[1].producers = vec![(4, "registry.closed")];
+    let g = build_with(&rules, &files);
+    assert_eq!(
+        sorted(calls(&g)),
+        sorted(vec![
+            edge("handle", "HookRegistry.order_closed", A),
+            edge("handle", "HookRegistry.order_closed", A),
+        ])
+    );
+}
+
+#[test]
+fn local_sites_of_a_file_off_every_path_are_kept_the_others_pruned() {
+    let mut files = hooks();
+    // `jobs.py` has no entry and no producer: off every path, but its local call links it to
+    // the registry; `plain.py` has an ordinary call site and is pruned.
+    files.push(spec(
+        "/w/app/jobs.py",
+        CallFacts {
+            callables: vec![callable(None, "nightly", 3, 5)],
+            call_sites: vec![site(0, "order_closed", local("registry"), 4)],
+            ..CallFacts::default()
+        },
+        vec![],
+        vec![],
+    ));
+    files.push(spec(
+        "/w/app/plain.py",
+        CallFacts {
+            callables: vec![callable(None, "nightly2", 3, 5)],
+            call_sites: vec![site(0, "nightly", CallReceiver::SameModule, 4)],
+            ..CallFacts::default()
+        },
+        vec![],
+        vec![],
+    ));
+    let g = build_with(&both_rules(), &files);
+    let pruned = |p: &str| g.call_facts.get(&path(p)).map(|f| f.sites_pruned);
+    assert_eq!(pruned("/w/app/jobs.py"), Some(false));
+    assert_eq!(pruned("/w/app/plain.py"), Some(true));
+}
+
+fn lines(g: &ContractGraph) -> Vec<String> {
+    g.canonical_lines()
+        .into_iter()
+        .filter(|l| l.contains("Calls") || l.contains("callable"))
+        .collect()
+}
+
+#[test]
+fn a_delta_reload_gives_the_layer_of_a_full_build() {
+    let rules = both_rules();
+    let full = build_with(&rules, &hooks());
+    assert!(!lines(&full).is_empty());
+
+    // Re-fold the subclass file (renamed method: the fan-out target disappears) ...
+    let mut changed = hooks();
+    changed[4].facts.callables[0].name = CompactStr::new("order_cancelled");
+    let mut live = build_with(&rules, &hooks());
+    live.patch_files([Path::new(changed[4].path)]);
+    refold(&mut live, &changed[4]);
+    live.reconcile_delta();
+    assert_eq!(lines(&live), lines(&build_with(&rules, &changed)));
+    assert_ne!(lines(&live), lines(&full));
+
+    // ... and the entry file (its local call goes away: the chain is gone).
+    let mut changed = hooks();
+    changed[0].facts.call_sites.clear();
+    let mut live = build_with(&rules, &hooks());
+    live.patch_files([Path::new(changed[0].path)]);
+    refold(&mut live, &changed[0]);
+    live.reconcile_delta();
+    assert_eq!(lines(&live), lines(&build_with(&rules, &changed)));
+    assert!(calls(&live).is_empty());
+
+    // ... and back: the same file with its call restored.
+    let original = hooks();
+    live.patch_files([Path::new(original[0].path)]);
+    refold(&mut live, &original[0]);
+    live.reconcile_delta();
+    assert_eq!(lines(&live), lines(&full));
+}
+
+#[test]
+fn rules_are_parsed_by_one_function_with_reasons_for_the_invalid() {
+    let ok = |r: DispatchRule| check_dispatch_rule(&r);
+    assert!(ok(rule(Some("registry"), None, "HookRegistry.{callee}", "r")).is_ok());
+    assert!(ok(rule(
+        None,
+        Some("HookRegistry.*"),
+        "BaseHook+.{caller}",
+        "r"
+    ))
+    .is_ok());
+    assert!(ok(rule(None, Some("fire_*"), "Handlers.on_*", "r")).is_ok());
+    // No reason, both keys, none, a `to` without a class, a fan-out without `{caller}`.
+    assert!(ok(rule(Some("registry"), None, "HookRegistry.{callee}", "  ")).is_err());
+    assert!(ok(rule(Some("a"), Some("B.*"), "C.d", "r")).is_err());
+    assert!(ok(rule(None, None, "C.d", "r")).is_err());
+    assert!(ok(rule(Some("registry"), None, "HookRegistry", "r")).is_err());
+    assert!(ok(rule(None, Some("A.*"), "BaseHook+.other", "r")).is_err());
+    assert!(ok(rule(None, Some("A.*"), "C.[", "r")).is_err());
+    assert_eq!(
+        dispatch_receivers(&both_rules()),
+        vec!["registry".to_string()]
+    );
+}
+
+#[test]
+fn a_local_call_fact_round_trips_through_the_compact_form() {
+    let facts = CallFacts {
+        callables: vec![callable(None, "f", 1, 3)],
+        call_sites: vec![site(0, "m", local("registry"), 2)],
+        ..CallFacts::default()
+    };
+    let json = serde_json::to_string(&facts).expect("serialize");
+    assert!(json.contains("[0,\"m\",6,\"registry\",2]"), "{json}");
+    let back: CallFacts = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(back, facts);
+}
+
+#[test]
+fn a_reason_is_one_bounded_line() {
+    let long = format!("a\n  b {}", "x".repeat(400));
+    let mut rules = both_rules();
+    rules[0].reason = long;
+    let g = build_with(&rules, &hooks());
+    let meta = metadata(&g);
+    let first: Vec<&String> = meta
+        .iter()
+        .filter(|m| m.starts_with("declared: a b x"))
+        .collect();
+    assert_eq!(first.len(), 1, "{meta:?}");
+    assert!(first[0].len() < 200, "{}", first[0]);
+    assert!(meta.iter().all(|m| !m.contains('\n')));
+}

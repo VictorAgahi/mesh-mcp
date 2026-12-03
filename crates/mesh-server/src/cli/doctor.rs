@@ -136,7 +136,11 @@ impl DoctorCommand {
     /// parser as the engine) and rules that matched nothing in the graph just built (same matcher).
     /// `None` without rules.
     fn dispatch_check(config: &Config, graph: &mesh_core::ContractGraph) -> Option<DoctorCheck> {
-        let rules = config.engines.calls.as_ref().map(|c| c.dispatch.as_slice())?;
+        let rules = config
+            .engines
+            .calls
+            .as_ref()
+            .map(|c| c.dispatch.as_slice())?;
         if rules.is_empty() {
             return None;
         }
@@ -1749,6 +1753,49 @@ mod pattern_confidence_tests {
         let mut checks = Vec::new();
         DoctorCommand::producer_call_checks(&load(""), &mut checks);
         assert!(checks.is_empty());
+    }
+
+    #[test]
+    fn dispatch_rules_report_invalid_unmatched_and_unevaluated() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dunce::canonicalize(dir.path()).expect("canonical");
+        for (rel, text) in [
+            (
+                "api.py",
+                "from fastapi import FastAPI\napp = FastAPI()\n\n\n@app.post(\"/x\")\ndef handle(e):\n    registry.go(e)\n",
+            ),
+            (
+                "reg.py",
+                "from confluent_kafka import Producer\n\n\nclass Registry:\n    def go(self, e):\n        self.p = Producer({})\n        self.p.produce(\"x.done\", value=e)\n",
+            ),
+        ] {
+            std::fs::write(root.join(rel), text).expect("write");
+        }
+        let head = "[workspace]\nname = \"w\"\nroots = [\".\"]\n";
+        let matched = "[[engines.calls.dispatch]]\nreceiver = \"registry\"\nto = \"Registry.{callee}\"\nreason = \"a\"\n";
+        let unmatched = "[[engines.calls.dispatch]]\nreceiver = \"nothing\"\nto = \"Registry.{callee}\"\nreason = \"b\"\n";
+        let invalid =
+            "[[engines.calls.dispatch]]\nreceiver = \"r\"\nto = \"Registry\"\nreason = \"c\"\n";
+        let run = |rules: &str| {
+            let config =
+                mesh_core::Config::load_from_str(&format!("{head}{rules}")).expect("config");
+            let roots = vec![root.clone()];
+            let (graph, _) = crate::WorkspaceIndexer::build_graph(&config, &roots, None);
+            DoctorCommand::dispatch_check(&config, &graph)
+        };
+        assert!(run("").is_none());
+        let ok = run(matched).expect("check");
+        assert_eq!(ok.status, "ok", "{}", ok.message);
+        assert!(ok.message.starts_with("1 declared rule(s)"));
+        let warn = run(&format!("{matched}{unmatched}{invalid}")).expect("check");
+        assert_eq!(warn.status, "warn");
+        assert!(
+            warn.message.contains("rule #2 matched nothing"),
+            "{}",
+            warn.message
+        );
+        assert!(warn.message.contains("rule #3"), "{}", warn.message);
+        assert!(!warn.message.contains("rule #1"), "{}", warn.message);
     }
 
     #[test]

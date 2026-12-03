@@ -9,7 +9,9 @@
 //! guess. Recorded on purpose, and nothing else: `self.m()`, `self.dep.m()` on an
 //! annotated dependency, `mod.f()` on an imported module, `f()` of an imported
 //! function and `f()` of a module-level function of the file. Calls on locals and
-//! parameters are dropped: a parameter, assignment, loop, `with` / `except` alias or
+//! parameters are dropped, except `name.m()` where `name` is the receiver of an
+//! `[[engines.calls.dispatch]]` rule (`CallReceiver::Local`, resolved only through the rules; with
+//! no rule nothing changes): a parameter, assignment, loop, `with` / `except` alias or
 //! walrus target that carries the name of an imported module or function keeps its
 //! call out of the facts (limit: a name bound after the call in document order, or in
 //! a nested function, is judged by the enclosing callable as a whole, see `Shadows`).
@@ -509,6 +511,19 @@ mod tests {
         }
     }
 
+    fn facts_with(code: &str, receivers: &[&str]) -> CallFacts {
+        let receivers: Vec<String> = receivers.iter().map(ToString::to_string).collect();
+        match AstGuard::parse_with(
+            LanguageKind::Python,
+            code,
+            AstGuard::INDEX_PARSE_TIMEOUT_MICROS,
+            |tree| extract(tree, code.as_bytes(), &receivers),
+        ) {
+            ParseOutcome::Parsed(f) => f,
+            _ => CallFacts::default(),
+        }
+    }
+
     fn sites(f: &CallFacts) -> Vec<(String, String, CallReceiver, u32)> {
         f.call_sites
             .iter()
@@ -695,6 +710,51 @@ def other_param(x):
         assert_eq!(
             f.callables.len(),
             super::super::ts_calls::MAX_CALLABLES_PER_FILE
+        );
+    }
+    #[test]
+    fn a_call_on_a_local_is_recorded_only_for_a_receiver_a_dispatch_rule_names() {
+        let code =
+            "import json\n\ndef handle(event, registry):\n    registry.order_closed(event)\n    \
+                    cache = make()\n    cache.order_closed(event)\n    json.dumps(event)\n    \
+                    registry.other(event)\n";
+        // No rule: the extraction is the one of before the rules existed.
+        let none = facts_with(code, &[]);
+        assert_eq!(none, facts(code));
+        assert!(sites(&none).is_empty());
+        // One receiver name: its calls only, the other local and the module are not.
+        let named = facts_with(code, &["registry"]);
+        let local = |n: &str| CallReceiver::Local(CompactStr::new(n));
+        assert_eq!(
+            sites(&named),
+            vec![
+                (
+                    ".handle".to_string(),
+                    "order_closed".to_string(),
+                    local("registry"),
+                    4
+                ),
+                (
+                    ".handle".to_string(),
+                    "other".to_string(),
+                    local("registry"),
+                    8
+                ),
+            ]
+        );
+        // `self` and an imported module keep their own receiver kinds.
+        let code = "import pkg.tools as registry\n\nclass A:\n    def run(self):\n        \
+                    self.go()\n        registry.go()\n";
+        let kinds: Vec<CallReceiver> = sites(&facts_with(code, &["registry", "self"]))
+            .into_iter()
+            .map(|s| s.2)
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                CallReceiver::This,
+                CallReceiver::Namespace(CompactStr::new("registry"))
+            ]
         );
     }
 }

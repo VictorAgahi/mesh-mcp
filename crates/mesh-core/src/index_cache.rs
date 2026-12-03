@@ -177,7 +177,8 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// v47: a C# class named `*Projector` consumes the event of each of its `When(E)` methods, gated like the `AddDomainEvent` convention (ticket 83).
 /// v48: a contract pattern's `file_pattern` accepts brace and comma lists (`*.{ts,tsx}`), which matched no file before (ticket 90).
 /// v49: a contract pattern with a fixed `topic` binds every match to that topic (ticket 92).
-const SCHEMA_VERSION: u8 = 49;
+/// v50: Python call sites on a local or a parameter named by an `[[engines.calls.dispatch]]` rule (`CallReceiver::Local`, ticket 93); without a rule the facts are unchanged.
+const SCHEMA_VERSION: u8 = 50;
 
 /// How long a cache statement waits for another connection's lock (other processes of the
 /// same workspace share the database) before failing with `SQLITE_BUSY`.

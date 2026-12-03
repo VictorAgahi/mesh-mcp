@@ -109,7 +109,8 @@ impl<'g> Deriver<'g> {
                                 if self.lang[sf] != self.lang[i] {
                                     continue;
                                 }
-                                if let Some(&target) = self.methods.get(&(sf, sname, c.name.as_str()))
+                                if let Some(&target) =
+                                    self.methods.get(&(sf, sname, c.name.as_str()))
                                 {
                                     edges.push(Declared {
                                         caller: self.offsets[i] + k,

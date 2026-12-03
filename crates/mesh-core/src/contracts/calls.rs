@@ -51,6 +51,16 @@
 //!    to a producer callable (enclosing a producer node) are materialized, with the
 //!    `Calls` edges between them.
 //!
+//! Declared dispatch (9.0 T93, `[[engines.calls.dispatch]]`, `calls/declared.rs`): where the code
+//! dispatches dynamically the project writes the shape in config. Rules add edges next to the
+//! resolved ones: a receiver rule resolves the `Local` call sites the extractor recorded for its
+//! receiver name, a fan-out rule links a class's methods to the same-named methods of every
+//! subclass of a base, a table rule links every matching caller to every matching method. They
+//! take part in file-level pruning (step 1: a declared edge links its two files like an import)
+//! and a file holding `Local` sites keeps its sites when off every path. Each edge is `heuristic`
+//! (`ambiguous` when a receiver rule meets homonym classes), never `exact`, and its metadata is
+//! `declared: <reason> L<line>`, the label `trace_flow` prints.
+//!
 //! Every walk is iterative with a visited set (cyclic injection, recursive calls).
 //! Callable ids are `CALLABLE_ID_BASE + k` in sorted (path, line, name) order and
 //! the layer is kept apart from the reconciled `nodes` / `edges`, so no existing

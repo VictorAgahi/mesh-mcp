@@ -171,7 +171,12 @@ fn index_inputs(config: &Config) -> Option<Value> {
         openapi,
         asyncapi,
         cpp,
-        (producer_calls, placeholder_defaults, coverage_candidates, calls),
+        (
+            producer_calls,
+            placeholder_defaults,
+            coverage_candidates,
+            calls,
+        ),
         max_size_mb,
     ))
     .ok()

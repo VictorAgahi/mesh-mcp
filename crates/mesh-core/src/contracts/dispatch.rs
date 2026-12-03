@@ -64,12 +64,19 @@ fn class_and<'a>(s: &'a str, what: &str) -> Result<(CompactStr, &'a str), String
     Ok((ident(class)?, rest))
 }
 
-pub(in crate::contracts) fn compile(index: usize, rule: &DispatchRule) -> Result<CompiledRule, String> {
+pub(in crate::contracts) fn compile(
+    index: usize,
+    rule: &DispatchRule,
+) -> Result<CompiledRule, String> {
     let reason = rule.reason.split_whitespace().collect::<Vec<_>>().join(" ");
     if reason.is_empty() {
         return Err("`reason` is required".to_string());
     }
-    let reason: CompactStr = reason.chars().take(MAX_REASON_CHARS).collect::<String>().into();
+    let reason: CompactStr = reason
+        .chars()
+        .take(MAX_REASON_CHARS)
+        .collect::<String>()
+        .into();
     let to = rule.to.trim();
     let shape = match (
         rule.receiver.as_deref().map(str::trim),
