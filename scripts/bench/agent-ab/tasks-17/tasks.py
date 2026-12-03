@@ -39,8 +39,8 @@ TASKS = [
      "subdir": "",
      "prompt": "This repository has two Spring Boot applications. With the default profile, list every Kafka topic each "
                "application actually reads from, and every topic it can write to at runtime, including writes that only "
-               "happen when processing a record fails. Count only code that is active (registered as a Spring bean and "
-               "reachable); ignore disabled or commented-out classes. One line per pair, format "
+               "happen when processing a record fails. Count only code that is active (registered as a Spring bean, or "
+               "reachable from a registered bean); ignore disabled or commented-out classes. One line per pair, format "
                "`<application-dir> consume <topic>` or `<application-dir> publish <topic>`, nothing else.",
      "expected": ["library-events-producer publish library-events", "library-events-consumer consume library-events",
                   "library-events-consumer consume library-events.RETRY",
@@ -50,7 +50,8 @@ TASKS = [
      "subdir": "kafka-e2e-kotlin-sample",
      "prompt": "In this repository, creating a customer and then an order for that customer ends with a shipment record "
                "on Kafka. For each of the three services, list every Kafka topic it writes to or reads from, one line per "
-               "pair, format `<service-dir> produce <topic>` or `<service-dir> consume <topic>`, nothing else.",
+               "pair, format `<service-dir> produce <topic>` or `<service-dir> consume <topic>`, nothing else. Application "
+               "topics only: leave out the internal changelog and repartition topics Kafka Streams creates by itself.",
      "expected": ["customer-service produce customer", "order-service produce order", "shipping-service consume customer",
                   "shipping-service consume order", "shipping-service produce order"]},
 ]
@@ -58,12 +59,14 @@ TASKS = [
 
 def normalise(lines):
     """Case is kept: topic names are case-sensitive on the broker (PIZZA_STATUS). The first word is reduced to its last
-    path component (`app/webapp.py`, `./order-service/` name the same file or directory)."""
+    path component (`app/webapp.py`, `./order-service/` name the same file or directory); `publish` reads as `produce`."""
     out = set()
     for line in lines:
         words = line.strip().lstrip("-*").replace("`", "").split()
         if words:
             words[0] = words[0].rstrip("/").rsplit("/", 1)[-1]
+            if len(words) > 1 and words[1] == "publish":  # the same verb: a T2 answer written with T1's word is not wrong
+                words[1] = "produce"
             out.add(" ".join(words))
     return out
 
@@ -133,6 +136,7 @@ def selftest():
     t1 = TASKS[0]
     assert not verdict(t1, "\n".join(t1["expected"]).replace("PIZZA_STATUS", "pizza_status"))[0]  # case is the wire name
     assert verdict(t1, "\n".join("app/" + x for x in t1["expected"]))[0]  # a path names the same file
+    assert verdict(TASKS[1], "\n".join(TASKS[1]["expected"]).replace("publish", "produce"))[0]
     assert verdict(TASKS[2], "\n".join("./" + x.replace(" ", "/ ", 1) for x in TASKS[2]["expected"]))[0]
     print("selftest ok")
 
