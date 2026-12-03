@@ -198,7 +198,7 @@ k8s.io/kubernetes/test/integration/apiserver/cel/authorizerselector
 k8s.io/kubernetes/test/integration/apiserver/discovery
 k8s.io/kubernetes/test/integration/dra
 k8s.io/kubernetes/test/integration/framework
-k8s.io/kubernetes/test/integration/scheduler_perf
 k8s.io/kubernetes/test/integration/scheduler/queueing
+k8s.io/kubernetes/test/integration/scheduler_perf
 k8s.io/kubernetes/test/integration/storageversionmigrator
 k8s.io/pod-security-admission/policy
