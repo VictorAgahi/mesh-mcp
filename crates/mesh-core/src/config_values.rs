@@ -172,16 +172,28 @@ impl ConfigValues {
                 }
                 kept += 1;
                 let weak = e.weak || sibling_failed;
-                origins.entry(e.key.clone()).or_default().push((
-                    file.clone(),
-                    e.value.clone(),
-                    weak,
-                ));
-                let slot = self.index.entry(e.key.clone()).or_default();
-                match slot.iter_mut().find(|(v, _)| *v == e.value) {
-                    // The same value from a strong file is a strong value.
-                    Some((_, w)) => *w &= weak,
-                    None => slot.push((e.value.clone(), weak)),
+                // `configparser` lowercases an option name, so a Python read of
+                // `CFG['sec']['inTopic']` is the key `sec.intopic`: a camelCase key is also
+                // known under its lowercased last segment.
+                let folded = e
+                    .key
+                    .rsplit_once('.')
+                    .filter(|(_, last)| last.bytes().any(|b| b.is_ascii_uppercase()))
+                    .map(|(head, last)| {
+                        CompactStr::new(format!("{head}.{}", last.to_ascii_lowercase()))
+                    });
+                for key in std::iter::once(&e.key).chain(&folded) {
+                    origins.entry(key.clone()).or_default().push((
+                        file.clone(),
+                        e.value.clone(),
+                        weak,
+                    ));
+                    let slot = self.index.entry(key.clone()).or_default();
+                    match slot.iter_mut().find(|(v, _)| *v == e.value) {
+                        // The same value from a strong file is a strong value.
+                        Some((_, w)) => *w &= weak,
+                        None => slot.push((e.value.clone(), weak)),
+                    }
                 }
             }
         }

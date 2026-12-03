@@ -3,7 +3,7 @@ use super::py_celery::CeleryGate;
 use mesh_core::member_consts::literal_is_credential;
 use mesh_core::CelerySite;
 use mesh_core::{Broker, CompactStr, ContractNode, FilePath, NodeKind, RepoId};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use tree_sitter::{Node, Parser, Tree};
@@ -61,6 +61,11 @@ struct BrokerTags {
     producers: Vec<(usize, Broker)>,
     consumers: Vec<(usize, Broker)>,
 }
+
+/// The names a function binds itself (parameters, assignments, loop and `with` targets), each with
+/// its only string literal (`None`: bound more than once or to something else). A name here
+/// shadows the module-level one at a site inside the function.
+type Locals = HashMap<String, Option<String>>;
 
 pub struct PythonExtractor;
 
@@ -123,6 +128,7 @@ impl PythonExtractor {
             &celery,
             &mut tags,
             &mut relations.celery.sites,
+            &Locals::new(),
             0,
         );
         relations.producer_brokers = tags.producers;
@@ -173,6 +179,7 @@ impl PythonExtractor {
         celery: &CeleryGate,
         tags: &mut BrokerTags,
         waiting: &mut Vec<CelerySite>,
+        locals: &Locals,
         depth: usize,
     ) {
         if depth > crate::guard::AstGuard::MAX_NESTING_DEPTH {
@@ -180,6 +187,8 @@ impl PythonExtractor {
         }
 
         let mut child_enclosing = enclosing;
+        let function_locals;
+        let mut child_locals = locals;
 
         match node.kind() {
             "import_statement" => {
@@ -335,6 +344,8 @@ impl PythonExtractor {
                     docstring: None,
                 });
                 child_enclosing = Some(idx);
+                function_locals = Self::function_locals(node, source, locals);
+                child_locals = &function_locals;
             }
             "call" => {
                 let idx = enclosing.unwrap_or(0);
@@ -351,6 +362,7 @@ impl PythonExtractor {
                             producers,
                             consumers,
                             root,
+                            locals,
                             celery,
                             waiting,
                             brokers.brokered(),
@@ -402,6 +414,7 @@ impl PythonExtractor {
                 celery,
                 tags,
                 waiting,
+                child_locals,
                 depth + 1,
             );
         }
@@ -603,6 +616,7 @@ impl PythonExtractor {
         producers: &mut Vec<(usize, CompactStr)>,
         consumers: &mut Vec<(usize, CompactStr)>,
         root: Node,
+        locals: &Locals,
         celery: &CeleryGate,
         waiting: &mut Vec<CelerySite>,
         brokered: bool,
@@ -647,8 +661,8 @@ impl PythonExtractor {
                         // import, or with an `@` (an email address), the string is no topic. A
                         // credential-shaped literal always passes, so the refusal counts it.
                         let generic = matches!(method, "send" | "publish");
-                        if let Some(topic) = Self::first_arg_value(args, source, "topic", root)
-                            .filter(|t| {
+                        if let Some(topic) =
+                            Self::first_arg_value(args, source, "topic", root, locals).filter(|t| {
                                 !generic
                                     || literal_is_credential(t)
                                     || (brokered && !t.contains('@'))
@@ -658,7 +672,7 @@ impl PythonExtractor {
                         }
                     }
                     "subscribe" => {
-                        for topic in Self::list_or_scalar_values(args, source, root) {
+                        for topic in Self::list_or_scalar_values(args, source, root, locals) {
                             consumers.push((enclosing, CompactStr::new(topic)));
                         }
                     }
@@ -668,7 +682,7 @@ impl PythonExtractor {
             "identifier" => {
                 if let Ok(name) = func.utf8_text(source) {
                     if name == "AIOKafkaConsumer" {
-                        for topic in Self::positional_string_values(args, source, root) {
+                        for topic in Self::positional_string_values(args, source, root, locals) {
                             consumers.push((enclosing, CompactStr::new(topic)));
                         }
                     }
@@ -778,7 +792,13 @@ impl PythonExtractor {
         Some(after_quote[..end].to_string())
     }
 
-    fn first_arg_value(args: Node, source: &[u8], kw_name: &str, root: Node) -> Option<String> {
+    fn first_arg_value(
+        args: Node,
+        source: &[u8],
+        kw_name: &str,
+        root: Node,
+        locals: &Locals,
+    ) -> Option<String> {
         let mut cursor = args.walk();
         let mut kw_val: Option<String> = None;
         for child in args.children(&mut cursor) {
@@ -793,18 +813,23 @@ impl PythonExtractor {
                         == Some(kw_name);
                     if matches_name {
                         if let Some(value) = child.child_by_field_name("value") {
-                            kw_val = Self::resolve_expr_to_string(value, source, root);
+                            kw_val = Self::resolve_expr_to_string(value, source, root, locals);
                         }
                     }
                 }
                 continue;
             }
-            return Self::resolve_expr_to_string(child, source, root);
+            return Self::resolve_expr_to_string(child, source, root, locals);
         }
         kw_val
     }
 
-    fn positional_string_values(args: Node, source: &[u8], root: Node) -> Vec<String> {
+    fn positional_string_values(
+        args: Node,
+        source: &[u8],
+        root: Node,
+        locals: &Locals,
+    ) -> Vec<String> {
         let mut out = Vec::new();
         let mut cursor = args.walk();
         for child in args.children(&mut cursor) {
@@ -814,14 +839,19 @@ impl PythonExtractor {
             if child.kind() == "keyword_argument" {
                 break;
             }
-            if let Some(val) = Self::resolve_expr_to_string(child, source, root) {
+            if let Some(val) = Self::resolve_expr_to_string(child, source, root, locals) {
                 out.push(val);
             }
         }
         out
     }
 
-    fn list_or_scalar_values(args: Node, source: &[u8], root: Node) -> Vec<String> {
+    fn list_or_scalar_values(
+        args: Node,
+        source: &[u8],
+        root: Node,
+        locals: &Locals,
+    ) -> Vec<String> {
         let mut cursor = args.walk();
         let Some(mut first) = args
             .children(&mut cursor)
@@ -832,9 +862,13 @@ impl PythonExtractor {
         // `subscribe(TOPICS)` with `TOPICS = [...]` at module level.
         if first.kind() == "identifier" {
             let name = first.utf8_text(source).unwrap_or_default();
-            if let Some(list) = Self::assigned_values(root, source, name)
-                .into_iter()
-                .find(|r| matches!(r.kind(), "list" | "tuple"))
+            if let Some(list) = Some(name)
+                .filter(|n| !locals.contains_key(*n))
+                .and_then(|n| {
+                    Self::assigned_values(root, source, n)
+                        .into_iter()
+                        .find(|r| matches!(r.kind(), "list" | "tuple"))
+                })
             {
                 first = list;
             }
@@ -845,10 +879,10 @@ impl PythonExtractor {
             first
                 .children(&mut inner_cursor)
                 .filter(|c| c.is_named())
-                .filter_map(|c| Self::resolve_expr_to_string(c, source, root))
+                .filter_map(|c| Self::resolve_expr_to_string(c, source, root, locals))
                 .collect()
         } else {
-            Self::resolve_expr_to_string(first, source, root)
+            Self::resolve_expr_to_string(first, source, root, locals)
                 .into_iter()
                 .collect()
         }
@@ -894,17 +928,26 @@ impl PythonExtractor {
         }
     }
 
-    fn resolve_expr_to_string(node: Node, source: &[u8], root: Node) -> Option<String> {
+    fn resolve_expr_to_string(
+        node: Node,
+        source: &[u8],
+        root: Node,
+        locals: &Locals,
+    ) -> Option<String> {
         if node.kind() == "string" {
             return Self::string_literal_value(node, source);
         }
         if let Some(reference) =
-            Self::config_value(node, source).or_else(|| Self::ini_value(node, source, root))
+            Self::config_value(node, source).or_else(|| Self::ini_value(node, source, root, locals))
         {
             return Some(reference);
         }
         if node.kind() == "identifier" || node.kind() == "attribute" {
             let var_name = node.utf8_text(source).ok()?.trim();
+            // A name the function binds is that binding or nothing, never the module's value.
+            if let Some(local) = locals.get(var_name) {
+                return local.clone();
+            }
             if let Some(val) = Self::find_assignment_in_root(root, source, var_name) {
                 return Some(val);
             }
@@ -942,7 +985,8 @@ impl PythonExtractor {
                 if right.kind() == "string" {
                     return Self::string_literal_value(right, source);
                 }
-                Self::config_value(right, source).or_else(|| Self::ini_value(right, source, root))
+                Self::config_value(right, source)
+                    .or_else(|| Self::ini_value(right, source, root, &Locals::new()))
             })
     }
 
@@ -952,7 +996,7 @@ impl PythonExtractor {
     /// the INI files resolve. A dict literal, a data constructor (`dict`, `json.loads`,
     /// `defaultdict`), a parameter or an import is no config object: nothing is read. The option
     /// name is lowercased as `configparser` does.
-    fn ini_value(node: Node, source: &[u8], root: Node) -> Option<String> {
+    fn ini_value(node: Node, source: &[u8], root: Node, locals: &Locals) -> Option<String> {
         let string_key =
             |n: Node| (n.kind() == "string").then(|| Self::string_literal_value(n, source))?;
         if node.kind() != "subscript" {
@@ -968,7 +1012,11 @@ impl PythonExtractor {
         if object.kind() != "identifier" {
             return None;
         }
-        let assigned = Self::assigned_values(root, source, object.utf8_text(source).ok()?);
+        let object_name = object.utf8_text(source).ok()?;
+        if locals.contains_key(object_name) {
+            return None;
+        }
+        let assigned = Self::assigned_values(root, source, object_name);
         let loader = |r: &Node| {
             let callee = r.child_by_field_name("function")?.utf8_text(source).ok()?;
             Self::is_config_loader(callee.rsplit('.').next()?).then_some(())
@@ -1004,6 +1052,122 @@ impl PythonExtractor {
             matches!(w.as_str(), "conf" | "cfg" | "settings" | "dynaconf")
                 || w.starts_with("config")
         })
+    }
+
+    /// The names bound by `target` (an identifier or a tuple / list / splat pattern of them; an
+    /// attribute or a subscript binds no name).
+    fn bound_names(target: Node, source: &[u8], out: &mut Vec<String>) {
+        let mut stack = vec![target];
+        while let Some(n) = stack.pop() {
+            match n.kind() {
+                "identifier" => out.extend(n.utf8_text(source).ok().map(str::to_string)),
+                "pattern_list"
+                | "tuple_pattern"
+                | "list_pattern"
+                | "list_splat_pattern"
+                | "dictionary_splat_pattern"
+                | "as_pattern_target" => {
+                    let mut cursor = n.walk();
+                    stack.extend(n.named_children(&mut cursor));
+                }
+                // The first child of `name: type` is the name; the rest is the annotation.
+                "typed_parameter" => stack.extend(n.named_child(0)),
+                "default_parameter" | "typed_default_parameter" => {
+                    stack.extend(n.child_by_field_name("name"))
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `outer` extended with the names `func` binds, one walk of its body (nested functions,
+    /// classes and lambdas are other scopes: a function gets its own walk when visited). A name
+    /// bound by a lone `NAME = "literal"` keeps that literal; any other binding, or a second one,
+    /// leaves it `None` (unresolved is better than the module's value). `global NAME` leaves the
+    /// module name visible, `nonlocal NAME` the enclosing function's.
+    fn function_locals(func: Node, source: &[u8], outer: &Locals) -> Locals {
+        let mut own: Locals = HashMap::new();
+        let mut shared: Vec<String> = Vec::new();
+        let mut names = Vec::new();
+        let mut bind = |names: &mut Vec<String>, literal: Option<String>| {
+            for name in names.drain(..) {
+                let literal = if own.contains_key(&name) {
+                    None
+                } else {
+                    literal.clone()
+                };
+                own.insert(name, literal);
+            }
+        };
+        if let Some(params) = func.child_by_field_name("parameters") {
+            let mut cursor = params.walk();
+            for param in params.named_children(&mut cursor) {
+                Self::bound_names(param, source, &mut names);
+            }
+            bind(&mut names, None);
+        }
+        let mut stack: Vec<Node> = func.child_by_field_name("body").into_iter().collect();
+        while let Some(n) = stack.pop() {
+            match n.kind() {
+                "function_definition" | "class_definition" => {
+                    if let Some(name) = n.child_by_field_name("name") {
+                        Self::bound_names(name, source, &mut names);
+                        bind(&mut names, None);
+                    }
+                    continue;
+                }
+                "lambda" => continue,
+                "global_statement" | "nonlocal_statement" => {
+                    let mut cursor = n.walk();
+                    for id in n.named_children(&mut cursor) {
+                        Self::bound_names(id, source, &mut shared);
+                    }
+                }
+                "assignment" | "augmented_assignment" => {
+                    if let Some(left) = n.child_by_field_name("left") {
+                        Self::bound_names(left, source, &mut names);
+                        let literal = (n.kind() == "assignment" && left.kind() == "identifier")
+                            .then(|| n.child_by_field_name("right"))
+                            .flatten()
+                            .filter(|r| r.kind() == "string")
+                            .and_then(|r| Self::string_literal_value(r, source));
+                        bind(&mut names, literal);
+                    }
+                }
+                "for_statement" | "named_expression" => {
+                    let target = n.child_by_field_name(if n.kind() == "for_statement" {
+                        "left"
+                    } else {
+                        "name"
+                    });
+                    if let Some(target) = target {
+                        Self::bound_names(target, source, &mut names);
+                        bind(&mut names, None);
+                    }
+                }
+                // `with open() as f` / `except E as e`: the alias is the `as_pattern_target`.
+                "as_pattern" => {
+                    let mut cursor = n.walk();
+                    for alias in n
+                        .children(&mut cursor)
+                        .filter(|c| c.kind() == "as_pattern_target")
+                    {
+                        Self::bound_names(alias, source, &mut names);
+                    }
+                    bind(&mut names, None);
+                }
+                _ => {}
+            }
+            let mut cursor = n.walk();
+            stack.extend(n.named_children(&mut cursor));
+        }
+        let mut out = outer.clone();
+        for name in &shared {
+            out.remove(name);
+            own.remove(name);
+        }
+        out.extend(own);
+        out
     }
 
     fn string_literal_value(node: Node, source: &[u8]) -> Option<String> {

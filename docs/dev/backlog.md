@@ -61,8 +61,8 @@ self-update and no update check, so an 8.0.1 install never learns that 1.0.0 exi
 - `java_topics.rs`: a block-scoped local that shadows a field is read as the field (`:338-344`, false topic); a `@Value`
   field read inside an anonymous class in a field initializer is not found; `dead_letter_topics` stops at 4,096 nodes
   without a counter (#197 review).
-- Python topics (#196 review): a function-local rebinding still reads the module value; a yaml/json config loader is not
-  read; a camelCase yaml key read via the loader stays unresolved.
+- Python topics (#196 review): a yaml/json config loader is not read (only `configparser` INI mappings are). A lambda or
+  comprehension variable, and a local import, still do not shadow a module name.
 - Recall: framework pattern packs detected from manifests: Eventuate Tram (L03, 52), Debezium, SmallRye, Pulsar,
   Camel (L13, 30), Kafka Streams rest (L02, 23), Dapr (L10, 21), Wolverine (L09, 14).
 - `doctor` suggests patterns for messaging-looking code nothing matched.

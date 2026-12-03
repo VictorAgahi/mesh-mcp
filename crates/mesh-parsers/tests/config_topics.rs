@@ -225,6 +225,103 @@ fn python_config_mapping_gate_lowercases_options_and_rejects_data_constructors()
 }
 
 #[test]
+fn python_local_binding_shadows_the_module_topic() {
+    let fi = index(
+        "svc/shadow.py",
+        "from confluent_kafka import Producer, Consumer\n\
+         TOPIC = 'mod-a'\n\
+         CFG = load_config('x.ini')\n\
+         OTHER = 'mod-other'\n\
+         TOPICS = ['mod-l1', 'mod-l2']\n\
+         def literal():\n\
+         \x20   TOPIC = 'loc-b'\n\
+         \x20   Producer({}).produce(TOPIC, b'x')\n\
+         def computed():\n\
+         \x20   TOPIC = build_name()\n\
+         \x20   Producer({}).produce(TOPIC, b'x')\n\
+         def twice(flag):\n\
+         \x20   if flag:\n\
+         \x20       TOPIC = 'loc-x'\n\
+         \x20   else:\n\
+         \x20       TOPIC = 'loc-y'\n\
+         \x20   Producer({}).produce(TOPIC, b'x')\n\
+         def param(TOPIC):\n\
+         \x20   Producer({}).produce(TOPIC, b'x')\n\
+         def loop(names):\n\
+         \x20   for TOPIC in names:\n\
+         \x20       Producer({}).produce(TOPIC, b'x')\n\
+         def cfg_local():\n\
+         \x20   CFG = {'t': {'k': 'v'}}\n\
+         \x20   Producer({}).produce(CFG['t']['k'], b'x')\n\
+         def list_local():\n\
+         \x20   TOPICS = load_names()\n\
+         \x20   Consumer({}).subscribe(TOPICS)\n\
+         def closure():\n\
+         \x20   TOPIC = 'clo-c'\n\
+         \x20   def inner():\n\
+         \x20       Producer({}).produce(TOPIC, b'x')\n\
+         \x20   inner()\n\
+         def global_write():\n\
+         \x20   global TOPIC\n\
+         \x20   Producer({}).produce(TOPIC, b'x')\n\
+         def untouched():\n\
+         \x20   other = 'unrelated'\n\
+         \x20   Producer({}).produce(OTHER, b'x')\n\
+         \x20   Consumer({}).subscribe(TOPICS)\n",
+    );
+    assert_eq!(
+        recorded(&fi),
+        vec![
+            c("mod-l1"),
+            c("mod-l2"),
+            p("clo-c"),
+            p("loc-b"),
+            p("mod-a"),
+            p("mod-other"),
+        ]
+    );
+}
+
+/// Hostile shapes stay linear: one huge function with thousands of sites and a file of
+/// thousands of small functions, each under a time bound and under the 384 KB file cap.
+#[test]
+fn python_local_binding_scan_is_linear_on_hostile_files() {
+    let head = "from confluent_kafka import Producer\nTOPIC = 'mod-a'\n";
+    let mut big = format!("{head}def huge():\n    TOPIC = 'loc-b'\n    p = Producer({{}})\n");
+    while big.len() < 370_000 {
+        big.push_str("    p.produce(TOPIC, b'x')\n    x = 1\n    y = 2\n");
+    }
+    let started = std::time::Instant::now();
+    let fi = index("svc/huge.py", &big);
+    let took = started.elapsed();
+    assert!(!fi.producers.is_empty());
+    assert!(fi.producers.iter().all(|(_, t)| t.as_str() == "loc-b"));
+    assert!(took.as_secs() < 30, "one huge function took {took:?}");
+
+    let mut many = String::from(head);
+    let mut i = 0;
+    while many.len() < 370_000 {
+        let name = if i % 2 == 0 { "TOPIC" } else { "other" };
+        many.push_str(&format!(
+            "def f{i}(a, b):\n    {name} = 'loc{i}'\n    Producer({{}}).produce(TOPIC, b'x')\n"
+        ));
+        i += 1;
+    }
+    let started = std::time::Instant::now();
+    let fi = index("svc/many.py", &many);
+    let took = started.elapsed();
+    let topics: std::collections::BTreeSet<&str> =
+        fi.producers.iter().map(|(_, t)| t.as_str()).collect();
+    assert!(
+        topics.contains("loc0") && topics.contains("mod-a"),
+        "{}",
+        topics.len()
+    );
+    assert!(!topics.contains("loc1"));
+    assert!(took.as_secs() < 30, "many functions took {took:?}");
+}
+
+#[test]
 fn java_value_injected_fields_and_listener_placeholders_are_recorded() {
     let fi = index(
         "src/Svc.java",
