@@ -366,7 +366,8 @@ async fn only_the_first_page_carries_the_section() {
     )
     .await;
     assert!(second.contains("More rows"), "{second}");
-    assert!(!second.contains("message-like"), "{second}");
+    assert!(!second.contains(SECTION), "{second}");
+    assert!(!second.contains("unbound message-like calls"), "{second}");
 }
 
 #[tokio::test]
@@ -408,4 +409,14 @@ async fn a_trace_flow_page_with_the_section_stays_within_the_page_budget() {
     assert!(text.contains("More hops"), "{text}");
     assert!(text.contains(SECTION), "{text}");
     assert!(text.len() <= 5000, "{}", text.len());
+    // A later page does not repeat it.
+    let later = call(
+        &state,
+        "trace_flow",
+        json!({ "target": "order.created", "entry_kind": "topic", "direction": "reverse", "fan_out": 50, "offset": 5 }),
+    )
+    .await;
+    assert!(later.contains("Hop"), "{later}");
+    assert!(!later.contains(SECTION), "{later}");
+    assert!(!later.contains("unbound message-like calls"), "{later}");
 }
