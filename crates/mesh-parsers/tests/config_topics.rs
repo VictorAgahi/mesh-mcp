@@ -291,43 +291,189 @@ fn python_local_binding_shadows_the_module_topic() {
     );
 }
 
-/// Hostile shapes stay linear: one huge function with thousands of sites and a file of
-/// thousands of small functions, each under a time bound and under the 384 KB file cap.
-#[test]
-fn python_local_binding_scan_is_linear_on_hostile_files() {
-    let head = "from confluent_kafka import Producer\nTOPIC = 'mod-a'\n";
-    let mut big = format!("{head}def huge():\n    TOPIC = 'loc-b'\n    p = Producer({{}})\n");
-    while big.len() < 370_000 {
-        big.push_str("    p.produce(TOPIC, b'x')\n    x = 1\n    y = 2\n");
+/// CPU seconds of this thread (wall time is useless on a loaded machine; elsewhere wall time).
+fn cpu_seconds() -> f64 {
+    #[cfg(unix)]
+    {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid out-pointer for the whole call.
+        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0 {
+            return ts.tv_sec as f64 + ts.tv_nsec as f64 * 1e-9;
+        }
     }
-    let started = std::time::Instant::now();
-    let fi = index("svc/huge.py", &big);
-    let took = started.elapsed();
-    assert!(!fi.producers.is_empty());
-    assert!(fi.producers.iter().all(|(_, t)| t.as_str() == "loc-b"));
-    assert!(took.as_secs() < 30, "one huge function took {took:?}");
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
 
-    let mut many = String::from(head);
-    let mut i = 0;
-    while many.len() < 370_000 {
-        let name = if i % 2 == 0 { "TOPIC" } else { "other" };
-        many.push_str(&format!(
-            "def f{i}(a, b):\n    {name} = 'loc{i}'\n    Producer({{}}).produce(TOPIC, b'x')\n"
-        ));
-        i += 1;
+/// CPU seconds `index` takes on the file `make(n)` builds, best of two.
+fn index_seconds(make: &dyn Fn(usize) -> String, n: usize) -> (f64, FileIndex) {
+    let code = make(n);
+    assert!(
+        code.len() < 384 * 1024,
+        "{} bytes is over the file cap",
+        code.len()
+    );
+    let mut best = f64::MAX;
+    let mut last = None;
+    for _ in 0..2 {
+        let started = cpu_seconds();
+        let fi = index("svc/hostile.py", &code);
+        best = best.min(cpu_seconds() - started);
+        last = Some(fi);
     }
-    let started = std::time::Instant::now();
-    let fi = index("svc/many.py", &many);
-    let took = started.elapsed();
+    (best, last.unwrap())
+}
+
+/// Doubling a hostile input must cost less than three times as much (a quadratic walk costs four).
+fn assert_scales_linearly(make: &dyn Fn(usize) -> String, n: usize) -> FileIndex {
+    let (small, _) = index_seconds(make, n);
+    let (large, fi) = index_seconds(make, 2 * n);
+    assert!(
+        large < 3.0 * small.max(0.05),
+        "n={n}: {small:.3}s, n={}: {large:.3}s",
+        2 * n
+    );
+    fi
+}
+
+const HOSTILE_HEAD: &str = "from confluent_kafka import Producer\nTOPIC = 'mod-a'\n";
+
+/// Hostile shapes under the 384 KB file cap: the cost of the scope walk grows linearly. One
+/// function with thousands of sites, one with thousands of bindings and thousands of nested
+/// functions, thousands of small functions, and thousands of module assignments read by name.
+#[test]
+fn python_scope_walk_scales_linearly_on_hostile_files() {
+    // One huge function: every site reads its single local.
+    let fi = assert_scales_linearly(
+        &|n| {
+            let mut s =
+                format!("{HOSTILE_HEAD}def huge():\n    TOPIC = 'loc-b'\n    p = Producer({{}})\n");
+            s.extend((0..n).map(|_| "    p.produce(TOPIC, b'x')\n    x = 1\n    y = 2\n"));
+            s
+        },
+        1500,
+    );
+    assert!(!fi.producers.is_empty() && fi.producers.iter().all(|(_, t)| t.as_str() == "loc-b"));
+
+    // n locals, then n nested functions: nesting must not copy the enclosing bindings.
+    let fi = assert_scales_linearly(
+        &|n| {
+            let mut s = format!("{HOSTILE_HEAD}def outer():\n");
+            s.extend((0..n).map(|k| format!("    v{k} = 'x'\n")));
+            s.extend((0..n).map(|k| format!("    def g{k}(): pass\n")));
+            s.push_str("    Producer({}).produce(TOPIC, b'x')\n");
+            s
+        },
+        2000,
+    );
+    assert_eq!(recorded(&fi), vec![p("mod-a")]);
+
+    // Many small functions, half of them shadowing the module name.
+    let fi = assert_scales_linearly(
+        &|n| {
+            let mut s = String::from(HOSTILE_HEAD);
+            for i in 0..n {
+                let name = if i % 2 == 0 { "TOPIC" } else { "other" };
+                s.push_str(&format!(
+                    "def f{i}(a, b):\n    {name} = 'loc{i}'\n    Producer({{}}).produce(TOPIC, b'x')\n"
+                ));
+            }
+            s
+        },
+        800,
+    );
     let topics: std::collections::BTreeSet<&str> =
         fi.producers.iter().map(|(_, t)| t.as_str()).collect();
-    assert!(
-        topics.contains("loc0") && topics.contains("mod-a"),
-        "{}",
-        topics.len()
+    assert!(topics.contains("mod-a") && !topics.contains("loc1"));
+
+    // Many module-level assignments, each site reading one of them by name.
+    assert_scales_linearly(
+        &|n| {
+            let mut s = String::from(HOSTILE_HEAD);
+            s.extend((0..n).map(|k| format!("T{k} = 'topic-{k}'\n")));
+            s.push_str("def send():\n    p = Producer({})\n");
+            s.extend((0..n).map(|k| format!("    p.produce(T{k}, b'x')\n")));
+            s
+        },
+        1500,
     );
-    assert!(!topics.contains("loc1"));
-    assert!(took.as_secs() < 30, "many functions took {took:?}");
+}
+
+/// A local string names a topic only where one is named (a `topic=` keyword, a second argument,
+/// a claimed client, `subscribe`): `send(msg)` sends `msg`. The value must be one name-shaped
+/// token, and neither the local nor the module constant may be credential-named.
+#[test]
+fn python_local_literals_are_topics_only_where_a_topic_is_named() {
+    let token_name = ["api", "_token"].concat();
+    let token_value = ["tok", "-", "abc123"].concat();
+    let module_secret = ["SECRET", "_NAME"].concat();
+    let code = format!(
+        "from confluent_kafka import Producer, Consumer\n\
+         {module_secret} = 'sec-mod'\n\
+         TRIPLE = \"\"\"mod-trip\"\"\"\n\
+         def payload_send(ws):\n\
+         \x20   msg = 'hello'\n\
+         \x20   ws.send(msg)\n\
+         def payload_data(ws):\n\
+         \x20   data = 'ping'\n\
+         \x20   ws.send(data)\n\
+         def payload_publish(bus):\n\
+         \x20   event = 'user_created'\n\
+         \x20   bus.publish(event)\n\
+         def payload_sql(x):\n\
+         \x20   sql = 'SELECT 1'\n\
+         \x20   x.produce(sql)\n\
+         def spaced(x):\n\
+         \x20   t = 'has space'\n\
+         \x20   x.produce(t, b'v')\n\
+         def two_args(x):\n\
+         \x20   t = 'orders-out'\n\
+         \x20   x.produce(t, b'v')\n\
+         def keyword(x):\n\
+         \x20   t = 'kw-topic'\n\
+         \x20   x.send(topic=t)\n\
+         def claimed():\n\
+         \x20   pr = Producer({{}})\n\
+         \x20   t = 'claimed-one'\n\
+         \x20   pr.send(t)\n\
+         def listen(c):\n\
+         \x20   t = 'sub-topic'\n\
+         \x20   c.subscribe(t)\n\
+         def credential(ws):\n\
+         \x20   {token_name} = '{token_value}'\n\
+         \x20   ws.send({token_name}, b'v')\n\
+         def module_credential(ws):\n\
+         \x20   ws.send({module_secret}, b'v')\n\
+         def triple(x):\n\
+         \x20   t = \"\"\"trip\"\"\"\n\
+         \x20   x.produce(t, b'v')\n\
+         def module_triple(x):\n\
+         \x20   x.produce(TRIPLE, b'v')\n\
+         def unpacked(g, x):\n\
+         \x20   TOPIC = 'unp'\n\
+         \x20   with g() as (TOPIC, other):\n\
+         \x20       x.produce(TOPIC, b'v')\n"
+    );
+    let fi = index("svc/payload.py", &code);
+    assert_eq!(
+        recorded(&fi),
+        vec![
+            c("sub-topic"),
+            p("claimed-one"),
+            p("kw-topic"),
+            p("mod-trip"),
+            p("orders-out"),
+            p("trip"),
+        ],
+        "{:?}",
+        recorded(&fi)
+    );
+    // The canary never reaches the index, whatever the role.
+    assert!(!format!("{:?}", fi.producers).contains(&token_value));
 }
 
 #[test]

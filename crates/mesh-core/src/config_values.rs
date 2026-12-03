@@ -162,6 +162,7 @@ impl ConfigValues {
         let failed_dirs: HashSet<&Path> = self.failed.iter().filter_map(|p| p.parent()).collect();
         let mut origins: HashMap<CompactStr, Vec<(std::sync::Arc<Path>, CompactStr, bool)>> =
             HashMap::new();
+        let mut folded: Vec<(CompactStr, std::sync::Arc<Path>, CompactStr, bool)> = Vec::new();
         for (path, entries) in &self.by_file {
             let sibling_failed = path.parent().is_some_and(|d| failed_dirs.contains(d));
             let file: std::sync::Arc<Path> = std::sync::Arc::from(path.as_path());
@@ -174,28 +175,29 @@ impl ConfigValues {
                 let weak = e.weak || sibling_failed;
                 // `configparser` lowercases an option name, so a Python read of
                 // `CFG['sec']['inTopic']` is the key `sec.intopic`: a camelCase key is also
-                // known under its lowercased last segment.
-                let folded = e
+                // known under its lowercased last segment, below.
+                if let Some((head, last)) = e
                     .key
                     .rsplit_once('.')
                     .filter(|(_, last)| last.bytes().any(|b| b.is_ascii_uppercase()))
-                    .map(|(head, last)| {
-                        CompactStr::new(format!("{head}.{}", last.to_ascii_lowercase()))
-                    });
-                for key in std::iter::once(&e.key).chain(&folded) {
-                    origins.entry(key.clone()).or_default().push((
-                        file.clone(),
-                        e.value.clone(),
-                        weak,
-                    ));
-                    let slot = self.index.entry(key.clone()).or_default();
-                    match slot.iter_mut().find(|(v, _)| *v == e.value) {
-                        // The same value from a strong file is a strong value.
-                        Some((_, w)) => *w &= weak,
-                        None => slot.push((e.value.clone(), weak)),
-                    }
+                {
+                    let key = CompactStr::new(format!("{head}.{}", last.to_ascii_lowercase()));
+                    folded.push((key, file.clone(), e.value.clone(), weak));
                 }
+                origins.entry(e.key.clone()).or_default().push((
+                    file.clone(),
+                    e.value.clone(),
+                    weak,
+                ));
+                Self::index_value(&mut self.index, &e.key, &e.value, weak);
             }
+        }
+        // The folded key only fills a hole: an entry written under that exact key (a template
+        // too) is what the key meant before, and keeps meaning it alone.
+        folded.retain(|(key, ..)| !origins.contains_key(key));
+        for (key, file, value, weak) in folded {
+            Self::index_value(&mut self.index, &key, &value, weak);
+            origins.entry(key).or_default().push((file, value, weak));
         }
         self.scoped = origins
             .into_iter()
@@ -402,6 +404,20 @@ impl ConfigValues {
             s.push_str(rest);
         }
         Some(acc)
+    }
+
+    /// Records `value` (weak or not) under `key`; the same value from a strong file is strong.
+    fn index_value(
+        index: &mut HashMap<CompactStr, Vec<(CompactStr, bool)>>,
+        key: &CompactStr,
+        value: &CompactStr,
+        weak: bool,
+    ) {
+        let slot = index.entry(key.clone()).or_default();
+        match slot.iter_mut().find(|(v, _)| v == value) {
+            Some((_, w)) => *w &= weak,
+            None => slot.push((value.clone(), weak)),
+        }
     }
 
     /// The candidates of one `key` / `key:default` placeholder body. The work budget and the
@@ -1180,6 +1196,79 @@ fn unquote(s: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(key: &str, value: &str, weak: bool) -> ConfigEntry {
+        ConfigEntry {
+            key: key.into(),
+            value: value.into(),
+            weak,
+        }
+    }
+
+    fn resolved_topics(
+        files: &[(&str, Vec<ConfigEntry>)],
+        placeholder: &str,
+    ) -> Vec<(String, bool)> {
+        let mut values = ConfigValues::default();
+        for (path, entries) in files {
+            values.set_file(Path::new(path), entries.clone());
+        }
+        values.rebuild();
+        values
+            .resolve(placeholder)
+            .map(|r| r.topics)
+            .unwrap_or_default()
+    }
+
+    /// A camelCase key is also known under its lowercased last segment (the key a Python
+    /// `configparser` read records), but only where nothing is written under that exact key.
+    #[test]
+    fn a_camel_case_key_fills_the_lowercased_key_only_where_it_is_free() {
+        let pair = |v: &str, w: bool| (v.to_string(), w);
+        // Free: the camelCase value answers.
+        assert_eq!(
+            resolved_topics(
+                &[(
+                    "/a/application.yml",
+                    vec![entry("a.inTopic", "camel", false)]
+                )],
+                "${a.intopic}"
+            ),
+            vec![pair("camel", false)]
+        );
+        // The exact key exists: it alone answers, still exact.
+        let both = vec![
+            entry("a.intopic", "exact", false),
+            entry("a.inTopic", "camel", false),
+        ];
+        assert_eq!(
+            resolved_topics(&[("/a/application.yml", both)], "${a.intopic}"),
+            vec![pair("exact", false)]
+        );
+        // A weak exact template is not displaced by a strong camelCase value either.
+        let files = [
+            ("/a/.env.example", vec![entry("a.intopic", "tmpl", true)]),
+            (
+                "/a/application.yml",
+                vec![entry("a.inTopic", "camel", false)],
+            ),
+        ];
+        assert_eq!(
+            resolved_topics(&files, "${a.intopic}"),
+            vec![pair("tmpl", true)]
+        );
+        // The camelCase key itself still resolves as written.
+        assert_eq!(
+            resolved_topics(
+                &[(
+                    "/a/application.yml",
+                    vec![entry("a.inTopic", "camel", false)]
+                )],
+                "${a.inTopic}"
+            ),
+            vec![pair("camel", false)]
+        );
+    }
 
     /// An INI file (Python `configparser`) is read as `section.key`: comments, continuation
     /// lines, `:` delimiters, a BOM, a header with a trailing comment or indented, lowercased
