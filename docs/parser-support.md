@@ -575,7 +575,7 @@ listener annotations sit on their method.
 
 Bounds: at most 2,000 sites per file (`MAX_JVM_BROKER_SITES_PER_FILE`) and 16,384 declared names; a
 file over a bound is counted in `IndexHealth::files_jvm_brokers_capped` and listed by `mesh-mcp doctor`
-(a warning). A method of a file with a `DeadLetterPublishingRecoverer` whose destination search
+(a warning). A method that names a `DeadLetterPublishingRecoverer` and whose destination search
 visits 4,096 nodes without finishing counts the file there too. The walk is iterative, a search of one argument or initializer visits at most 256 nodes
 and a `getTopic()` chain is followed 4 links, so a hostile file costs a bounded pass whatever it nests.
 

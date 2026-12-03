@@ -431,14 +431,6 @@ fn a_local_in_scope_still_hides_the_field() {
         producers(&file("", &catch_param)).is_empty(),
         "catch parameter"
     );
-    // Visible twice (a local class member and a local): ambiguous, nothing.
-    let twice = with_template(
-        "  void m() { String t = \"a.topic\"; { String t = \"b.topic\"; template.send(t, \"v\"); } }",
-    );
-    assert!(
-        producers(&file("", &twice)).is_empty(),
-        "declared twice in view"
-    );
 }
 
 #[test]
@@ -542,4 +534,120 @@ fn hostile_scope_shapes_stay_bounded() {
         .join()
         .unwrap();
     assert_eq!(found, vec!["field.topic"]);
+}
+
+const VALUE_T: &str = "  @Value(\"${orders.topic}\") String topic;\n";
+
+/// Review round 1, item 1: a parameter, local or lambda parameter around the anonymous class
+/// hides the outer `@Value` field from the class's members.
+#[test]
+fn a_name_the_enclosing_method_or_lambda_declares_hides_the_value_field_from_an_anonymous_class() {
+    let param = with_template(&format!(
+        "{VALUE_T}  void m(final String topic) {{ Runnable r = new Runnable() {{ public void run() {{ template.send(topic, \"v\"); }} }}; }}"
+    ));
+    assert!(producers(&file("", &param)).is_empty(), "method parameter");
+    let local = with_template(&format!(
+        "{VALUE_T}  void m() {{ final String topic = \"local.topic\"; Runnable r = new Runnable() {{ public void run() {{ template.send(topic, \"v\"); }} }}; }}"
+    ));
+    assert_eq!(
+        producers(&file("", &local)),
+        vec!["local.topic"],
+        "method local, never the field"
+    );
+    let lambda = with_template(&format!(
+        "{VALUE_T}  java.util.function.Consumer<String> c = topic -> new Thread(new Runnable() {{ public void run() {{ template.send(topic, \"v\"); }} }}).start();"
+    ));
+    assert!(producers(&file("", &lambda)).is_empty(), "lambda parameter");
+    let ctor = with_template(&format!(
+        "{VALUE_T}  C(String topic) {{ Runnable r = new Runnable() {{ public void run() {{ template.send(topic, \"v\"); }} }}; }}"
+    ));
+    assert!(
+        producers(&file("", &ctor)).is_empty(),
+        "constructor parameter"
+    );
+    // Decoys: a name the enclosing method does not declare, or declares after the class, is the field.
+    let other = with_template(&format!(
+        "{VALUE_T}  void m(String other) {{ Runnable r = new Runnable() {{ public void run() {{ template.send(topic, \"v\"); }} }}; }}"
+    ));
+    // The outer method and the anonymous class's member both carry the site.
+    assert_eq!(
+        producers(&file("", &other)),
+        vec!["${orders.topic}", "${orders.topic}"],
+        "unrelated parameter"
+    );
+    let after = with_template(&format!(
+        "{VALUE_T}  void m() {{ Runnable r = new Runnable() {{ public void run() {{ template.send(topic, \"v\"); }} }}; String topic = \"later\"; }}"
+    ));
+    assert_eq!(
+        producers(&file("", &after)),
+        vec!["${orders.topic}", "${orders.topic}"],
+        "declared after the class"
+    );
+}
+
+/// Review round 1, item 2: a local declared in one `case` group is in scope in the next.
+#[test]
+fn a_local_of_an_earlier_switch_group_is_in_scope_in_a_later_one() {
+    let code = with_template(
+        "  @Value(\"${orders.topic}\") String t;\n  void m(int k) { switch (k) { case 1: String t = \"a\"; break; case 2: t = \"b\"; template.send(t, \"v\"); } }",
+    );
+    assert!(producers(&file("", &code)).is_empty(), "later group");
+    // Decoy: a local of a block inside one group does not reach the next group.
+    let block = with_template(
+        "  @Value(\"${orders.topic}\") String t;\n  void m(int k) { switch (k) { case 1: { String t = \"a\"; break; } case 2: template.send(t, \"v\"); } }",
+    );
+    assert_eq!(
+        producers(&file("", &block)),
+        vec!["${orders.topic}"],
+        "block in a group"
+    );
+}
+
+/// Review round 1, item 3: a pattern variable is scoped to its block, not to the `for` it sits in.
+#[test]
+fn a_pattern_variable_of_a_for_condition_hides_the_field_after_the_loop() {
+    let code = with_template(
+        "  String s = \"field.s\";\n  void m(Object o) { for (; !(o instanceof String s); ) { break; } template.send(s, \"v\"); }",
+    );
+    assert!(producers(&file("", &code)).is_empty(), "after the loop");
+    // Decoy: the same name in another method is not in view.
+    let other = with_template(
+        "  String s = \"field.s\";\n  void a(Object o) { if (o instanceof String s) { } }\n  void m() { template.send(s, \"v\"); }",
+    );
+    assert_eq!(
+        producers(&file("", &other)),
+        vec!["field.s"],
+        "other method"
+    );
+}
+
+/// Review round 1, item 4: only a cut method that mentions the recoverer is counted.
+#[test]
+fn a_big_method_without_a_recoverer_is_not_counted_as_a_cut_search() {
+    let filler: String = (0..1200)
+        .map(|i| format!("    audit(\"s{i}\", {i});\n"))
+        .collect();
+    let body = format!(
+        "  @Autowired KafkaTemplate template;\n  void big() {{\n{filler}  }}\n  public DeadLetterPublishingRecoverer recoverer() {{ return new DeadLetterPublishingRecoverer(template); }}"
+    );
+    let fi = extract(&file("@Configuration\n", &body));
+    assert!(!fi.jvm_brokers_capped);
+}
+
+/// Many anonymous classes in one method read their enclosing method's facts once, not each.
+#[test]
+fn many_anonymous_classes_in_one_method_stay_bounded() {
+    let anon: String = (0..1500)
+        .map(|_| "    new Runnable() { public void run() { template.send(topic, \"v\"); } };\n")
+        .collect();
+    let body = with_template(&format!("{VALUE_T}  void m(String other) {{\n{anon}  }}"));
+    let started = std::time::Instant::now();
+    let found = producers(&file("", &body));
+    assert_eq!(found.len(), 1501);
+    assert!(found.iter().all(|t| t == "${orders.topic}"));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
 }

@@ -851,8 +851,8 @@ impl IndexHealth {
             let _ = writeln!(
                 out,
                 "    {} file(s) cut by the JVM broker site cap (Java RabbitMQ / JMS / SQS / SNS / Redis / \
-                 NATS / Pub/Sub, Java and Kotlin Kafka Streams; docs/parser-support.md, section 3.7): \
-                 the sites past the cap are not registered",
+                 NATS / Pub/Sub, Java and Kotlin Kafka Streams, Java Kafka dead-letter destinations; \
+                 docs/parser-support.md, section 3.7): the sites past the cap are not registered",
                 self.files_jvm_brokers_capped
             );
         }

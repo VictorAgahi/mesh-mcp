@@ -1,6 +1,6 @@
-use super::java_topics::{annotation_names, ClassFacts, MethodFacts, TopicScope};
+use super::java_topics::{annotation_names, ClassFacts, Local, MethodFacts, TopicScope};
 use mesh_core::{CompactStr, ContractNode, FilePath, NodeKind, RepoId};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -20,6 +20,16 @@ type ExtractedRelations = (
 type ClassValueFields = HashMap<usize, HashMap<String, String>>;
 
 pub struct JavaExtractor;
+
+/// State shared by the Kafka topic reads of one file.
+#[derive(Default)]
+struct TopicRun<'t> {
+    /// A bounded dead-letter destination search stopped short.
+    walk_cut: Cell<bool>,
+    /// The facts of the methods, constructors and lambdas around an anonymous class, by node id:
+    /// computed once, not once per member of the class.
+    frames: RefCell<HashMap<usize, MethodFacts<'t>>>,
+}
 
 impl JavaExtractor {
     /// Test/ad-hoc entry point: parses `content` itself. Production indexing goes
@@ -82,7 +92,7 @@ impl JavaExtractor {
         // `new DeadLetterPublishingRecoverer(..)` of spring-kafka's `listener` package.
         let dead_letters = content.contains("DeadLetterPublishingRecoverer")
             && content.contains("org.springframework.kafka.listener");
-        let walk_cut = Cell::new(false);
+        let run = TopicRun::default();
         let mut class_facts = HashMap::new();
         if !kafka_sends.is_empty() || dead_letters {
             Self::collect_class_facts(root, source_bytes, &mut class_facts);
@@ -101,7 +111,7 @@ impl JavaExtractor {
             &class_facts,
             &kafka_sends,
             dead_letters,
-            &walk_cut,
+            &run,
             None,
             0,
         );
@@ -124,7 +134,10 @@ impl JavaExtractor {
             }
         }
 
-        ((nodes, dependencies, producers, rpc_calls), walk_cut.get())
+        (
+            (nodes, dependencies, producers, rpc_calls),
+            run.walk_cut.get(),
+        )
     }
 
     /// Walks the tree collecting `import_declaration` nodes into
@@ -236,7 +249,7 @@ impl JavaExtractor {
         class_facts: &HashMap<usize, ClassFacts<'t>>,
         sends: &HashSet<(usize, usize)>,
         dead_letters: bool,
-        walk_cut: &Cell<bool>,
+        run: &TopicRun<'t>,
     ) -> Vec<String> {
         if sends.is_empty() && !dead_letters {
             return Vec::new();
@@ -245,8 +258,8 @@ impl JavaExtractor {
         // In an anonymous class the outer class's `@Value` fields are still read, except the
         // names the anonymous class declares itself. shortcut: a field the anonymous class
         // inherits from its supertype is not seen, upgrade to a supertype lookup if that shows up.
-        let (outer, shadowed) = match class {
-            Some(c) => (Some(c), HashSet::new()),
+        let (outer, shadowed, frames) = match class {
+            Some(c) => (Some(c), HashSet::new(), Vec::new()),
             None => Self::outer_class_of_anonymous(decl, source),
         };
         let mut visible: HashMap<String, String> = outer
@@ -254,6 +267,19 @@ impl JavaExtractor {
             .cloned()
             .unwrap_or_default();
         visible.retain(|name, _| !shadowed.contains(name));
+        // A parameter, local or lambda parameter of the code around the anonymous class that is in
+        // view of it hides the field too (a method whose walk was cut hides all of them).
+        for frame in frames {
+            let mut cache = run.frames.borrow_mut();
+            let facts = cache
+                .entry(frame.id())
+                .or_insert_with(|| MethodFacts::of(frame, source));
+            if facts.capped() {
+                visible.clear();
+            } else {
+                visible.retain(|name, _| matches!(facts.local_at(name, decl), Local::None));
+            }
+        }
         let method = MethodFacts::of(decl, source);
         let scope = TopicScope {
             source,
@@ -264,7 +290,7 @@ impl JavaExtractor {
         let mut out: Vec<String> = Vec::new();
         out.extend(Self::kafka_producer_topic(decl, sends, &scope));
         if dead_letters {
-            out.extend(Self::dead_letter_topics(decl, &scope, walk_cut));
+            out.extend(Self::dead_letter_topics(decl, &scope, run));
         }
         out.sort();
         out.dedup();
@@ -306,12 +332,12 @@ impl JavaExtractor {
     /// resolver lambda), the topic read like a `send` topic. The one-argument form routes to
     /// `<topic>.DLT` of the failed record at runtime and names nothing here.
     ///
-    /// The walk visits at most `MAX_NODES` nodes; a method that is cut sets `walk_cut` (the file is
+    /// The walk visits at most `MAX_NODES` nodes; a method that names a recoverer and is cut sets `walk_cut` (the file is
     /// counted in `IndexHealth::files_jvm_brokers_capped`), it is never read as having no recoverer.
     fn dead_letter_topics<'t>(
         method: Node<'t>,
         scope: &TopicScope<'_, 't>,
-        walk_cut: &Cell<bool>,
+        run: &TopicRun<'t>,
     ) -> Vec<String> {
         const MAX_NODES: usize = 4096;
         let source = scope.source;
@@ -321,7 +347,7 @@ impl JavaExtractor {
         while let Some(n) = stack.pop() {
             seen += 1;
             if seen > MAX_NODES {
-                walk_cut.set(true);
+                Self::note_cut(method, source, run);
                 break;
             }
             if n.kind() == "object_creation_expression"
@@ -331,7 +357,7 @@ impl JavaExtractor {
                 while let Some(m) = inner.pop() {
                     seen += 1;
                     if seen > MAX_NODES {
-                        walk_cut.set(true);
+                        Self::note_cut(method, source, run);
                         break;
                     }
                     if m.id() != n.id()
@@ -353,6 +379,18 @@ impl JavaExtractor {
             stack.extend(children.into_iter().rev());
         }
         out
+    }
+
+    /// A search of `method` for recoverers stopped short: counted when the method names one at all
+    /// (a big method that does not is not a cut search).
+    fn note_cut(method: Node, source: &[u8], run: &TopicRun) {
+        const NAME: &[u8] = b"DeadLetterPublishingRecoverer";
+        let text = source
+            .get(method.start_byte()..method.end_byte())
+            .unwrap_or_default();
+        if text.windows(NAME.len()).any(|w| w == NAME) {
+            run.walk_cut.set(true);
+        }
     }
 
     /// The simple name of the class a `new` expression creates.
@@ -483,7 +521,7 @@ impl JavaExtractor {
         class_facts: &HashMap<usize, ClassFacts<'t>>,
         kafka_sends: &HashSet<(usize, usize)>,
         dead_letters: bool,
-        walk_cut: &Cell<bool>,
+        run: &TopicRun<'t>,
         enclosing_class_idx: Option<usize>,
         depth: usize,
     ) {
@@ -584,7 +622,7 @@ impl JavaExtractor {
                     class_facts,
                     kafka_sends,
                     dead_letters,
-                    walk_cut,
+                    run,
                 );
                 // A class whose stereotype is commented out is no bean: it has no sites.
                 let dead_class = (is_listener || !producer_topics.is_empty())
@@ -670,7 +708,7 @@ impl JavaExtractor {
                         class_facts,
                         kafka_sends,
                         dead_letters,
-                        walk_cut,
+                        run,
                     );
                     if !topics.is_empty() && !Self::in_disabled_bean(node, source) {
                         for topic in topics {
@@ -701,7 +739,7 @@ impl JavaExtractor {
                 class_facts,
                 kafka_sends,
                 dead_letters,
-                walk_cut,
+                run,
                 child_enclosing_class_idx,
                 depth + 1,
             );
@@ -809,22 +847,34 @@ impl JavaExtractor {
     }
 
     /// For a node inside an anonymous class body (`new T() { .. }`): the class declaration around
-    /// that body, and the names of the fields the anonymous class bodies in between declare. None
-    /// when no class declaration surrounds it, or an enum constant body does.
+    /// that body, the names of the fields the anonymous class bodies in between declare, and the
+    /// methods, constructors, lambdas and initializers in between (whose own names hide the outer
+    /// fields too). None when no class declaration surrounds it, or an enum constant body does.
     fn outer_class_of_anonymous<'t>(
         node: Node<'t>,
         source: &[u8],
-    ) -> (Option<Node<'t>>, HashSet<String>) {
+    ) -> (Option<Node<'t>>, HashSet<String>, Vec<Node<'t>>) {
         let mut shadowed = HashSet::new();
+        let mut frames = Vec::new();
         let mut cur = node.parent();
         while let Some(n) = cur {
             if matches!(n.kind(), "class_declaration" | "record_declaration") {
-                return (Some(n), shadowed);
+                return (Some(n), shadowed, frames);
+            }
+            if matches!(
+                n.kind(),
+                "method_declaration"
+                    | "constructor_declaration"
+                    | "lambda_expression"
+                    | "static_initializer"
+            ) || (n.kind() == "block" && n.parent().is_some_and(|p| p.kind() == "class_body"))
+            {
+                frames.push(n);
             }
             if n.kind() == "class_body" {
                 let owner = n.parent().map(|p| p.kind());
                 if owner == Some("enum_constant") {
-                    return (None, HashSet::new());
+                    return (None, HashSet::new(), Vec::new());
                 }
                 if owner != Some("object_creation_expression") {
                     cur = n.parent();
@@ -847,7 +897,7 @@ impl JavaExtractor {
             }
             cur = n.parent();
         }
-        (None, HashSet::new())
+        (None, HashSet::new(), Vec::new())
     }
 
     /// Fills `out` with [`Self::value_placeholder_fields`] of every class declaration's own

@@ -89,8 +89,18 @@ const SCOPE_KINDS: &[&str] = &[
     "catch_clause",
     "try_with_resources_statement",
     "switch_block",
-    "switch_block_statement_group",
     "switch_rule",
+];
+
+/// Nodes that bound a pattern variable (`o instanceof String s`, `case String s`): flow scoping
+/// can carry it past its statement, so it is taken as in view in the whole enclosing block.
+const PATTERN_SCOPE_KINDS: &[&str] = &[
+    "method_declaration",
+    "constructor_declaration",
+    "block",
+    "constructor_body",
+    "class_body",
+    "lambda_expression",
 ];
 
 /// The declarations of one name: scope node id -> (first byte the name is in view from, the
@@ -149,7 +159,15 @@ impl<'t> MethodFacts<'t> {
                        at: Node<'t>,
                        from_here: bool,
                        init: Option<Node<'t>>| {
-            let scope = scope_of(at);
+            let pattern = matches!(at.kind(), "instanceof_expression" | "type_pattern");
+            let scope = scope_of(
+                at,
+                if pattern {
+                    PATTERN_SCOPE_KINDS
+                } else {
+                    SCOPE_KINDS
+                },
+            );
             let from = if from_here {
                 at.start_byte()
             } else {
@@ -235,6 +253,11 @@ impl<'t> MethodFacts<'t> {
         facts
     }
 
+    /// The walk was cut: nothing is known about the names.
+    pub(super) fn capped(&self) -> bool {
+        self.capped
+    }
+
     /// The names the method declares anywhere (a bare one of them may not be a field of the class).
     pub(super) fn names(&self) -> HashSet<String> {
         self.decls.keys().cloned().collect()
@@ -267,9 +290,9 @@ impl<'t> MethodFacts<'t> {
 }
 
 /// The nearest node at or above `node` that bounds the visibility of a declaration.
-fn scope_of(node: Node) -> Node {
+fn scope_of<'t>(node: Node<'t>, kinds: &[&str]) -> Node<'t> {
     let mut cur = node;
-    while !SCOPE_KINDS.contains(&cur.kind()) {
+    while !kinds.contains(&cur.kind()) {
         match cur.parent() {
             Some(p) => cur = p,
             None => break,
