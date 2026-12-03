@@ -14,6 +14,7 @@ use crate::search_cache::SearchCache;
 use crate::types::RepoId;
 use crate::vfs::DifferentialVfs;
 use arc_swap::{ArcSwap, Guard};
+use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -55,6 +56,9 @@ pub struct MeshSnapshot {
     /// directories (or on two machines) fingerprints the same.
     /// Set by the indexer and re-stamped by `AppState::install_snapshot`.
     pub roots: Arc<[PathBuf]>,
+    /// The unbound message-like call scan (`mesh-server` `coverage_scan`), computed by the first
+    /// event query of this snapshot. Not content: `fingerprint()` ignores it.
+    pub derived: DerivedCell,
 }
 
 /// Checkout-independent identity of `path` for the canonical forms behind
@@ -156,6 +160,43 @@ impl MeshSnapshot {
             doc_sections: self.doc_index.section_count(),
             property_keys: self.property_registry.len(),
         }
+    }
+}
+
+/// One value a tool derives from its snapshot on first use and keeps for that snapshot's life.
+///
+/// The cell lives in the [`MeshSnapshot`] it was computed from: a reader of a settled snapshot
+/// takes no lock, a rescan installs a new snapshot with an empty cell, and a straggler still
+/// holding the old snapshot uses the old cell. A clone starts empty: a cloned snapshot is about
+/// to be modified, so it must not inherit what was derived from the original.
+#[derive(Default)]
+pub struct DerivedCell(OnceLock<Arc<dyn Any + Send + Sync>>);
+
+impl Clone for DerivedCell {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for DerivedCell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.get().is_some() {
+            "DerivedCell(computed)"
+        } else {
+            "DerivedCell(empty)"
+        })
+    }
+}
+
+impl DerivedCell {
+    /// The value, computed by `compute` on the first call. Concurrent first callers of the same
+    /// snapshot wait for one computation. The cell holds one type: another type is computed
+    /// afresh and not kept.
+    pub fn get_or_compute<T: Any + Send + Sync>(&self, compute: impl Fn() -> T) -> Arc<T> {
+        let kept = self.0.get_or_init(|| Arc::new(compute()));
+        Arc::clone(kept)
+            .downcast::<T>()
+            .unwrap_or_else(|_| Arc::new(compute()))
     }
 }
 
@@ -549,5 +590,24 @@ roots = ["."]
         assert_eq!(with_doc.graph, before.graph);
         assert_eq!(with_doc.properties, before.properties);
         assert_ne!(with_doc.combined, before.combined);
+    }
+
+    #[test]
+    fn derived_cell_computes_once_per_snapshot_and_a_clone_starts_empty() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = AtomicUsize::new(0);
+        let compute = || calls.fetch_add(1, Ordering::SeqCst) + 100;
+        let (a, b) = (MeshSnapshot::default(), MeshSnapshot::default());
+        assert_eq!(*a.derived.get_or_compute(compute), 100);
+        assert_eq!(*a.derived.get_or_compute(compute), 100);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // Another snapshot has its own cell, whatever its generation.
+        assert_eq!(*b.derived.get_or_compute(compute), 101);
+        assert_eq!(*b.derived.get_or_compute(compute), 101);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        // A clone is about to be modified: it recomputes.
+        assert_eq!(*a.clone().derived.get_or_compute(compute), 102);
+        // Another type in the cell is computed afresh, never served as the first one.
+        assert_eq!(*a.derived.get_or_compute(|| "other"), "other");
     }
 }

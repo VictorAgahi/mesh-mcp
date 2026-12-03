@@ -1,6 +1,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod cli;
+pub mod coverage_scan;
 pub mod framing;
 mod git;
 pub mod hello;

@@ -131,7 +131,7 @@ pub struct TraceFlowTool;
 
 impl McpTool for TraceFlowTool {
     const NAME: &'static str = "trace_flow";
-    const DESCRIPTION: &'static str = "What does this event, route, handler or scheduled method trigger, and what ends up publishing this event? End-to-end event flow chains, hop by hop: from an event/topic, an HTTP route (`VERB /path`), a handler or a scheduled method, each hop goes entry site -> every resolved intra-repository call (callee declaration path:line and call-site path:line) -> the publish it reaches, then continues at that topic's consumers (forward), or runs backwards from a publish to the entries that reach it and the producers upstream of them (reverse). Every step has a place to check (`F<n>:<line>`, the files listed once under `Files`) and a confidence (exact / heuristic / ambiguous); a chain is as strong as its weakest hop. Hops with the same steps are printed once (`= S<n>` lines give the other places); a page is about 5 KB. Calls are resolved without a type checker (this.m(), injected fields, imports, interface implementations); a hop with no resolved call path falls back on producers declared in the entry's own file, labelled heuristic. 'Chain end' means the end of the STATICALLY RESOLVED chain (a runtime-built topic, a registry, an unindexed root may continue it), never proof that nothing follows; 'Depth limit reached' is a bound, not an end. Bounded by event_depth, call_depth, fan_out; paged by hop with `offset`. DO NOT USE for the flat list of every producer and consumer of an event or a gRPC impact (use analyze_impact), for 'who calls this gRPC method' (use analyze_grpc), or for imports (use find_dependents). It does NOT follow HTTP client calls across repositories, dynamic dispatch through reflection or runtime registries, or calls through local variables.";
+    const DESCRIPTION: &'static str = "What does this event, route, handler or scheduled method trigger, and what ends up publishing this event? End-to-end event flow chains, hop by hop: from an event/topic, an HTTP route (`VERB /path`), a handler or a scheduled method, each hop goes entry site -> every resolved intra-repository call (callee declaration path:line and call-site path:line) -> the publish it reaches, then continues at that topic's consumers (forward), or runs backwards from a publish to the entries that reach it and the producers upstream of them (reverse). Every step has a place to check (`F<n>:<line>`, the files listed once under `Files`) and a confidence (exact / heuristic / ambiguous); a chain is as strong as its weakest hop. Hops with the same steps are printed once (`= S<n>` lines give the other places); a page is about 5 KB. Calls are resolved without a type checker (this.m(), injected fields, imports, interface implementations); a hop with no resolved call path falls back on producers declared in the entry's own file, labelled heuristic. 'Chain end' means the end of the STATICALLY RESOLVED chain (a runtime-built topic, a registry, an unindexed root may continue it), never proof that nothing follows; 'Depth limit reached' is a bound, not an end. An event answer ends with the message-like calls (publish / consume idioms found by a broker-agnostic scan) in the files it shows that the graph did not bind, as path:line, and the share of the workspace's such calls that it did bind: read those, or grep the event name; the section is a lead, not a proof that nothing else exists. Bounded by event_depth, call_depth, fan_out; paged by hop with `offset`. DO NOT USE for the flat list of every producer and consumer of an event or a gRPC impact (use analyze_impact), for 'who calls this gRPC method' (use analyze_grpc), or for imports (use find_dependents). It does NOT follow HTTP client calls across repositories, dynamic dispatch through reflection or runtime registries, or calls through local variables.";
     type Args = TraceFlowArgs;
 
     fn meta(args: &Self::Args) -> Option<&RequestMeta> {
@@ -217,13 +217,21 @@ impl McpTool for TraceFlowTool {
         } else {
             None
         };
+        // The first page only: a later page would repeat it.
+        let unbound = if offset == 0 {
+            unbound_note(&trace, target, state, &snapshot)
+        } else {
+            None
+        };
         let tail = gaps.iter().map(String::len).sum::<usize>()
-            + clash_note.as_ref().map_or(0, |n| n.len() + 1);
+            + clash_note.as_ref().map_or(0, |n| n.len() + 1)
+            + unbound.as_ref().map_or(0, String::len);
         let mut text =
             MarkdownFormatter::format_flow_trace(&trace, &state.allowed_roots, offset, tail);
         for note in &gaps {
             text.push_str(note);
         }
+        text.push_str(unbound.as_deref().unwrap_or_default());
         let text = if clash_note.is_some() {
             crate::tools::analyze_impact::with_literal_clash_note(text, graph, target)
         } else {
@@ -231,4 +239,30 @@ impl McpTool for TraceFlowTool {
         };
         Ok(ToolOutput::text(text))
     }
+}
+
+/// Most bytes the unbound-calls section takes from a flow page (about 5 KB).
+const UNBOUND_NOTE_BYTES: usize = 1600;
+
+/// The section naming the message-like calls the graph did not bind in the files of the trace.
+fn unbound_note(
+    trace: &mesh_core::FlowTrace,
+    target: &str,
+    state: &AppState,
+    snapshot: &mesh_core::MeshSnapshot,
+) -> Option<String> {
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    let mut seen: std::collections::HashSet<&std::path::Path> = std::collections::HashSet::new();
+    let nodes = trace.entries.iter().copied().chain(
+        trace
+            .hops
+            .iter()
+            .flat_map(|h| h.steps.iter().map(|s| s.node)),
+    );
+    for node in nodes {
+        if seen.insert(&node.file_path) {
+            files.push(node.file_path.to_path_buf());
+        }
+    }
+    crate::coverage_scan::unbound_section_for(state, snapshot, &files, target, UNBOUND_NOTE_BYTES)
 }
