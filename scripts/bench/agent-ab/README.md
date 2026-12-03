@@ -101,6 +101,7 @@ are re-run with `--retry-errors`. `--selftest` checks the output parser and the 
   per-run temporary `HOME`, so it never reads or writes the user's `~/.cache/mesh-mcp` index cache
   and never touches a running `meshd`. Consequence: the index is cold at the start of every arm B
   run (the protocol's "warm index" is not reproduced), so B's wall time includes indexing.
+- `--warm-home DIR` (optional) copies `DIR/.cache/mesh-mcp` into each arm B/C/F/T run's own HOME, so a large workspace starts warm instead of paying the cold index inside the run (procedure: `tasks-k8s/README.md`).
 - The arms rotate per repetition (two arms: A,B then B,A; three: A,B,C then B,C,A then C,A,B). At least 3 reps per cell.
 - Arm C (optional, `--arms A B C --routing-file routing.md`) is arm B plus the routing text as the repository's
   `CLAUDE.md`, written for that run and removed after it; a repository with its own `CLAUDE.md` is refused.

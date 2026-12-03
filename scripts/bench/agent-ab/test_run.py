@@ -330,6 +330,18 @@ class Config(unittest.TestCase):
         self.assertIn("MESH_AUDIT_DB", env)
         self.assertIn("MESH_SOCKET_PATH", env)
 
+    def test_a_warm_home_is_copied_into_the_run_home(self):
+        with tempfile.TemporaryDirectory() as w, tempfile.TemporaryDirectory() as warm:
+            cache = Path(warm) / ".cache" / "mesh-mcp" / "workspaces" / "id"
+            cache.mkdir(parents=True)
+            (cache / "index-cache.db").write_text("warm")
+            path = run.mcp_config("F", args("claude", warm_home=warm), {}, w)
+            home = json.loads(path.read_text())["mcpServers"]["mesh-mcp"]["env"]["HOME"]
+            self.assertEqual((Path(home) / ".cache" / "mesh-mcp" / "workspaces" / "id" / "index-cache.db").read_text(), "warm")
+            (Path(home) / ".cache" / "mesh-mcp" / "workspaces" / "id" / "index-cache.db").write_text("changed")
+            self.assertEqual((cache / "index-cache.db").read_text(), "warm")  # the original is never touched
+            self.assertEqual(run.mcp_config("A", args("claude", warm_home=warm), {}, w).read_text(), '{"mcpServers": {}}')
+
     def test_unsafe_args(self):
         self.assertTrue(run.unsafe_claude_args(["--dangerously-skip-permissions"]))
         self.assertTrue(run.unsafe_claude_args(["--permission-mode", "bypassPermissions"]))
