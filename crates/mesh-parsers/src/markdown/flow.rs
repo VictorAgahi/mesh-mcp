@@ -466,6 +466,13 @@ impl MarkdownFormatter {
             .unwrap_or_default()
     }
 
+    /// ` [declared entry: <label>]` for a step on a callable the project's config declares.
+    fn mark_text(step: &FlowStep) -> String {
+        step.mark
+            .map(|m| format!(" [{}]", m.text()))
+            .unwrap_or_default()
+    }
+
     /// One step as text, without its number.
     fn flow_step_text(step: &FlowStep, forward: bool, files: &FlowFiles) -> String {
         let at = files.node(step.node);
@@ -497,9 +504,10 @@ impl MarkdownFormatter {
                     }
                 };
                 format!(
-                    "{} {} ({at}){site} [{strength}]",
+                    "{} {}{} ({at}){site} [{strength}]",
                     if forward { "call" } else { "called by" },
                     Self::flow_name(&step.node.name),
+                    Self::mark_text(step),
                 )
             }
             kind => {
@@ -524,7 +532,8 @@ impl MarkdownFormatter {
                     _ => format!(" {}", Self::flow_name(&step.node.name)),
                 };
                 format!(
-                    "{verb}{label} at {at}{} [{}]",
+                    "{verb}{label}{} at {at}{} [{}]",
+                    Self::mark_text(step),
                     Self::flow_within(step, files),
                     step.confidence.label()
                 )

@@ -172,6 +172,14 @@ pub struct IndexHealth {
     /// past the 64 rule limit): their declared calls are missing. Set after every reconcile.
     #[serde(default)]
     pub call_dispatch_ignored: usize,
+    /// `[[engines.calls.mark]]` rules cut at their callable cap by the last derive: some declared
+    /// entries or sinks are missing. Set after every reconcile.
+    #[serde(default)]
+    pub call_mark_capped: usize,
+    /// `[[engines.calls.mark]]` rules in the config that the engine does not read (invalid or past
+    /// the rule limit): their entries and sinks are missing. Set after every reconcile.
+    #[serde(default)]
+    pub call_mark_ignored: usize,
     /// Java, Go and Python files indexed without call facts because of their path (test
     /// code, generated code, `testing/`, `fixtures/`, `gen/` directories). Counted like
     /// `files_scanned`: by what each scan pass saw.
@@ -372,6 +380,8 @@ impl IndexHealth {
         self.call_files_missing_sites = stats.missing_sites;
         self.call_dispatch_capped = stats.dispatch_capped;
         self.call_dispatch_ignored = stats.dispatch_ignored;
+        self.call_mark_capped = stats.mark_capped;
+        self.call_mark_ignored = stats.mark_ignored;
     }
 
     /// Takes the number of wildcard hubs the last topic pass cut at the producer cap.
@@ -460,6 +470,27 @@ impl IndexHealth {
                 "{} `[[engines.calls.dispatch]]` rule(s) are not read (invalid, or past the {} rule limit; see `mesh-mcp doctor`): their declared hops are missing",
                 self.call_dispatch_ignored,
                 crate::config::MAX_DISPATCH_RULES
+            ));
+        }
+        (!parts.is_empty()).then(|| parts.join("; "))
+    }
+
+    /// What a call trace must add when `[[engines.calls.mark]]` rules were cut at their callable
+    /// cap or not read at all: a declared entry or sink may be missing. `None` when neither happened.
+    pub fn mark_gap_note(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.call_mark_capped > 0 {
+            parts.push(format!(
+                "config-declared entries and sinks were cut at {} callables for {} rule(s): some are missing",
+                crate::contracts::MAX_MARKED_PER_RULE,
+                self.call_mark_capped
+            ));
+        }
+        if self.call_mark_ignored > 0 {
+            parts.push(format!(
+                "{} `[[engines.calls.mark]]` rule(s) are not read (invalid, or past the {} rule limit; see `mesh-mcp doctor`): their entries and sinks are missing",
+                self.call_mark_ignored,
+                crate::config::MAX_MARK_RULES
             ));
         }
         (!parts.is_empty()).then(|| parts.join("; "))
@@ -616,6 +647,8 @@ impl IndexHealth {
             || self.call_files_missing_sites > 0
             || self.call_dispatch_capped > 0
             || self.call_dispatch_ignored > 0
+            || self.call_mark_capped > 0
+            || self.call_mark_ignored > 0
     }
 
     #[inline]
@@ -852,6 +885,24 @@ impl IndexHealth {
                  see `mesh-mcp doctor`): their declared calls are missing",
                 self.call_dispatch_ignored,
                 crate::config::MAX_DISPATCH_RULES
+            );
+        }
+        if self.call_mark_capped > 0 {
+            let _ = writeln!(
+                out,
+                "    {} `[[engines.calls.mark]]` rule(s) cut at {} callables each (calls layer: \
+                 the entries or sinks past the cap are missing; narrow the rule)",
+                self.call_mark_capped,
+                crate::contracts::MAX_MARKED_PER_RULE
+            );
+        }
+        if self.call_mark_ignored > 0 {
+            let _ = writeln!(
+                out,
+                "    {} `[[engines.calls.mark]]` rule(s) not read (invalid, or past the {} rule limit; \
+                 see `mesh-mcp doctor`): their entries and sinks are missing",
+                self.call_mark_ignored,
+                crate::config::MAX_MARK_RULES
             );
         }
         if self.files_call_facts_skipped_path > 0 {
@@ -1093,6 +1144,24 @@ fn human_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mark_gap_note_names_a_cut_and_an_ignored_rule() {
+        let mut h = IndexHealth::default();
+        assert_eq!(h.mark_gap_note(), None);
+        h.call_mark_capped = 2;
+        assert_eq!(
+            h.mark_gap_note().as_deref(),
+            Some("config-declared entries and sinks were cut at 20000 callables for 2 rule(s): some are missing")
+        );
+        h.call_mark_capped = 0;
+        h.call_mark_ignored = 3;
+        assert_eq!(
+            h.mark_gap_note().as_deref(),
+            Some("3 `[[engines.calls.mark]]` rule(s) are not read (invalid, or past the 64 rule limit; see `mesh-mcp doctor`): their entries and sinks are missing")
+        );
+        assert!(h.calls_truncated());
+    }
 
     #[test]
     fn the_dispatch_gap_note_names_a_cut_and_an_ignored_rule() {

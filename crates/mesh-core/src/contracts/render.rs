@@ -70,6 +70,13 @@ impl ContractGraph {
         }
         for node in self.callable_nodes() {
             lines.push(format!("node {}", Self::canonical_node_key(node, roots)));
+            if let Some(mark) = self.call_mark(node.id) {
+                lines.push(format!(
+                    "mark {} {}",
+                    Self::canonical_node_key(node, roots),
+                    mark.text()
+                ));
+            }
         }
         for edge in self.call_edges() {
             let line = serde_json::json!([

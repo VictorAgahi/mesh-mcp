@@ -270,3 +270,164 @@ fn declared_state(extra: &str) -> (tempfile::TempDir, Arc<AppState>) {
     state.install_snapshot(snapshot);
     (dir, state)
 }
+
+/// A workspace of `files` (relative path, text) under `config` (the whole TOML), indexed.
+fn workspace_state(files: &[(&str, &str)], config: &str) -> (tempfile::TempDir, Arc<AppState>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dunce::canonicalize(dir.path()).expect("canonical");
+    for (rel, text) in files {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, text).expect("write");
+    }
+    let config = Config::load_from_str(config).expect("config");
+    let roots = expand_roots(
+        &config.workspace.roots,
+        &root,
+        &config.workspace.workspace_root,
+    )
+    .expect("expand roots");
+    let audit = Arc::new(AuditLogger::new_in_memory().expect("audit"));
+    let rescan = Arc::new(BackgroundRescanEngine::new().expect("rescan"));
+    let state = Arc::new(AppState::new(config, roots, audit, rescan));
+    let snapshot = mesh_server::WorkspaceIndexer::build_snapshot(
+        &state.config,
+        &state.allowed_roots,
+        None,
+        None,
+        None,
+    );
+    state.install_snapshot(snapshot);
+    (dir, state)
+}
+
+const BASE_CONFIG: &str = "[workspace]\nname = \"tmp\"\nroots = [\".\"]\n";
+
+/// A job runs through `BaseAction.run`, which no parser knows as an entry; `close_order`
+/// publishes `order.closed`. `Unrelated` and `ArchiveOrder` are decoys.
+const ACTION_FILES: &[(&str, &str)] = &[
+    (
+        "app/service.py",
+        "from confluent_kafka import Producer\n\nproducer = Producer({\"bootstrap.servers\": \"localhost:9092\"})\n\n\ndef close_order(order):\n    producer.produce(\"order.closed\", value=order)\n",
+    ),
+    (
+        "app/actions/base.py",
+        "class BaseAction:\n    def run(self, order):\n        pass\n",
+    ),
+    (
+        "app/actions/close.py",
+        "from app.actions.base import BaseAction\nfrom app.service import close_order\n\n\nclass CloseOrder(BaseAction):\n    def run(self, order):\n        close_order(order)\n\n\nclass ArchiveOrder(BaseAction):\n    def run(self, order):\n        return order\n\n\nclass Unrelated:\n    def run(self, order):\n        close_order(order)\n",
+    ),
+];
+
+const ACTION_RULE: &str = "[[engines.calls.mark]]\nrole = \"entry\"\nlabel = \"action\"\nreason = \"jobs run through BaseAction.run\"\nextends = \"BaseAction\"\nmethod = \"run\"\ndisplay = \"{owner}\"\n";
+
+/// 9.0 T94: a callable the project declares an entry starts a chain, and the answer says so.
+#[tokio::test]
+async fn a_declared_entry_is_listed_with_its_label_and_only_when_declared() {
+    let (_dir, state) = workspace_state(ACTION_FILES, &format!("{BASE_CONFIG}{ACTION_RULE}"));
+    let out = call(
+        &state,
+        "trace_flow",
+        json!({"target": "order.closed", "direction": "reverse"}),
+    )
+    .await;
+    let line = out
+        .lines()
+        .find(|l| l.contains("`CloseOrder`"))
+        .unwrap_or_else(|| panic!("no declared entry\n{out}"));
+    assert!(line.contains("[declared entry: action]"), "{line}");
+    assert!(out.contains("Chain starts here"), "{out}");
+    // The decoys: a class outside the base, and a subclass that reaches no publish.
+    assert!(!out.contains("Unrelated"), "{out}");
+    assert!(!out.contains("ArchiveOrder"), "{out}");
+    for banned in BANNED {
+        assert!(!out.contains(banned), "says {banned}\n{out}");
+    }
+    // The display name is a trace_flow target.
+    let fwd = call(&state, "trace_flow", json!({"target": "CloseOrder"})).await;
+    assert!(fwd.contains("[declared entry: action]"), "{fwd}");
+    assert!(fwd.contains("produce `order.closed`"), "{fwd}");
+}
+
+/// Negative control: the same code without the rule has no entry.
+#[tokio::test]
+async fn without_a_mark_rule_the_same_code_has_no_declared_entry() {
+    let (_dir, state) = workspace_state(ACTION_FILES, BASE_CONFIG);
+    let out = call(
+        &state,
+        "trace_flow",
+        json!({"target": "order.closed", "direction": "reverse"}),
+    )
+    .await;
+    assert!(!out.contains("CloseOrder"), "{out}");
+    assert!(!out.contains("declared entry"), "{out}");
+}
+
+const STEP_FILES: &[(&str, &str)] = &[
+    ("svc/package.json", "{\"name\": \"svc\"}\n"),
+    (
+        "svc/jobs/worker.ts",
+        "import { Controller } from '@nestjs/common';\nimport { EventPattern } from '@nestjs/microservices';\nimport { CloseStep } from './steps/close-step';\nimport { AuditLog } from './other/audit';\n\n@Controller()\nexport class OrderWorker {\n  constructor(private readonly step: CloseStep, private readonly audit: AuditLog) {}\n\n  @EventPattern('order.close_requested')\n  async process(data: any) {\n    await this.step.execute(data);\n    await this.audit.execute(data);\n  }\n}\n",
+    ),
+    (
+        "svc/jobs/steps/close-step.ts",
+        "import { Injectable } from '@nestjs/common';\n\n@Injectable()\nexport class CloseStep {\n  async execute(data: any) {\n    return data;\n  }\n}\n",
+    ),
+    (
+        "svc/jobs/other/audit.ts",
+        "import { Injectable } from '@nestjs/common';\n\n@Injectable()\nexport class AuditLog {\n  async execute(data: any) {\n    return data;\n  }\n}\n",
+    ),
+];
+
+const STEP_RULE: &str = "[[engines.calls.mark]]\nrole = \"sink\"\nlabel = \"step\"\nreason = \"a workflow step is the effect\"\npath = \"jobs/steps/**\"\nmethod = \"execute\"\n";
+
+/// An effect that publishes nothing is kept when declared, and listed as a declared sink.
+#[tokio::test]
+async fn a_declared_sink_is_listed_forward_from_its_worker_and_only_when_declared() {
+    let (_dir, state) = workspace_state(STEP_FILES, &format!("{BASE_CONFIG}{STEP_RULE}"));
+    let out = call(
+        &state,
+        "trace_flow",
+        json!({"target": "order.close_requested"}),
+    )
+    .await;
+    let line = out
+        .lines()
+        .find(|l| l.contains("`CloseStep.execute`"))
+        .unwrap_or_else(|| panic!("no declared sink\n{out}"));
+    assert!(line.contains("[declared sink: step]"), "{line}");
+    // The same method name under another directory is not selected.
+    assert!(!out.contains("AuditLog.execute"), "{out}");
+    for banned in BANNED {
+        assert!(!out.contains(banned), "says {banned}\n{out}");
+    }
+    let (_dir, state) = workspace_state(STEP_FILES, BASE_CONFIG);
+    let out = call(
+        &state,
+        "trace_flow",
+        json!({"target": "order.close_requested"}),
+    )
+    .await;
+    assert!(!out.contains("CloseStep.execute"), "{out}");
+    assert!(!out.contains("declared sink"), "{out}");
+}
+
+/// A mark rule the engine does not read leaves entries and sinks out: the trace says so.
+#[tokio::test]
+async fn an_ignored_mark_rule_is_a_gap_note_in_the_trace() {
+    let bad = "[[engines.calls.mark]]\nrole = \"sink\"\nlabel = \"x\"\nreason = \"no selector\"\n";
+    let (_dir, state) = workspace_state(STEP_FILES, &format!("{BASE_CONFIG}{STEP_RULE}{bad}"));
+    let out = call(
+        &state,
+        "trace_flow",
+        json!({"target": "order.close_requested"}),
+    )
+    .await;
+    assert!(
+        out.contains("1 `[[engines.calls.mark]]` rule(s) are not read"),
+        "{out}"
+    );
+    assert!(out.contains("their entries and sinks are missing"), "{out}");
+    assert!(out.contains("[declared sink: step]"), "{out}");
+}

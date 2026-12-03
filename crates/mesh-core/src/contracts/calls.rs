@@ -73,7 +73,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod declared;
+mod marks;
 pub use declared::MAX_DECLARED_EDGES_PER_RULE;
+pub use marks::MAX_MARKED_PER_RULE;
 
 /// First id of the derived `Callable` nodes. Real nodes are numbered from 0 by
 /// `add_node` and never get near it.
@@ -414,6 +416,11 @@ pub struct CallStats {
     pub dispatch_ignored: usize,
     /// Files off every path kept whole because they hold `Local` call sites of a dispatch rule.
     pub local_files_kept: usize,
+    /// `[[engines.calls.mark]]` rules cut at `MAX_MARKED_PER_RULE` (counted in `IndexHealth`).
+    pub mark_capped: usize,
+    /// Configured `[[engines.calls.mark]]` rules the engine does not read (invalid, or past
+    /// `MAX_MARK_RULES`): their entries and sinks are missing (counted in `IndexHealth`).
+    pub mark_ignored: usize,
 }
 
 /// The derived layer.
@@ -433,6 +440,10 @@ pub(super) struct DerivedCalls {
     pub(super) missing_sites: Vec<FilePath>,
     /// (configured index, edges found) per dispatch rule; empty when the derive was skipped.
     pub(super) dispatch_hits: Vec<(usize, usize)>,
+    /// Marked callable -> its entry or sink mark (materialized callables only).
+    pub(super) marks: HashMap<NodeId, super::marks::CallMark>,
+    /// (configured index, callables matched) per mark rule; empty when the derive was skipped.
+    pub(super) mark_hits: Vec<(usize, usize)>,
 }
 
 impl ContractGraph {
@@ -467,6 +478,25 @@ impl ContractGraph {
         self.dispatch = Arc::new(super::dispatch::compile_all(rules));
         self.dispatch_ignored = rules.len() - self.dispatch.len();
         self.calls_dirty = true;
+    }
+
+    /// Installs the `[[engines.calls.mark]]` rules (invalid ones skipped, see `check_mark_rule`).
+    /// Call it before the files are folded, like [`Self::set_dispatch_rules`].
+    pub fn set_call_marks(&mut self, rules: &[crate::config::MarkRule]) {
+        self.marks = Arc::new(super::marks::compile_all(rules));
+        self.marks_ignored = rules.len() - self.marks.len();
+        self.calls_dirty = true;
+    }
+
+    /// (configured index, callables matched) of every mark rule the last derive evaluated; empty
+    /// when it did not run (no file with call facts, or no rule).
+    pub fn call_mark_hits(&self) -> &[(usize, usize)] {
+        &self.derived_calls.mark_hits
+    }
+
+    /// The entry or sink mark of a materialized callable.
+    pub fn call_mark(&self, callable: NodeId) -> Option<&super::marks::CallMark> {
+        self.derived_calls.marks.get(&callable)
     }
 
     /// (configured index, edges found) of every dispatch rule the last derive evaluated; empty
@@ -596,6 +626,10 @@ impl ContractGraph {
     /// Whether some file with call facts holds an entry (consumer, route, gRPC
     /// handler) and some file holds a producer.
     fn has_entry_and_producer(&self) -> bool {
+        // A mark rule makes any callable an entry or a sink: only the derive can tell.
+        if !self.marks.is_empty() && !self.call_facts.is_empty() {
+            return true;
+        }
         let producers: HashSet<NodeId> = self.topic_producers.values().flatten().copied().collect();
         let consumers: HashSet<NodeId> = self.topic_consumers.values().flatten().copied().collect();
         let (mut entry, mut producer) = (false, false);
@@ -694,6 +728,7 @@ impl ContractGraph {
         self.derived_calls.stats.facts_bytes = facts_bytes;
         self.derived_calls.stats.files_pruned = files_pruned;
         self.derived_calls.stats.dispatch_ignored = self.dispatch_ignored;
+        self.derived_calls.stats.mark_ignored = self.marks_ignored;
         let s = self.derived_calls.stats;
         if tracing::enabled!(target: "mesh::calls", tracing::Level::DEBUG) {
             let mut n = [0usize; 5];
@@ -1982,6 +2017,17 @@ impl<'g> Deriver<'g> {
             }
         }
 
+        // Callables the project declares as entries and sinks, and the files holding them.
+        let marked = self.marked_callables();
+        let mut mark_entry_file = vec![false; n];
+        let mut mark_sink_file = vec![false; n];
+        for &g in marked.entries.keys() {
+            mark_entry_file[self.callable(g).0] = true;
+        }
+        for &g in marked.sinks.keys() {
+            mark_sink_file[self.callable(g).0] = true;
+        }
+
         // 1. File-level pruning over imports and implementation links. The files of a
         // Java / Go package see each other: one hub node per directory (`n + dir`)
         // links them without a quadratic edge list.
@@ -2030,12 +2076,12 @@ impl<'g> Deriver<'g> {
             }
         }
         let fwd_files = bfs(
-            (0..n).filter(|&i| !entry_lines[i].is_empty()),
+            (0..n).filter(|&i| !entry_lines[i].is_empty() || mark_entry_file[i]),
             &adj,
             n + hubs,
         );
         let bwd_files = bfs(
-            (0..n).filter(|&i| !producer_lines[i].is_empty()),
+            (0..n).filter(|&i| !producer_lines[i].is_empty() || mark_sink_file[i]),
             &radj,
             n + hubs,
         );
@@ -2148,6 +2194,14 @@ impl<'g> Deriver<'g> {
             }
         }
         drop(constructed);
+        // A marked callable counts only in a candidate file, like a site: a file off every
+        // entry -> producer path holds no path.
+        for (g, set) in [
+            (&marked.entries, &mut entries),
+            (&marked.sinks, &mut producers),
+        ] {
+            set.extend(g.keys().copied().filter(|&c| candidate[self.callable(c).0]));
+        }
         let fwd = reach(entries, &out_edges);
         let bwd = reach(producers, &in_edges);
         let kept: BTreeSet<usize> = fwd.intersection(&bwd).copied().collect();
@@ -2172,15 +2226,41 @@ impl<'g> Deriver<'g> {
         let mut id_of: HashMap<usize, NodeId> = HashMap::new();
         let mut callables = Vec::with_capacity(order.len());
         let mut by_file: HashMap<FilePath, Vec<u32>> = HashMap::new();
+        let mut call_marks: HashMap<NodeId, super::marks::CallMark> = HashMap::new();
         for (k, (file, c, g)) in order.into_iter().enumerate() {
             let (path, f) = self.files[file];
             let id = CALLABLE_ID_BASE + k as NodeId;
             id_of.insert(g, id);
             by_file.entry(path.clone()).or_default().push(k as u32);
-            let name = match &c.owner {
+            let mut name = match &c.owner {
                 Some(o) => CompactStr::new(format!("{o}.{}", c.name)),
                 None => c.name.clone(),
             };
+            // A callable that is both shows its entry mark; the display name is the rule's.
+            if let Some((role, rule)) = marked
+                .entries
+                .get(&g)
+                .map(|&r| (crate::config::MarkRole::Entry, r))
+                .or_else(|| {
+                    marked
+                        .sinks
+                        .get(&g)
+                        .map(|&r| (crate::config::MarkRole::Sink, r))
+                })
+            {
+                if let Some(shown) = self.display_name(rule, c) {
+                    name = shown;
+                }
+                if let Some(m) = self.graph.marks.get(rule) {
+                    call_marks.insert(
+                        id,
+                        super::marks::CallMark {
+                            role,
+                            label: m.label.clone(),
+                        },
+                    );
+                }
+            }
             callables.push(ContractNode {
                 id,
                 name,
@@ -2230,6 +2310,7 @@ impl<'g> Deriver<'g> {
         stats.pairs_capped = self.pairs_capped;
         stats.hops_capped = self.hops_capped.get();
         stats.dispatch_capped = declared.capped;
+        stats.mark_capped = marked.capped;
         (
             DerivedCalls {
                 callables,
@@ -2239,6 +2320,8 @@ impl<'g> Deriver<'g> {
                 stats,
                 missing_sites,
                 dispatch_hits: declared.hits,
+                marks: call_marks,
+                mark_hits: marked.hits,
             },
             off_path,
         )

@@ -18,6 +18,7 @@ mod event_diff;
 mod flow;
 mod flow_view;
 mod index;
+mod marks;
 mod payload;
 mod query;
 mod reconcile;
@@ -34,7 +35,7 @@ pub use broker::{qualified_topic_key, split_qualified_topic_key, Broker};
 pub use calls::{
     CallFact, CallFacts, CallReceiver, CallStats, CallableFact, ImportFact, InjectionFact,
     TypeFact, TypeFactKind, CALLABLE_ID_BASE, MAX_DECLARED_EDGES_PER_RULE, MAX_DERIVED_CALL_SITES,
-    MAX_STRUCTURAL_IMPLS, MAX_STRUCTURAL_PAIRS, MAX_TYPE_HOPS,
+    MAX_MARKED_PER_RULE, MAX_STRUCTURAL_IMPLS, MAX_STRUCTURAL_PAIRS, MAX_TYPE_HOPS,
 };
 pub use channels::{Channel, ChannelSite};
 pub use delta::ReconcileMode;
@@ -46,6 +47,7 @@ pub use flow::{
     DEFAULT_FAN_OUT, MAX_CALL_DEPTH, MAX_EVENT_DEPTH, MAX_FAN_OUT, MAX_FLOW_HOPS,
 };
 pub use flow_view::FlowCentres;
+pub use marks::{check_mark_rule, CallMark};
 pub use payload::{
     json_family as payload_json_family, DeclaredPayloadTypes, FieldClash, FieldGap, NotCompared,
     PayloadEntry, PayloadFacts, PayloadField, PayloadImport, PayloadReport, PayloadShape,
@@ -60,6 +62,8 @@ mod anomalies_tests;
 mod calls_dispatch_tests;
 #[cfg(test)]
 mod calls_langs_tests;
+#[cfg(test)]
+mod calls_marks_tests;
 #[cfg(test)]
 mod calls_tests;
 #[cfg(test)]
@@ -565,6 +569,10 @@ pub struct ContractGraph {
     dispatch: std::sync::Arc<Vec<dispatch::CompiledRule>>,
     /// Configured dispatch rules the engine does not read (invalid, or past the cap).
     dispatch_ignored: usize,
+    /// `[[engines.calls.mark]]`, compiled (see `marks`): set once by the indexer like `dispatch`.
+    marks: std::sync::Arc<Vec<marks::CompiledMark>>,
+    /// Configured mark rules the engine does not read (invalid, or past the cap).
+    marks_ignored: usize,
     /// Test override of [`MAX_DERIVED_CALL_SITES`] (0: the constant).
     call_site_budget: usize,
     /// Test override of [`MAX_STRUCTURAL_PAIRS`] (0: the constant).
