@@ -9,6 +9,8 @@ Arms: A without MeshMCP, B with it, C = B plus the routing text as `CLAUDE.md`, 
 to the prompt that names the MeshMCP tools (`FORCED` in `run.py`). F against A measures what the tool is worth once used,
 apart from whether an agent chooses it (B, C); it says nothing about routing.
 
+Arm H (ticket 86, `tasks-change/`) is arm A plus the task's `context` field put before the prompt (the verbatim output of one MeshMCP call made beforehand, as a coding hook would inject it): no server is loaded, the shell is as in A, the row records `context_chars`, and `run.py` refuses an H plan for a task without `context`.
+
 Arm M (decisive test, Amendment 2) is the memorisation control: no tool at all (`--tools ""`), no MCP server, the final message is
 written to `ANSWER.txt` by the runner and scored by the task's `success_cmd`; a valid M row has `tool_calls == 0`. `--shell unrestricted`
 (the default) gives arms A, B, C and F an unrestricted Bash (`--allowedTools Bash`, plus the mesh-mcp tools where the server is loaded; arm T keeps
