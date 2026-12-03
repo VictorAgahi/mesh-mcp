@@ -1,0 +1,117 @@
+# Multi-repository A/F task set "tasks-multi2" (ticket 80, frozen before any run)
+
+Four read-only questions over two systems split into one git repository per module or library: an exact set (MM1, DR1)
+and an inventory scored by F1 (MM2, DR2) for each system. Truth: sources read at the pinned commits, without mesh-mcp
+(evidence per item: `DERIVATION.md`). Purpose: arm A (no tool) against arm F (the prompt names MeshMCP), as `tasks-17`,
+on questions whose answer spans several repositories and tens of sites. **Nothing has been run with an agent**: this
+directory is preparation and free checks only.
+
+## Workspace
+
+`tasks.py prepare WS` builds two directories under `WS`, each repository one commit with fixed identity and date, its
+tree asserted equal to the upstream tree `<sha>:<path>` and its commit asserted equal to `SPLIT_COMMITS`:
+
+| system | upstream @ commit | split repositories (`WS/<system>/<name>`) |
+| :-- | :-- | :-- |
+| `mmddd` | modular-monolith-with-ddd @ 91c8ef24b4cb (C#, MediatR) | `Administration`, `Meetings`, `Payments`, `Registrations`, `UserAccess` (`src/Modules/<X>`), `BuildingBlocks` (`src/BuildingBlocks`) |
+| `drestaurant` | digital-restaurant @ 920248e62c5b (Kotlin, Axon) | `drestaurant-order`, `-courier`, `-customer`, `-restaurant`, `-accounting`, `-core-api` (`drestaurant-libs/...`), `drestaurant-microservices-rest` (`drestaurant-apps/...`) |
+
+An MM task runs in `WS/mmddd` and a DR task in `WS/drestaurant` (`repo` of the task), so an agent sees one system only; the
+per-task mesh config `cfg/<task>.toml` lists that system's repositories as roots. Not split (not in any repository): the
+upstream `src/API`, `src/Database`, `src/Tests`, solution and `Directory.*` files (MM), the other six application
+variants, `drestaurant-documentation` and the root `pom.xml` (DR). `drestaurant-accounting` holds a `pom.xml` and no
+code (a decoy: a context that exists and does nothing); `drestaurant-core-api` declares every event class and publishes
+and handles none (a second decoy). `BuildingBlocks` carries the bus and publishes nothing of its own.
+
+## Tasks (prompts in `tasks.py`, no tool named, `ANSWER.txt` one item per line)
+
+| task | system | answer | expected lines | success |
+| :-- | :-- | :-- | --: | :-- |
+| MM1 | mmddd | `PublisherModule EventClassName ConsumerModule`: integration events published in one module and consumed (subscribed and handled) in another | 8 | exact set |
+| MM2 | mmddd | `EventClassName raise Module` (domain events registered with `AddDomainEvent`) and `EventClassName handle Module` (`INotificationHandler<T>`) | 82 (56 raise, 26 handle) | F1 >= 0.9 |
+| DR1 | drestaurant | `PublisherRepository EventClassName HandlerRepository`: events published in one repository and handled in a different one (the application repository counts as a handler) | 21 | exact set |
+| DR2 | drestaurant | `EventClassName publish Repository` / `EventClassName handle Repository` for every event class published or handled somewhere | 52 (22 publish, 30 handle) | F1 >= 0.9 |
+
+`check` normalises case, bullets, backticks, `./` and trailing `/`, and reads `raise` as `publish`; precision, recall and F1
+are over the set of lines. The threshold `F1_THRESHOLD = 0.9` is fixed here, before any run (it was the proposal's figure).
+
+Edge cases the prompts state, so that one reading is possible: MM1 counts a module as consumer only if it both subscribes on
+the bus and has an `INotificationHandler` for the event (so `Payments` subscribing to `MeetingGroupProposalAcceptedIntegrationEvent`
+without a handler, and `UserAccess` subscribing to `MemberCreatedIntegrationEvent`, which nobody publishes, are not lines);
+DR counts `@EventHandler` and `@SagaEventHandler` methods and not `@EventSourcingHandler` (an aggregate replaying its own
+events), tests excluded; events nobody publishes (`CustomerOrderRejectedEvent`, `RestaurantOrderRejectedEvent`, handled by
+`OrderSaga` only) appear in DR2 as a `handle` line with no `publish` line.
+
+### Sizes against the proposal
+
+| task | proposal | here | note |
+| :-- | :-- | :-- | :-- |
+| MM1 | about 10-15 lines | 8 | the system declares 7 integration events, publishes 6, and 3 modules consume them across modules; no more exist |
+| MM2 | about 60 lines | 82 | the proposal's "events and handling modules" (26 handle lines) was far below 60, so the raise side (56 lines) was added to keep the inventory at that order |
+| DR1 | not sized | 21 | 5 lines to `drestaurant-order` (saga) and 16 to the application repository |
+| DR2 | about 100 lines | 52 | the system has 24 event classes in play (22 published, 30 handling pairs); the proposal's figure is about twice as large and is not reachable without counting the other application variants or `@EventSourcingHandler` |
+
+Production sites behind the answers (regex truth, `scripts/bench/eda/truth/`): MM 102 (11 publish, 58 raise, 33 notification);
+DR 249 over all application variants, of which 124 in the 7 split repositories (libs plus `drestaurant-microservices-rest`; the other six application variants repeat the same handlers and are not in the workspace).
+
+## What an agent has to read (estimate, not measured by an agent)
+
+Files that carry evidence, against production source files of the system: MM1 20 of 855 (`Publish(new` sites, `EventsBusStartup`
+of each module, integration event handlers); MM2 63 of 855 (every `AddDomainEvent` aggregate and every notification handler); DR1
+and DR2 16 of 79 (8 aggregate and command-handler files, `OrderSaga.kt`, `CourierOrderSaga.kt`, 6 read-model handler files of the
+application). A `grep` for `apply(`, `@EventHandler` and `@SagaEventHandler` reaches the 16 DR files at once, so **DR1 and DR2 are
+the grep-friendly pair** (the information is spread over 7 repositories but is one annotation away); MM1 needs the bus
+(`Publish`, `Subscribe...`) and the handler generic together, MM2 needs the 63 files and variables resolved
+(`AddDomainEvent(@event)` or a named variable at all 18 Payments sites).
+
+## Free check of the tool (this branch, not a gate)
+
+`tool_check.py` runs `analyze_impact` (depth 1, one call per event class named in an answer, `run --standalone`, isolated HOME)
+on the split workspace and scores what a reader copying the rows would answer, with the task's own `verdict`. Binary
+`mesh-mcp 8.0.1` built from `origin/p9/base` aa3b497528, 2026-12-03:
+
+| task | expected | found by the tool alone | tool lines not expected | F1 | note |
+| :-- | --: | --: | --: | --: | :-- |
+| MM1 | 8 | 0 (consumer side: 8 of 8) | 0 | n/a | no producer edge on the MM workspace: `_eventsBus.Publish(new X(...))` is not read (0 `Produces` edges in the graph, 30 `Consumes`), so every row says "No producer statically resolved"; the 3 `NewUserRegistered` consumers are listed with their repository |
+| MM2 | 82 | 26 | 0 | 0.481 | all 26 handle lines; none of the 56 raise lines (`AddDomainEvent` is not a producer) |
+| DR1 | 21 | 21 | 0 | exact set reached | 17 queries; every publisher (`apply`) and handler is listed with its repository |
+| DR2 | 52 | 52 | 15 | 0.874 | recall 1.0, precision 0.776: the 15 extra lines are `@EventSourcingHandler` rows (an aggregate replaying its own events) that the tool lists as consumers in the publisher's repository |
+
+These figures give the event class names as queries; finding which classes exist is a first step the tool does not do for
+the reader (the DR graph has 96 event-stream nodes, commands included). The tasks were not changed after this run and the
+expected answers were frozen before it (`git log` of this directory): the check is information, not tuning.
+
+## Second pass
+
+`second_pass.py` re-derives all four answers from the split workspace without the regex truth files or the first-pass lists
+(own regexes over every non-test file, class-centered) and compares them with `tasks.py`: 0 missing and 0 extra on all four tasks
+(MM1 8/8, MM2 82/82, DR1 21/21, DR2 52/52). On top of that, 25 items drawn at random (seed 80: 4 MM1, 8 MM2, 5 DR1, 8 DR2)
+were read by hand in the source with `grep -n` and the code around each hit: 25 agree, 0 disagreement. Both passes share
+the same definitions (handler, publish, test exclusion), so a wrong definition would be wrong in both; the README of
+`tasks-multi` has the same limit.
+
+## Limits
+
+- **Not held out**: both systems are in the event benchmark corpus (`scripts/bench/eda/corpus.json`), and mesh-mcp extraction
+  was measured and fixed against them (monorepo recall 86 % for MM, 100 % for DR); a win of F is not evidence for unseen code.
+- A split is not a natively polyrepo system (MM is a monolith, the DR libraries build as one Maven reactor); the question is
+  whether an agent follows events across repositories, not polyrepo build tooling.
+- Both are public GitHub projects the model may know (less than eShop, which `tasks-multi` already used).
+- DR is small (79 production files, 16 with evidence) and grep-friendly; MM1 has 8 lines, so an exact set is a small target.
+- Three repetitions per arm are an indication. The inventories are scored by F1 with a fixed threshold, not by exact equality.
+- The checker is outside the workspace but readable; check each row's `outside_paths` and the transcripts before trusting a
+  success. `ANSWER.txt` lives at the system directory (`WS/mmddd` or `WS/drestaurant`), which `run.py` refuses if it exists.
+
+## Run
+
+```bash
+python3 -I test_tasks.py && python3 tasks.py selftest
+python3 tasks.py prepare ~/bench-ws/multi2/ws              # refuses existing directories
+python3 -I second_pass.py ~/bench-ws/multi2/ws             # 0 missing, 0 extra
+python3 -I tool_check.py --binary PATH/mesh-mcp --workspace ~/bench-ws/multi2/ws
+mkdir -p ~/bench-results/multi2                            # outside the workspace's parent (run.py refuses it there)
+# DRY RUN only (no --execute); a paid run needs the user's approval and MESH_AB_APPROVED_RUNS=<N>
+python3 ../run.py --tasks ~/bench-ws/multi2/ws/tasks.json --arms A F --reps 3 --results ~/bench-results/multi2/results.jsonl \
+  --exclude-claude-md "$HOME/.claude/**" --mesh-binary PATH/mesh-mcp --mesh-config UNUSED_EACH_TASK_HAS_ITS_OWN --model MODEL \
+  --max-budget-usd 1.5 --reset-worktree --claude-arg=--allowedTools --claude-arg=mcp__mesh-mcp
+```

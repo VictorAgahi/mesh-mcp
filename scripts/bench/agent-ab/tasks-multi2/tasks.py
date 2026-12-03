@@ -332,6 +332,7 @@ def split(source, dest, system, name):
     archive = subprocess.Popen(["git", "-C", str(source), "archive", f"{sysd['commit']}:{path}"],
                                stdout=subprocess.PIPE)
     subprocess.run(["tar", "-x", "-C", str(dest)], stdin=archive.stdout, check=True)
+    archive.stdout.close()
     if archive.wait():
         sys.exit(f"error: git archive failed for {path}")
     ident = {"GIT_AUTHOR_NAME": "ab-split", "GIT_AUTHOR_EMAIL": "ab-split@invalid", "GIT_AUTHOR_DATE": "2000-01-01T00:00:00Z",
