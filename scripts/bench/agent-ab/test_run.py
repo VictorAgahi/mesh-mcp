@@ -79,7 +79,7 @@ class Execute(unittest.TestCase):
 
     def test_arm_t_row_records_the_disallowed_tools(self):
         row = run.execute(dict(self.RUN, arm="T"), self.task(), args(str(self.claude)))
-        self.assertEqual((row["disallowed_tools"], row["forced"]), (["Grep", "Glob", "Bash"], run.FORCED))
+        self.assertEqual((row["disallowed_tools"], row["forced"]), (["Grep", "Glob", "Bash", "Agent"], run.FORCED))
         self.assertNotIn("disallowed_tools", run.execute(dict(self.RUN, arm="F"), self.task(), args(str(self.claude))))
 
     def test_prepare_failure_is_a_row_not_a_crash(self):
@@ -316,11 +316,11 @@ class Config(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             t, f, a = (run.claude_cmd(x, args("claude"), {"prompt": "q"}, w) for x in "TFA")
             mcp = json.loads(Path(t[t.index("--mcp-config") + 1]).read_text())
-        self.assertEqual(t[t.index("--disallowedTools") + 1], "Grep,Glob,Bash")
+        self.assertEqual(t[t.index("--disallowedTools") + 1], "Grep,Glob,Bash,Agent")
         self.assertEqual(t[2], "q" + run.FORCED)  # forced suffix as F
         self.assertIn("mesh-mcp", mcp["mcpServers"])  # MeshMCP loaded as F
         self.assertNotIn("--disallowedTools", f + a)
-        self.assertEqual([x for x in t if x not in ("--disallowedTools", "Grep,Glob,Bash")], [x.replace("mcp-F", "mcp-T") for x in f])
+        self.assertEqual([x for x in t if x not in ("--disallowedTools", "Grep,Glob,Bash,Agent")], [x.replace("mcp-F", "mcp-T") for x in f])
 
     def test_arm_b_gets_an_isolated_home(self):
         with tempfile.TemporaryDirectory() as w:

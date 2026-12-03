@@ -5,7 +5,7 @@ protocol of [`docs/pilot-scorecard.md`](../../../docs/pilot-scorecard.md). One J
 is appended to the results file, with tokens (input, output, cache read, cache write), tool calls
 (all, MeshMCP), turns, API and wall time, cost and success.
 
-Arms: A without MeshMCP, B with it, C = B plus the routing text as `CLAUDE.md`, T = F with the search tools removed (`--disallowedTools Grep,Glob,Bash`; Read and Write stay; the row lists `disallowed_tools`), F = B with one fixed sentence appended
+Arms: A without MeshMCP, B with it, C = B plus the routing text as `CLAUDE.md`, T = F with the search tools removed (`--disallowedTools Grep,Glob,Bash,Agent`; Read and Write stay; the row lists `disallowed_tools`), F = B with one fixed sentence appended
 to the prompt that names the MeshMCP tools (`FORCED` in `run.py`). F against A measures what the tool is worth once used,
 apart from whether an agent chooses it (B, C); it says nothing about routing.
 

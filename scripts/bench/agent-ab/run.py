@@ -9,7 +9,7 @@ line per run to a results file:
       run only (--routing-file: the section `mesh-mcp init --write-ide-config` installs)
   F = B with FORCED appended to the prompt: the tool is named, so F against A measures what MeshMCP
       is worth once used, apart from whether an agent chooses it
-  T = F with the search tools removed from the child (--disallowedTools Grep,Glob,Bash; Read and Write stay): the agent
+  T = F with the search tools removed from the child (--disallowedTools Grep,Glob,Bash,Agent; Read and Write stay): the agent
       cannot fall back to grep, so T against A measures what the tool alone gives, and T's rows say whether it can be used
 
 SAFETY: this spends real money. The default is a dry run that only prints the
@@ -152,7 +152,7 @@ def mcp_config(arm, args, task, workdir):
     return path
 
 
-TOOL_ARM_DISALLOWED = ("Grep", "Glob", "Bash")  # arm T: no search, no shell; Read opens a row's file, Write makes ANSWER.txt
+TOOL_ARM_DISALLOWED = ("Grep", "Glob", "Bash", "Agent")  # arm T: no search, no shell, no subagent (it would bring them back); Read opens a row's file, Write makes ANSWER.txt
 FORCED = (" Use the MeshMCP tools (the mcp__mesh-mcp__* tools) to answer this question, then check what matters with"
           " your usual tools.")
 
