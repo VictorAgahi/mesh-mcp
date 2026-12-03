@@ -436,7 +436,7 @@ impl MarkdownFormatter {
     /// redaction marker), then [`Self::flow_name`]. The labels themselves stay as the engine
     /// compares them.
     fn flow_topic(topic: &str) -> String {
-        Self::flow_name(&crate::anomalies::shown_key(topic))
+        Self::flow_name(&crate::flow_graph::shown_label(topic))
     }
 
     /// The enclosing callable of a first step, as `` `Name` (F1:3)``.

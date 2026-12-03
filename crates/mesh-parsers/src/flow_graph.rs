@@ -279,7 +279,7 @@ pub(crate) fn shown_topic_text(key: &str) -> String {
 
 /// A channel label (`kafka:orders`, `orders`) through the topic gate: the broker qualifier is
 /// kept, the key is judged alone.
-fn shown_label(label: &str) -> String {
+pub(crate) fn shown_label(label: &str) -> String {
     match split_qualified_topic_key(label) {
         Some((b, key)) => clip(&format!("{}:{}", b.slug(), shown_topic_text(key))),
         None => shown_topic_text(label),

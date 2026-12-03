@@ -167,7 +167,7 @@ fn confidence_rank(c: EdgeConfidence) -> u8 {
 /// the redaction marker; the group is still keyed by the hub's own name).
 fn shown_topic_group(graph: &ContractGraph, node: &ContractNode) -> String {
     let shown = graph.hub_display(node);
-    crate::anomalies::shown_key(&shown)
+    crate::flow_graph::shown_label(&shown)
 }
 
 fn is_topic_hub(node: &ContractNode) -> bool {

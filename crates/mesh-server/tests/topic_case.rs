@@ -251,13 +251,15 @@ async fn a_token_shaped_spelling_is_masked_in_the_topology_and_the_trace() {
         "import {{ connect }} from 'nats';\nexport async function p() {{\n  const nc = await connect({{ servers: 'x' }});\n  nc.publish('{token}', '1');\n  nc.publish('Ok.Mixed', '1');\n}}\n"
     );
     let subscriber = format!(
-        "import {{ connect }} from 'nats';\nexport async function s() {{\n  const nc = await connect({{ servers: 'x' }});\n  nc.subscribe('{token}');\n  nc.subscribe('Ok.Mixed');\n}}\n"
+        "import {{ connect }} from 'nats';\nexport async function s() {{\n  const nc = await connect({{ servers: 'x' }});\n  nc.subscribe('{token}');\n  nc.subscribe('Ok.Mixed');\n  nc.subscribe('Orders.>');\n}}\n"
     );
     let (_dir, state) = workspace_of(&[("pub/main.ts", publisher), ("sub/main.ts", subscriber)]);
     let mesh = call(&state, "visualize_mesh", json!({})).await;
     assert!(!mesh.contains("4eC39Hq"), "{mesh}");
     assert!(mesh.contains(marker), "{mesh}");
     assert!(mesh.contains("Ok.Mixed<br/>"), "{mesh}");
+    // A wildcard is a name, not a secret: the gate must not redact it.
+    assert!(mesh.contains("Orders.#gt;<br/>"), "{mesh}");
     for direction in ["forward", "reverse"] {
         let trace = call(
             &state,
