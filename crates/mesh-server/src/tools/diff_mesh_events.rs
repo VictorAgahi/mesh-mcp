@@ -961,6 +961,20 @@ export class ReportListener {
         }
     }
 
+    /// The spelling a channel is shown with goes through the gate the lower case key went through.
+    #[test]
+    fn a_mixed_case_spelling_goes_through_the_same_gate() {
+        use super::{shown_key, REDACTED};
+        let token = format!("{}{}", "sk_", "live_4eC39HqLyjWDarjtT1zdp7dc");
+        let hunter = format!("hunter{}-prod-x", 2);
+        for bad in [&token, &hunter] {
+            for spelling in [bad.to_uppercase(), bad.to_lowercase(), bad.to_string()] {
+                assert_eq!(shown_key(&spelling), REDACTED, "{spelling}");
+            }
+        }
+        assert_eq!(shown_key("PIZZA_STATUS"), "PIZZA_STATUS");
+    }
+
     /// A channel is shown as its sites spell it (the working tree's, else the base's), though it
     /// is joined and keyed lower case: `Orders` at both ends reads `kafka:Orders`; a consumer
     /// that writes `orders` makes the spellings disagree, so the key is shown.

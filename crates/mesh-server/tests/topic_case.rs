@@ -179,3 +179,54 @@ async fn a_credential_shaped_via_key_is_masked_in_every_spelling() {
         assert!(vias[0].contains(marker), "{}", vias[0]);
     }
 }
+
+/// A topic a configuration file names (`${key}` resolved through `application.properties`) is
+/// shown as the file wrote the value, not lower case (the `PIZZA_STATUS` of the field report).
+#[tokio::test]
+async fn a_topic_resolved_from_configuration_keeps_the_case_of_its_value() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("mesh-mcp.toml"),
+        "[workspace]\nname = \"t\"\nversion = \"1.0.0\"\nroots = [\".\"]\n\n[engines.contracts]\nenabled = true\n",
+    )
+    .expect("config");
+    std::fs::write(
+        dir.path().join("application.properties"),
+        "app.status.topic=PIZZA_STATUS\n",
+    )
+    .expect("props");
+    std::fs::write(
+        dir.path().join("Svc.java"),
+        "package a;\npublic class Svc {\n  @KafkaListener(topics = \"${app.status.topic}\")\n  public void on(String m) {}\n}\n",
+    )
+    .expect("java");
+    let root = dunce::canonicalize(dir.path()).expect("canonicalize");
+    let config = Config::load_from_file(&root.join("mesh-mcp.toml")).expect("config");
+    let roots = expand_roots(
+        &config.workspace.roots,
+        &root,
+        &config.workspace.workspace_root,
+    )
+    .expect("roots");
+    let audit = Arc::new(AuditLogger::new_in_memory().expect("audit"));
+    let rescan = Arc::new(BackgroundRescanEngine::new().expect("rescan"));
+    let state = Arc::new(AppState::new(config, roots, audit, rescan));
+    let snapshot = mesh_server::WorkspaceIndexer::build_snapshot(
+        &state.config,
+        &state.allowed_roots,
+        None,
+        None,
+        None,
+    );
+    state.install_snapshot(snapshot);
+    let text = call(
+        &state,
+        "analyze_impact",
+        json!({ "target": "pizza_status" }),
+    )
+    .await;
+    assert!(text.contains("| topic | `PIZZA_STATUS` |"), "{text}");
+    for row in text.lines().filter(|l| l.starts_with("| ")) {
+        assert!(!row.contains("pizza_status"), "{row}");
+    }
+}

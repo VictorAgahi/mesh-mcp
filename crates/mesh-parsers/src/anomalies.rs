@@ -727,6 +727,30 @@ mod tests {
         assert_eq!(shown_key("orders.*"), "orders.*");
     }
 
+    /// A topic is now shown as its sites spelled it: the gate must judge the spelling as it judged
+    /// the lower case key (backlog 77).
+    #[test]
+    fn a_mixed_case_spelling_goes_through_the_same_gate() {
+        let token = format!("{}{}", "sk_", "live_4eC39HqLyjWDarjtT1zdp7dc");
+        let hunter = format!("hunter{}-prod-x", 2);
+        let url = format!("postgres://u:{}@h/x", "pw");
+        let api = format!("{}_{}.*", "Api_Key", "ZQ7731");
+        for bad in [&token, &hunter, &url] {
+            for spelling in [bad.to_uppercase(), bad.to_lowercase(), bad.to_string()] {
+                assert_eq!(shown_key(&spelling), REDACTED, "{spelling}");
+            }
+        }
+        // The Via gate also takes a credential-shaped wildcard, in any case.
+        for spelling in [api.to_uppercase(), api.to_lowercase(), api.clone()] {
+            assert_eq!(
+                crate::flow_graph::shown_topic_text(&spelling),
+                REDACTED,
+                "{spelling}"
+            );
+        }
+        assert_eq!(shown_key("PIZZA_STATUS"), "PIZZA_STATUS");
+    }
+
     #[test]
     fn digit_heavy_names_print_and_tokens_do_not() {
         for name in [

@@ -1287,7 +1287,13 @@ mod tests {
         ];
         let nodes = impact_nodes(5, 4);
         let m = impact_matrix_of(&nodes);
-        let page = MarkdownFormatter::format_impact_matrix(&ContractGraph::new(), &m, &roots, 1, 2);
+        let page = MarkdownFormatter::format_impact_matrix(
+            &mesh_core::ContractGraph::new(),
+            &m,
+            &roots,
+            1,
+            2,
+        );
         assert!(
             page.contains("*Rows: 5 (2 EXTERNAL, 3 INTERNAL) — showing 2-3*"),
             "{page}"
@@ -1312,7 +1318,7 @@ mod tests {
         let nodes = impact_nodes(2000, 200);
         let m = impact_matrix_of(&nodes);
         let page = MarkdownFormatter::format_impact_matrix(
-            &ContractGraph::new(),
+            &mesh_core::ContractGraph::new(),
             &m,
             &roots,
             0,
