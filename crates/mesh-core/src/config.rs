@@ -166,9 +166,10 @@ pub struct WorkspaceConfig {
     #[serde(default)]
     pub mount_aliases: HashMap<String, String>,
     /// Global HTTP route prefix (`"/api/v1"`, as set by a framework's
-    /// `setGlobalPrefix`), prepended when `smart_search`, `analyze_impact` and
-    /// `visualize_mesh` display routes and accepted with or without when
-    /// matching. Never detected from source.
+    /// `setGlobalPrefix`, or a URI version such as `/v1`), prepended when
+    /// `smart_search`, `analyze_impact` and `visualize_mesh` display routes, and
+    /// accepted with or without when matching by those tools and `trace_flow`
+    /// (which prints routes as declared). Never detected from source.
     #[serde(default)]
     pub http_prefix: Option<String>,
     /// Per-root override of [`Self::http_prefix`], for a workspace whose roots
@@ -1118,6 +1119,28 @@ mod tests {
             "{base}[engines.contracts]\nenabled = true\n[[engines.contracts.patterns]]\nname = \"p\"\nkind = \"saga\"\nregex = 'x'\nfile_pattern = \"*.{{ts\"\n"
         );
         assert!(Config::load_from_str(&pattern).is_err());
+    }
+
+    /// The agent guide prints the default exclude list (the key replaces it): what it prints is what
+    /// the code defaults to, so the guide cannot drift.
+    #[test]
+    fn the_guides_default_exclude_list_is_the_one_in_the_code() {
+        // The strings of the first `exclude_patterns = [ ... ]` block of a doc.
+        let printed = |doc: &str| -> Vec<String> {
+            let block = &doc[doc.find("exclude_patterns = [").expect("a block")..];
+            let block = &block[..block.find(']').expect("a closing bracket")];
+            block
+                .split('"')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_string)
+                .collect()
+        };
+        let events = include_str!("../../../docs/agent-configure-events.md");
+        assert_eq!(printed(events), default_exclude_patterns());
+        // The setup guide prints the default list followed by the operator's own entries.
+        let setup = printed(include_str!("../../../docs/agent-setup.md"));
+        assert!(default_exclude_patterns().iter().all(|p| setup.contains(p)));
     }
 
     #[test]
