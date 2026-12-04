@@ -1213,6 +1213,38 @@ async fn trace_flow_prints_routes_with_the_per_root_prefix() {
     assert!(text.contains("route `POST /pkg/items`"), "{text}");
 }
 
+/// No prefix applies: the header keeps the target as asked, even when the step spells the route
+/// differently (a value-matched `GET /orders/42` against the declared `GET /orders/:id`).
+#[tokio::test]
+async fn trace_flow_header_keeps_the_typed_target_when_no_prefix_applies() {
+    let ctrl = "import { Controller, Get } from '@nestjs/common';\n@Controller('orders')\nclass C {\n  @Get(':id')\n  show() {\n    publish('audit.read', 1);\n  }\n}\n";
+    let (_dir, state) = rooted_workspace(&[("alpha", &[("ctrl.ts", ctrl)])]);
+    for target in ["GET /orders/42", "get /orders/:id"] {
+        let text = items_flow(&state, json!({ "target": target })).await;
+        assert!(
+            text.contains(&format!("## Flow trace for `{target}` (forward)")),
+            "{target}\n{text}"
+        );
+        assert!(
+            text.contains("route `GET /orders/:id` at"),
+            "{target}\n{text}"
+        );
+    }
+}
+
+/// A `fan_out` that cuts entry sites leaves their spelling unknown: the header keeps the target.
+#[tokio::test]
+async fn trace_flow_header_keeps_the_typed_target_when_fan_out_cut_entries() {
+    let (_dir, state) = prefixed_items("http_prefix = \"/api\"\n");
+    let args = json!({ "target": "POST /items", "fan_out": 1 });
+    let text = items_flow(&state, args).await;
+    assert!(text.contains("+1 more not followed, fan_out"), "{text}");
+    assert!(
+        text.contains("## Flow trace for `POST /items` (forward)"),
+        "{text}"
+    );
+}
+
 /// Negative control: no prefix configured, the route is printed as declared.
 #[tokio::test]
 async fn trace_flow_without_a_prefix_prints_the_declared_route() {

@@ -751,17 +751,21 @@ impl MarkdownFormatter {
         out.join(", ")
     }
 
-    /// The target as the page names it: the route of a route entry as the steps print it (with its
-    /// root's prefix) when every entry site spells it the same, else the target as asked.
+    /// The target as the page names it: the route of a route entry as the steps print it when a
+    /// prefix applies to every entry site and they all spell it the same; else the target as asked
+    /// (also when `fan_out` cut entries, whose spelling is unknown).
     pub(super) fn flow_target(trace: &FlowTrace, prefixes: &HttpPrefixes) -> String {
-        let shown: BTreeSet<String> = trace
-            .entries
-            .iter()
-            .filter(|_| trace.entry_kind == "route")
-            .filter_map(|n| mesh_core::routes::display_route(n, prefixes.text(n.repo_id)))
-            .collect();
+        let mut shown = BTreeSet::new();
+        let mut prefixed = 0;
+        if trace.entry_kind == "route" && trace.entries_more == 0 {
+            for n in &trace.entries {
+                let with = mesh_core::routes::display_route(n, prefixes.text(n.repo_id));
+                prefixed += usize::from(with != mesh_core::routes::display_route(n, None));
+                shown.extend(with);
+            }
+        }
         let text = match shown.iter().next() {
-            Some(route) if shown.len() == 1 => route.clone(),
+            Some(route) if shown.len() == 1 && prefixed == trace.entries.len() => route.clone(),
             _ => trace.target.to_string(),
         };
         Self::clamp_chars(&text.replace('`', "'"), Self::NOTE_NAME_CHARS)
