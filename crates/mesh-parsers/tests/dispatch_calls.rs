@@ -278,7 +278,7 @@ fn a_place_reached_by_a_resolved_and_a_declared_hop_keeps_the_declared_label() {
     let line = text
         .lines()
         .find(|l| l.starts_with("- `HookRegistry.order_closed`"))
-        .unwrap_or_else(|| panic!("no place\n{text}"));
+        .expect("place present");
     assert!(
         line.contains("[heuristic] [declared: handlers reach the hook registry through a local]"),
         "{line}"
@@ -292,7 +292,7 @@ fn a_place_reached_by_a_resolved_and_a_declared_hop_keeps_the_declared_label() {
     let mail = text
         .lines()
         .find(|l| l.starts_with("- `MailHook.order_closed`"))
-        .unwrap_or_else(|| panic!("no place\n{text}"));
+        .expect("place present");
     assert!(!mail.contains("handlers reach the hook registry"), "{mail}");
 }
 
