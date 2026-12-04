@@ -236,26 +236,43 @@ impl McpTool for TraceFlowTool {
         } else {
             None
         };
-        // The first page only: a later page would repeat it.
+        // The first page only: a later page would repeat it. A later page of an unforced reverse
+        // trace still needs its length, to choose the view the first page chose.
+        let first_page_note =
+            if offset == 0 || (args.view.is_none() && direction == FlowDirection::Reverse) {
+                unbound_note(&trace, target, state, &snapshot)
+            } else {
+                None
+            };
         let unbound = if offset == 0 {
-            unbound_note(&trace, target, state, &snapshot)
+            first_page_note.as_deref()
         } else {
             None
         };
-        let tail = gaps.iter().map(String::len).sum::<usize>()
-            + clash_note.as_ref().map_or(0, |n| n.len() + 1)
-            + unbound.as_ref().map_or(0, String::len);
-        let view = match args.view {
-            Some(View::Places) => TraceView::Places,
-            Some(View::Hops) => TraceView::Hops,
-            None => TraceView::Auto,
+        let side = |note: Option<&str>| {
+            gaps.iter().map(String::len).sum::<usize>()
+                + clash_note.as_ref().map_or(0, |n| n.len() + 1)
+                + note.map_or(0, str::len)
         };
-        let mut text =
-            MarkdownFormatter::format_flow_view(&trace, &state.allowed_roots, offset, tail, view);
+        let (tail, fit_tail) = (side(unbound), side(first_page_note.as_deref()));
+        let mut text = {
+            let view = match args.view {
+                Some(View::Places) => TraceView::Places,
+                Some(View::Hops) => TraceView::Hops,
+                None => TraceView::Auto,
+            };
+            MarkdownFormatter::format_flow_view(
+                &trace,
+                &state.allowed_roots,
+                offset,
+                (tail, fit_tail),
+                view,
+            )
+        };
         for note in &gaps {
             text.push_str(note);
         }
-        text.push_str(unbound.as_deref().unwrap_or_default());
+        text.push_str(unbound.unwrap_or_default());
         let text = if clash_note.is_some() {
             crate::tools::analyze_impact::with_literal_clash_note(text, graph, target)
         } else {

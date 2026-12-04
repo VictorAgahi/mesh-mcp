@@ -1499,7 +1499,7 @@ async fn a_long_reverse_trace_defaults_to_the_places_view() {
             !later.contains("Message-like calls the graph did not bind"),
             "{later}"
         );
-        assert!(later.contains("### "), "{later}");
+        assert!(later.contains("*Page of the places view of a trace of 41 hops"), "{later}");
     }
     assert!(
         places.len() > 1 && places[0].contains("*More places: repeat the same call with `offset: ")

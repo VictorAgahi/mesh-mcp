@@ -162,12 +162,13 @@ impl MarkdownFormatter {
     }
 
     /// [`Self::format_flow_trace`] or the places view, as `view` says. `offset` counts hops in the
-    /// first, places in the second; the choice depends on the trace, never on the page asked.
+    /// first, places in the second; the choice depends on the trace, never on the page asked:
+    /// `fit_tail` is the `tail` of the first page, so every page of a trace chooses the same view.
     pub fn format_flow_view(
         trace: &FlowTrace,
         roots: &[PathBuf],
         offset: usize,
-        tail: usize,
+        (tail, fit_tail): (usize, usize),
         view: TraceView,
     ) -> String {
         let places = match view {
@@ -176,7 +177,7 @@ impl MarkdownFormatter {
             TraceView::Auto => {
                 trace.direction == FlowDirection::Reverse
                     && !trace.entries.is_empty()
-                    && Self::flow_hops_page(trace, roots, 0, 0).1 < trace.hops.len()
+                    && Self::flow_hops_page(trace, roots, 0, fit_tail).1 < trace.hops.len()
             }
         };
         if places {
