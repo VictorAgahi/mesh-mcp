@@ -63,6 +63,10 @@
 //! An argument rule (9.0 T95, `callee` + `arg`) instead reads the argument the extractor recorded at
 //! each call site whose callee matches: the caller of that site reaches `Class.<m>`, `m` named by
 //! the argument (`CallFacts::call_args`), where a table rule links every caller to every target.
+//! The target of a declared edge is a path leaf like a `sink`-marked callable (9.0 T97): kept when
+//! an entry reaches it, even if it publishes nothing, and labelled `declared sink: <reason>, publishes
+//! nothing statically resolved`. A target that goes on to a publish is an ordinary step, unlabelled;
+//! an explicit `sink` or `entry` mark keeps its own label.
 //!
 //! Every walk is iterative with a visited set (cyclic injection, recursive calls).
 //! Callable ids are `CALLABLE_ID_BASE + k` in sorted (path, line, name) order and
@@ -371,6 +375,13 @@ impl CallFacts {
     pub fn merge(&mut self, other: CallFacts) {
         let offset = self.callables.len() as u32;
         let site_offset = self.call_sites.len() as u32;
+        debug_assert!(
+            other
+                .call_args
+                .iter()
+                .all(|a| (a.0 as usize) < other.call_sites.len()),
+            "a call_args index must name a call site of the same file"
+        );
         self.call_args.extend(
             other
                 .call_args
@@ -672,8 +683,9 @@ impl ContractGraph {
     /// Whether some file with call facts holds an entry (consumer, route, gRPC
     /// handler) and some file holds a producer.
     fn has_entry_and_producer(&self) -> bool {
-        // A mark rule makes any callable an entry or a sink: only the derive can tell.
-        if !self.marks.is_empty() && !self.call_facts.is_empty() {
+        // A mark rule makes any callable an entry or a sink, and the target of a dispatch rule
+        // is a leaf: only the derive can tell.
+        if (!self.marks.is_empty() || !self.dispatch.is_empty()) && !self.call_facts.is_empty() {
             return true;
         }
         let producers: HashSet<NodeId> = self.topic_producers.values().flatten().copied().collect();
@@ -2129,8 +2141,15 @@ impl<'g> Deriver<'g> {
             &adj,
             n + hubs,
         );
+        // The target of a declared edge ends a path like a sink mark does (its file seeds the backward walk).
+        let mut declared_target_file = vec![false; n];
+        for e in &declared.edges {
+            declared_target_file[self.callable(e.target).0] = true;
+        }
         let bwd_files = bfs(
-            (0..n).filter(|&i| !producer_lines[i].is_empty() || mark_sink_file[i]),
+            (0..n).filter(|&i| {
+                !producer_lines[i].is_empty() || mark_sink_file[i] || declared_target_file[i]
+            }),
             &radj,
             n + hubs,
         );
@@ -2243,6 +2262,7 @@ impl<'g> Deriver<'g> {
             }
         }
         drop(constructed);
+        let real_producers = producers.clone();
         // A marked callable counts only in a candidate file, like a site: a file off every
         // entry -> producer path holds no path.
         for (g, set) in [
@@ -2251,9 +2271,32 @@ impl<'g> Deriver<'g> {
         ] {
             set.extend(g.keys().copied().filter(|&c| candidate[self.callable(c).0]));
         }
+        // A declared dispatch target is kept as a path leaf, as if a `sink` mark selected it
+        // (T97): the hop the project wrote must not vanish because the target publishes nothing.
+        // Only a declared edge whose caller an entry reaches counts (an edge from an unreached
+        // caller says nothing about this target); its rule, the first in configured order, labels it.
         let fwd = reach(entries, &out_edges);
+        let mut declared_target: BTreeMap<usize, usize> = BTreeMap::new();
+        for e in &declared.edges {
+            if fwd.contains(&e.caller) && candidate[self.callable(e.target).0] {
+                declared_target.entry(e.target).or_insert(e.rule);
+            }
+        }
+        producers.extend(declared_target.keys().copied());
         let bwd = reach(producers, &in_edges);
         let kept: BTreeSet<usize> = fwd.intersection(&bwd).copied().collect();
+        // Only a target with nothing kept past it is a leaf: one that goes on to a publish is
+        // an ordinary step, and "publishes nothing" would be false of it.
+        declared_target.retain(|&t, _| {
+            kept.contains(&t)
+                && !real_producers.contains(&t)
+                && !marked.entries.contains_key(&t)
+                && !marked.sinks.contains_key(&t)
+                && !out_edges[out_edges.partition_point(|e| e.0 < t)..]
+                    .iter()
+                    .take_while(|e| e.0 == t)
+                    .any(|e| e.1 != t && kept.contains(&e.1))
+        });
 
         // Materialize, ids in (path, line, name) order.
         let mut order: Vec<(usize, &'g CallableFact, usize)> = kept
@@ -2309,6 +2352,21 @@ impl<'g> Deriver<'g> {
                         },
                     );
                 }
+            }
+            if let Some(r) = declared_target
+                .get(&g)
+                .and_then(|&r| self.graph.dispatch.get(r))
+            {
+                call_marks.insert(
+                    id,
+                    super::marks::CallMark {
+                        role: crate::config::MarkRole::Sink,
+                        label: compact_str::format_compact!(
+                            "{}, publishes nothing statically resolved",
+                            r.reason
+                        ),
+                    },
+                );
             }
             callables.push(ContractNode {
                 id,

@@ -97,7 +97,9 @@ impl<'g> Deriver<'g> {
                 } => {
                     'args: for (i, (_, f)) in self.files.iter().enumerate() {
                         for &CallArg(si, pos, ref methods) in &f.facts.call_args {
-                            let Some(site) = f.facts.call_sites.get(si as usize) else {
+                            let site = f.facts.call_sites.get(si as usize);
+                            debug_assert!(site.is_some(), "call_args names a missing call site");
+                            let Some(site) = site else {
                                 continue;
                             };
                             if usize::from(pos) != *arg || !callee.is_match(site.callee.as_str()) {

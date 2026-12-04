@@ -156,19 +156,34 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    to = "Handlers.on_*"
    reason = "events table"
    ```
+   **The `+` in `to`.** `BaseHook+.{caller}` means every transitive subclass of `BaseHook` (the base
+   itself excluded). It is read only in the `to` of a `caller` rule (the fan-out): with
+   `caller = "HookRegistry.*"` it links `HookRegistry.order_closed` to `MailHook.order_closed` and
+   `SmsHook.order_closed` (a subclass of a subclass included), the same method name in each. In a
+   receiver or argument rule a `+` makes the rule invalid (`mesh-mcp doctor` says it is not read).
+   Forget it, writing `to = "BaseHook.{caller}"`, and the rule compiles as the table form, which looks
+   for a method literally named `caller`: zero edges, and `doctor` lists the rule as matched nothing.
+   Naming a method instead (`to = "BaseHook.order_closed"`) is also the table form and reaches that
+   one class only: the hop lands on the base method, never on the subclass methods. The receiver and
+   argument forms reach the class they name, not its subclasses: when the receiver holds a base
+   class, add a fan-out rule behind it, as above.
    Prefer the `callee` + `arg` form whenever the code names the target in an argument. The table
    form over-approximates: it links every callable matching `caller` to every target, so a helper
    `fire_event(registry, Events.ORDER_PAID, order)` called from 25 places makes all 25 callers look
    like entries of every event (16 of 25 declared entries of one reverse trace were wrong for that
    reason alone). Use the table form only when no argument names the target, with the narrowest globs
    you can, and read the extra hops it adds. The argument form reads Python and TypeScript call
-   sites; `{arg}` may carry a prefix or suffix (`Handlers.on_{arg}`) and `to` must hold it once. The
+   sites; a broad `callee` glob (`*`) keeps every file holding a matching call site out of pruning,
+   which costs memory on a large workspace: keep the glob as narrow as the helper's name allows;
+   `{arg}` may carry a prefix or suffix (`Handlers.on_{arg}`) and `to` must hold it once. The
    argument must be a dotted identifier (`Events.ORDER_PAID`) or a list or tuple literal of them; a
    string literal, a call, a bare variable, a keyword argument (`event=Events.X`) or a position after
    a `*args` spread gives no edge and is counted ("call site(s) of a `callee` + `arg` rule name no
    target", in `trace_flow` and `mesh-mcp doctor`). The class and method come from your `to`, so the
    method names must match the lowercased constant (`ORDER_PAID` gives `order_paid`). A class name is looked up by name among the workspace classes of
-   the same language. Only a receiver rule marks homonym classes `ambiguous` (all kept); the fan-out
+   the same language. A method passed as a value is the same form: with `callee = "run_hook"`,
+   `arg = 1` and `to = "HookRegistry.{arg}"`, the call `run_hook(registry.on_paid, x)` makes its caller
+   reach `HookRegistry.on_paid` (the last segment of the dotted argument, lowercased). Only a receiver rule marks homonym classes `ambiguous` (all kept); the fan-out
    and table forms match classes by name and keep every class of that name without marking it. The
    fan-out and table forms have no call site, so their hops print without an `at <line>`. A receiver
    rule also reads a name imported out of a module (`from app.hooks import registry`), not only a
@@ -177,6 +192,35 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    missing") and in `mesh-mcp doctor`. Re-run
    `trace_flow` after each rule and keep the rule only if the new hops are real (read them).
    `mesh-mcp doctor` lists the rules, the ones it cannot read and the ones that matched nothing.
+   A callable a declared hop reaches is kept even when it publishes nothing, as long as an entry
+   reaches the caller of that hop: it shows in forward traces as a leaf
+   `[declared sink: <your reason>, publishes nothing statically resolved]` (the hop is the project's
+   claim, and "publishes nothing statically resolved" is not "does nothing"). A rule whose callers no
+   entry reaches adds nothing to a trace. Give the leaf your own name with a `sink` mark (step 7) when
+   the reason is not enough; the mark's label wins. A leaf takes a `fan_out` slot like any callee: a
+   broad table rule with more targets than `fan_out` can push a publishing target out of a trace
+   (the trace says its fan-out bound was hit), so keep table globs narrow. A target that is also
+   marked `role = "entry"` and publishes nothing is not shown as a leaf (known limit).
+   **What you cannot declare (yet).** Each of these has no form today; the symptom is what you will
+   see, and what to do is the same every time: do not spend the budget on a rule that cannot match,
+   say it in a comment above the rule you did write (or in `mesh-coverage.md`) and grep for the
+   targets by hand.
+   - A method passed as a value when the class is NOT fixed (`bus.on("paid", self.handle)` where
+     `self` is any of several classes), or whose name is camelCase (`registry.onPaid`: the argument
+     form lowercases the name, so `to` would look for `onpaid`): the chain stops at the helper that
+     receives it. With a fixed class and a snake_case name it IS expressible, see the argument form.
+   - `cls.m()` and `super().m()` dispatch: the receiver is not a name a rule can state, so the hop
+     from the caller to the subclass override is missing.
+   - A callback table filled at runtime (`handlers.onMessage = ...; handlers[kind](msg)`): the
+     lookup is by a variable, so no site names a target and no hop leaves the dispatching function.
+   - A registry keyed by a class (`ofType(handler.event)`): the key is a type, not a method name;
+     the trace stops at the registry and the handlers are listed nowhere.
+   - A keyword or string-literal argument for the argument form (`fire_event(event="order_paid")`,
+     `fire_event(registry, "order_paid", o)`): no target is read; the site is counted ("call site(s)
+     of a `callee` + `arg` rule name no target") and no hop is declared.
+   - Java, Go and C# for the argument form: the extractor records the arguments of Python and
+     TypeScript call sites only, so such a rule matches nothing there (`doctor` says it matched
+     nothing).
    Invented names above: write the names of the codebase you are reading, and only what you saw in
    its code. Calls on locals of other languages are not recorded; the same gate would extend to them
    one extractor at a time.
@@ -185,7 +229,8 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    Two shapes fall out: an entry no parser knows (a job or action framework: `class CloseOrder(BaseAction):
    def run(self): ...`, a command, a hook), whose chain is pruned because nothing starts it, and a
    leaf that publishes nothing (a workflow step's `execute()` reached from a worker), which is the
-   effect the user asks about but is pruned too. Run `trace_flow` from a publish you know
+   effect the user asks about but is pruned too (a callable that a `[[engines.calls.dispatch]]` rule
+   reaches is kept without a mark; a `sink` mark is how you name it). Run `trace_flow` from a publish you know
    (`direction: reverse`) and from a worker, see which one is missing, then declare it. Every
    selector you give must match; at least one is required; `reason` and `label` are required:
    ```toml

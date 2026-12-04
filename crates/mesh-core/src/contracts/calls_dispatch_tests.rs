@@ -239,8 +239,11 @@ fn a_fixed_method_receiver_rule_ignores_the_callee_name() {
     let mut files = hooks();
     files[0].facts.call_sites = vec![site(0, "anything", local("registry"), 5)];
     let g = build_with(&rules, &files);
-    // `other` reaches no producer: the edge is pruned, the rule still matched.
-    assert!(calls(&g).is_empty());
+    // `other` publishes nothing: the declared hop is kept as a leaf, not pruned.
+    assert_eq!(
+        sorted(calls(&g)),
+        sorted(vec![edge("handle", "HookRegistry.other", H)])
+    );
     assert_eq!(g.dispatch_rule_hits(), &[(0, 1)]);
 }
 
@@ -434,8 +437,10 @@ fn a_delta_that_restores_the_producers_finds_the_declared_chain_of_a_full_build(
         files
     };
     let mut live = build_with(&rules, &no_producers(hooks()));
-    assert!(calls(&live).is_empty());
-    assert_eq!(live.call_stats().local_files_kept, 1);
+    // Nothing publishes: the declared hops end on leaves, which are kept (T97).
+    assert_eq!(calls(&live).len(), 3);
+    // api.py is on a path now (entry to a declared leaf), so it is a candidate, not a kept one.
+    assert_eq!(live.call_stats().local_files_kept, 0);
     assert_eq!(
         live.call_facts
             .get(&path("/w/app/api.py"))
@@ -547,4 +552,189 @@ fn a_fan_out_never_declares_an_edge_from_a_method_to_itself() {
     );
     // A fan-out edge has no call site: line 0, which the hop prints without an `at`.
     assert!(metadata(&g).contains(&"declared: mail runs its subclasses L0".to_string()));
+}
+
+/// The hooks of `hooks()` with nothing published at all: every declared target is a leaf.
+fn silent_hooks() -> Vec<FileSpec> {
+    let mut files = hooks();
+    for f in &mut files {
+        f.producers.clear();
+    }
+    files
+}
+
+/// (callable names, mark text of the last step) of every forward hop from `handle`.
+fn hops_from_handle(g: &ContractGraph) -> Vec<(Vec<String>, Option<String>)> {
+    let trace = g.trace_flow(
+        FlowEntry::Handler("handle"),
+        FlowDirection::Forward,
+        FlowBounds::default(),
+        &|_| false,
+    );
+    let mut v: Vec<_> = trace
+        .hops
+        .iter()
+        .map(|h| {
+            (
+                h.steps.iter().map(|s| s.node.name.to_string()).collect(),
+                h.steps.last().and_then(|s| s.mark).map(CallMark::text),
+            )
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn a_declared_target_that_publishes_nothing_is_kept_as_a_labelled_leaf() {
+    let leaf = |t: &str| {
+        (
+            vec![
+                "handle".to_string(),
+                "HookRegistry.order_closed".to_string(),
+                t.to_string(),
+            ],
+            Some(
+                "declared sink: the registry runs every registered hook by name, publishes nothing statically resolved"
+                    .to_string(),
+            ),
+        )
+    };
+    let g = build_with(&both_rules(), &silent_hooks());
+    assert_eq!(
+        hops_from_handle(&g),
+        vec![leaf("MailHook.order_closed"), leaf("SmsHook.order_closed")]
+    );
+    // The first declared hop (the registry) goes on to the hooks: not a leaf, no label.
+    assert_eq!(
+        g.callable_nodes()
+            .iter()
+            .filter(|c| g.call_mark(c.id).is_some())
+            .count(),
+        2
+    );
+    // Control: the same facts without a rule declare no hop and keep no leaf.
+    let none = build_with(&[], &silent_hooks());
+    assert!(hops_from_handle(&none).is_empty());
+    assert!(none.callable_nodes().is_empty());
+    // Control: a hook that publishes is an ordinary end, not a labelled leaf.
+    let g = build_with(&both_rules(), &hooks());
+    assert!(hops_from_handle(&g).iter().all(|(_, m)| m.is_none()));
+    assert_eq!(hops_from_handle(&g).len(), 2);
+    assert!(g
+        .callable_nodes()
+        .iter()
+        .all(|c| g.call_mark(c.id).is_none()));
+}
+
+#[test]
+fn a_sink_mark_on_a_declared_target_keeps_its_own_label() {
+    use crate::config::{MarkRole, MarkRule};
+    let mark = MarkRule {
+        role: MarkRole::Sink,
+        label: "hook".to_string(),
+        reason: "declared by the project".to_string(),
+        extends: None,
+        method: Some("order_closed".to_string()),
+        path: Some("app/hooks/mail.py".to_string()),
+        name: None,
+        display: None,
+    };
+    let mut g = ContractGraph::new();
+    g.set_call_marks(&[mark], &[std::path::PathBuf::from("/w")]);
+    g.set_dispatch_rules(&both_rules());
+    for f in &silent_hooks() {
+        refold(&mut g, f);
+    }
+    g.reconcile_edges();
+    let labels: Vec<Option<String>> = hops_from_handle(&g).into_iter().map(|h| h.1).collect();
+    assert!(labels.contains(&Some("declared sink: hook".to_string())));
+}
+
+#[test]
+fn a_delta_reload_keeps_the_declared_leaves_of_a_full_build() {
+    let rules = both_rules();
+    let full = build_with(&rules, &silent_hooks());
+    assert!(full
+        .canonical_lines()
+        .iter()
+        .any(|l| l.starts_with("mark ")));
+
+    // The leaf's file is re-folded with its method renamed: that leaf is gone ...
+    let mut changed = silent_hooks();
+    changed[4].facts.callables[0].name = CompactStr::new("order_cancelled");
+    let mut live = build_with(&rules, &silent_hooks());
+    live.patch_files([Path::new(changed[4].path)]);
+    refold(&mut live, &changed[4]);
+    live.reconcile_delta();
+    assert_eq!(
+        live.canonical_lines(),
+        build_with(&rules, &changed).canonical_lines()
+    );
+    assert_ne!(live.canonical_lines(), full.canonical_lines());
+
+    // ... the file is removed ...
+    live.patch_files([Path::new(changed[4].path)]);
+    live.reconcile_delta();
+    let mut removed = silent_hooks();
+    removed.remove(4);
+    assert_eq!(
+        live.canonical_lines(),
+        build_with(&rules, &removed).canonical_lines()
+    );
+
+    // ... and back: the original file re-added restores the full layer.
+    let original = silent_hooks();
+    refold(&mut live, &original[4]);
+    live.reconcile_delta();
+    assert_eq!(live.canonical_lines(), full.canonical_lines());
+}
+
+#[test]
+fn a_target_reached_by_an_ordinary_call_is_not_labelled_by_a_rule_from_an_unreached_caller() {
+    // `handle` (an entry) calls `Api.on_audit` through `self`; a table rule from `fire_x`, which
+    // no entry reaches, also targets it. The declared edge says nothing about this trace.
+    let api = |fire: bool| {
+        let mut sites = vec![site(0, "on_audit", CallReceiver::This, 5)];
+        if fire {
+            sites.push(site(0, "fire_x", CallReceiver::SameModule, 6));
+        }
+        spec(
+            "/w/app/api.py",
+            CallFacts {
+                callables: vec![
+                    callable(Some("Api"), "handle", 3, 7),
+                    callable(Some("Api"), "on_audit", 8, 9),
+                    callable(None, "fire_x", 11, 12),
+                ],
+                call_sites: sites,
+                types: vec![class("Api", TypeFactKind::Class, &[])],
+                ..CallFacts::default()
+            },
+            vec![(3, "orders")],
+            vec![],
+        )
+    };
+    let table = [rule(
+        None,
+        Some("fire_x"),
+        "Api.on_audit",
+        "an unreached table rule",
+    )];
+    let g = build_with(&table, &[api(false)]);
+    assert!(g
+        .callable_nodes()
+        .iter()
+        .all(|c| g.call_mark(c.id).is_none()));
+    assert!(hops_from_handle(&g).is_empty());
+    // Control: once an entry reaches `fire_x` the same rule labels the leaf.
+    let g = build_with(&table, &[api(true)]);
+    assert_eq!(
+        g.callable_nodes()
+            .iter()
+            .filter(|c| g.call_mark(c.id).is_some())
+            .map(|c| c.name.to_string())
+            .collect::<Vec<_>>(),
+        vec!["Api.on_audit"]
+    );
 }
