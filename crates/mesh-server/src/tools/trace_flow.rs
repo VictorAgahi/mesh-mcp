@@ -1,6 +1,8 @@
 use crate::protocol::RequestMeta;
 use crate::tools::{McpTool, ToolError, ToolOutput};
-use mesh_core::routes::{find_routes, missing_prefix_hint, RouteQuery, RouteRank};
+use mesh_core::routes::{
+    django_view_hint, find_routes, missing_prefix_hint, RouteQuery, RouteRank,
+};
 use mesh_core::{AppState, CompactStr, FlowBounds, FlowDirection, FlowEntry};
 use mesh_parsers::{MarkdownFormatter, TraceView};
 use schemars::JsonSchema;
@@ -216,6 +218,12 @@ impl McpTool for TraceFlowTool {
                         include_tests,
                         &state.allowed_roots,
                     );
+                    if let Some(hint) = django_view_hint(graph) {
+                        prefix_hint = Some(match prefix_hint {
+                            Some(p) => format!("{p} {hint}"),
+                            None => hint.to_string(),
+                        });
+                    }
                 }
                 FlowEntry::Route(hits.iter().map(|h| h.node.id).collect())
             }

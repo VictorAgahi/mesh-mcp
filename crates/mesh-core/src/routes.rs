@@ -510,6 +510,25 @@ pub fn find_routes<'g>(
     (hits, hidden_tests)
 }
 
+/// Signature prefix of a Django / DRF view entry: it names the view, never a path.
+pub const DJANGO_VIEW_SIGNATURE: &str = "django-view ";
+
+/// The hint for a route query that matched nothing in a graph that holds Django view entries:
+/// their paths live in `urls.py`, which is not read, so only the view name finds them.
+pub fn django_view_hint(graph: &ContractGraph) -> Option<&'static str> {
+    graph
+        .all_nodes()
+        .any(|n| {
+            n.kind == NodeKind::HttpEndpoint
+                && n.signature
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with(DJANGO_VIEW_SIGNATURE))
+        })
+        .then_some(
+            "Django paths are not read from `urls.py`: trace the view by name (`Class.method`).",
+        )
+}
+
 /// The hint for a route query that matched nothing: with one leading segment removed (a URI
 /// version such as `/v1`, or a global prefix) it names routes whose root has no `http_prefix`.
 /// A hint only, never a match; empty when the query has one segment or nothing fits.
