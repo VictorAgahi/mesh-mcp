@@ -646,3 +646,37 @@ async fn trace_flow_hint_lists_the_exact_route_first_and_counts_the_rest() {
     assert!(text.contains("`POST /orders/create`"), "{text}");
     assert!(text.contains("and 1 more exists without"), "{text}");
 }
+
+#[tokio::test]
+async fn trace_flow_route_query_hints_that_django_paths_are_not_read() {
+    let guard = tempfile::tempdir().expect("tempdir");
+    let dir = dunce::canonicalize(guard.path()).expect("canonical");
+    let svc = dir.join("shop");
+    std::fs::create_dir_all(&svc).expect("mkdir");
+    std::fs::write(
+        svc.join("views.py"),
+        "from rest_framework.viewsets import ModelViewSet\n\n\nclass TrayViewSet(ModelViewSet):\n    def create(self, request):\n        pass\n",
+    )
+    .expect("write");
+    let config =
+        Config::load_from_str("[workspace]\nname = \"tmp\"\nroots = [\"shop\"]\n").expect("config");
+    let state = build_state(config, &dir, None);
+    let text = flow_text(&state, "POST /trays").await;
+    assert!(text.contains("Entry: no match"), "{text}");
+    assert!(
+        text.contains("Django paths are not read from `urls.py`: trace the view by name"),
+        "{text}"
+    );
+    // By name, the view is an entry.
+    let by_name = flow_text(&state, "TrayViewSet.create").await;
+    assert!(!by_name.contains("Django paths"), "{by_name}");
+    assert!(by_name.contains("TrayViewSet.create"), "{by_name}");
+}
+
+#[tokio::test]
+async fn trace_flow_route_query_has_no_django_hint_without_view_entries() {
+    let (_guard, state) = orders_state("");
+    let text = flow_text(&state, "POST /trays").await;
+    assert!(text.contains("Entry: no match"), "{text}");
+    assert!(!text.contains("Django"), "{text}");
+}
