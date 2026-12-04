@@ -89,7 +89,7 @@ pub struct TraceFlowArgs {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
-        description = "places: each distinct place of the trace once (entries, publishers, intermediate callers, topics) with the hops it appears in; hops: the trace hop by hop. Default: forward, hops; reverse, hops when the whole trace fits one page, else places (the first line says so). Page with `offset` in either view."
+        description = "places: each distinct place of the trace once (entries, publishers, intermediate callers, topics) with the hops it appears in; hops: the trace hop by hop. Default: forward, hops; reverse, hops when the whole trace fits one page, else places (the first line says so). Page with `offset` in either view. DO NOT pass an `offset` from one view to the other (it counts hops in `hops`, places in `places`)."
     )]
     pub view: Option<View>,
 

@@ -1554,3 +1554,71 @@ async fn a_short_reverse_trace_and_view_hops_keep_the_hop_output() {
         "{long}"
     );
 }
+
+/// T96 review: the places view says "covered by" where the hop view does, never "chain end", for a
+/// concrete subject next to the wildcard that covers it. (Forward: the publish is linked to the
+/// concrete topic and to the wildcard hub that hears it, in one hop.)
+#[tokio::test]
+async fn both_views_say_a_concrete_topic_is_covered_by_its_wildcard() {
+    let (_dir, state) = rooted_workspace(&[
+        (
+            "hub",
+            &[(
+                "main.ts",
+                "subscribe('q', ['in.topic'], onIn);\nfunction onIn() {\n  publish('kitchen.accepted', 1);\n}\n",
+            )],
+        ),
+        (
+            "kitchen",
+            &[(
+                "main.ts",
+                "subscribe('q', ['kitchen.*'], onKitchen);\nfunction onKitchen() {\n  publish('done.topic', 1);\n}\n",
+            )],
+        ),
+    ]);
+    for view in ["hops", "places"] {
+        let text = call(
+            &state,
+            "trace_flow",
+            json!({ "target": "in.topic", "view": view }),
+        )
+        .await;
+        assert!(
+            text.contains("no direct consumer (covered by `kitchen.*`)"),
+            "{view}\n{text}"
+        );
+        assert!(
+            !text.contains("`kitchen.accepted`: no consumer statically resolved"),
+            "{view}\n{text}"
+        );
+    }
+}
+
+/// T96 review: the depth bound says how many counterparts it left unexpanded, in the places view too.
+#[tokio::test]
+async fn the_places_view_counts_what_the_event_depth_left_unexpanded() {
+    let (_dir, state) = rooted_workspace(&[
+        (
+            "hub",
+            &[(
+                "main.ts",
+                "subscribe('q', ['in.topic'], onIn);\nfunction onIn() {\n  publish('mid.topic', 1);\n}\n",
+            )],
+        ),
+        (
+            "next",
+            &[(
+                "main.ts",
+                "subscribe('q', ['mid.topic'], onMid);\nfunction onMid() {\n  publish('end.topic', 1);\n}\n",
+            )],
+        ),
+    ]);
+    let args = json!({ "target": "in.topic", "event_depth": 1, "view": "places" });
+    let text = call(&state, "trace_flow", args).await;
+    assert!(
+        text.contains(
+            "`mid.topic`: **Depth limit reached**: 1 consumer(s) not expanded (event_depth 1)"
+        ),
+        "{text}"
+    );
+}

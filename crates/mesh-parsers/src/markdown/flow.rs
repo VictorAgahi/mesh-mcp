@@ -17,8 +17,8 @@ mod places;
 
 use super::MarkdownFormatter;
 use mesh_core::{
-    ContractNode, EdgeConfidence, FlowDirection, FlowEnd, FlowHop, FlowLimit, FlowOutcome,
-    FlowSite, FlowStep, FlowStepKind, FlowTrace, RepoId,
+    ContractNode, EdgeConfidence, FlowDirection, FlowEnd, FlowHop, FlowLimit, FlowNext,
+    FlowOutcome, FlowSite, FlowStep, FlowStepKind, FlowTrace, RepoId,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -634,17 +634,7 @@ impl MarkdownFormatter {
                         format!("continues in hop {}", Self::compact_ids(&names))
                     }
                     FlowOutcome::NoCounterpart => {
-                        // A concrete subject next to a wildcard of the same hop that covers it and has
-                        // consumers: the wildcard's own outcome says what follows.
-                        let covering = hop.next.iter().find(|o| {
-                            !matches!(o.outcome, FlowOutcome::NoCounterpart)
-                                && mesh_core::is_subject_pattern(&o.topic)
-                                && !mesh_core::is_subject_pattern(&nx.topic)
-                                && mesh_core::subject_matches(
-                                    &o.topic.to_lowercase(),
-                                    &nx.topic.to_lowercase(),
-                                )
-                        });
+                        let covering = Self::flow_covering(hop, nx);
                         match covering {
                             Some(w) => format!(
                                 "no direct {counterpart} (covered by {})",
@@ -682,6 +672,17 @@ impl MarkdownFormatter {
                 format!("{}: {what}{more}", Self::flow_topic(&nx.topic))
             })
             .collect()
+    }
+
+    /// The wildcard of the same hop that covers a concrete subject with no counterpart of its own
+    /// and has consumers (forward) or producers (reverse): its own outcome says what follows.
+    fn flow_covering<'a>(hop: &'a FlowHop, nx: &FlowNext) -> Option<&'a FlowNext> {
+        hop.next.iter().find(|o| {
+            !matches!(o.outcome, FlowOutcome::NoCounterpart)
+                && mesh_core::is_subject_pattern(&o.topic)
+                && !mesh_core::is_subject_pattern(&nx.topic)
+                && mesh_core::subject_matches(&o.topic.to_lowercase(), &nx.topic.to_lowercase())
+        })
     }
 
     /// `already traced`, as the engine cut it. The engine marks a topic at the first hop that reaches

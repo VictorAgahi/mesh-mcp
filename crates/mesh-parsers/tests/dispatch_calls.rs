@@ -8,7 +8,7 @@ use mesh_core::{
     dispatch_receivers, CallReceiver, Config, ContractGraph, EdgeConfidence, FlowBounds,
     FlowDirection, FlowEntry,
 };
-use mesh_parsers::{ExtractConfig, MarkdownFormatter, PolyglotIndexer};
+use mesh_parsers::{ExtractConfig, MarkdownFormatter, PolyglotIndexer, TraceView};
 use std::path::{Path, PathBuf};
 
 const FILES: &[(&str, &str)] = &[
@@ -248,4 +248,67 @@ fn a_from_imported_object_a_rule_names_is_a_local_a_real_module_stays_a_namespac
             .collect::<Vec<_>>(),
         vec![CallReceiver::Namespace("registry".into())]
     );
+}
+
+/// T96: in the places view a place reached once by a resolved call and once by a declared dispatch of
+/// the same rank keeps the `declared` label (and the footer counts it), whichever comes first.
+#[test]
+fn a_place_reached_by_a_resolved_and_a_declared_hop_keeps_the_declared_label() {
+    let g = index(&rules());
+    let mut t = g.trace_flow(
+        FlowEntry::Handler("handle"),
+        FlowDirection::Forward,
+        FlowBounds::default(),
+        &|_| false,
+    );
+    // The same hop again, first, with its declared steps standing for resolved calls of the same rank.
+    let mut resolved = t.hops[0].clone();
+    for step in resolved
+        .steps
+        .iter_mut()
+        .filter(|s| s.declared_reason().is_some())
+    {
+        step.via = Some(mesh_core::CompactStr::new("injected_field"));
+        step.confidence = EdgeConfidence::Heuristic;
+    }
+    resolved.id = "0".to_string();
+    t.hops.insert(0, resolved);
+    let roots = [PathBuf::from("/w")];
+    let text = MarkdownFormatter::format_flow_view(&t, &roots, 0, (0, 0), TraceView::Places);
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("- `HookRegistry.order_closed`"))
+        .unwrap_or_else(|| panic!("no place\n{text}"));
+    assert!(
+        line.contains("[heuristic] [declared: handlers reach the hook registry through a local]"),
+        "{line}"
+    );
+    assert!(line.contains("hops 0, 1 (first at offset 0)"), "{line}");
+    assert!(
+        text.contains("2 place(s) reached through config-declared dispatch"),
+        "{text}"
+    );
+    // Each reason is said once on its place, never merged into another place's line.
+    let mail = text
+        .lines()
+        .find(|l| l.starts_with("- `MailHook.order_closed`"))
+        .unwrap_or_else(|| panic!("no place\n{text}"));
+    assert!(!mail.contains("handlers reach the hook registry"), "{mail}");
+}
+
+/// T96: a forced places view of a trace with an entry and no hop says so, with no impossible offset.
+#[test]
+fn a_places_view_of_a_trace_with_no_hop_says_so() {
+    let g = index(&rules());
+    let mut t = g.trace_flow(
+        FlowEntry::Handler("handle"),
+        FlowDirection::Forward,
+        FlowBounds::default(),
+        &|_| false,
+    );
+    t.hops.clear();
+    let roots = [PathBuf::from("/w")];
+    let text = MarkdownFormatter::format_flow_view(&t, &roots, 0, (0, 0), TraceView::Places);
+    assert!(text.contains("*No places: the trace has no hop"), "{text}");
+    assert!(!text.contains("offset below"), "{text}");
 }

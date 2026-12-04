@@ -33,6 +33,13 @@ struct Place<'g> {
     /// For a topic: what followed it (see [`Place::outcome_text`]); `more` is the fan_out left-over.
     outcomes: BTreeSet<u8>,
     more: usize,
+    /// Wildcard topics covering a topic that has no counterpart of its own (outcome 5).
+    covered_by: BTreeSet<String>,
+    /// Most counterparts a hop left unexpanded at the event_depth bound.
+    depth_cut_n: usize,
+    /// `declared: <reason>` of every occurrence reached through a config-declared dispatch rule,
+    /// whichever occurrence is the weakest one shown.
+    declared: BTreeSet<String>,
 }
 
 impl<'g> Place<'g> {
@@ -46,6 +53,9 @@ impl<'g> Place<'g> {
             guess: false,
             outcomes: BTreeSet::new(),
             more: 0,
+            covered_by: BTreeSet::new(),
+            depth_cut_n: 0,
+            declared: BTreeSet::new(),
         }
     }
 
@@ -95,6 +105,9 @@ impl MarkdownFormatter {
                     }
                 }
                 place.seen_in(i);
+                if let Some(label) = Self::declared_label(step) {
+                    place.declared.insert(label);
+                }
                 place.guess |= hop.fallback;
                 if k + 1 == hop.steps.len() {
                     place.chain_end |= hop.end == Some(FlowEnd::ChainEnd);
@@ -111,8 +124,17 @@ impl MarkdownFormatter {
                 place.more += nx.more;
                 place.outcomes.insert(match nx.outcome {
                     FlowOutcome::Followed(_) => 0,
-                    FlowOutcome::NoCounterpart => 1,
-                    FlowOutcome::DepthLimit(_) => 2,
+                    FlowOutcome::NoCounterpart => match Self::flow_covering(hop, nx) {
+                        Some(w) => {
+                            place.covered_by.insert(w.topic.to_string());
+                            5
+                        }
+                        None => 1,
+                    },
+                    FlowOutcome::DepthLimit(n) => {
+                        place.depth_cut_n = place.depth_cut_n.max(n);
+                        2
+                    }
                     FlowOutcome::AlreadyTraced => 3,
                     FlowOutcome::HopLimit => 4,
                 });
@@ -157,8 +179,23 @@ impl MarkdownFormatter {
                 0 => "continues".to_string(),
                 1 => format!("no {counterpart} statically resolved (chain end)"),
                 2 => format!(
-                    "**Depth limit reached**: {counterpart}(s) not expanded (event_depth {})",
-                    trace.bounds.event_depth
+                    "**Depth limit reached**: {} {counterpart}(s) not expanded (event_depth {}{})",
+                    place.depth_cut_n,
+                    trace.bounds.event_depth,
+                    if trace.bounds.event_depth >= mesh_core::MAX_EVENT_DEPTH {
+                        ", the maximum"
+                    } else {
+                        ""
+                    }
+                ),
+                5 => format!(
+                    "no direct {counterpart} (covered by {})",
+                    place
+                        .covered_by
+                        .iter()
+                        .map(|t| Self::flow_topic(t))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
                 3 => "already traced".to_string(),
                 _ => format!(
@@ -176,6 +213,16 @@ impl MarkdownFormatter {
         parts.join("; ")
     }
 
+    /// `declared: <reason>` of a step reached through a `[[engines.calls.dispatch]]` rule.
+    fn declared_label(step: &FlowStep) -> Option<String> {
+        let r = step.declared_reason()?;
+        Some(if step.confidence == EdgeConfidence::Ambiguous {
+            format!("declared: {r}, ambiguous")
+        } else {
+            format!("declared: {r}")
+        })
+    }
+
     /// One place as a list line.
     fn place_line(trace: &FlowTrace, place: &Place, files: &FlowFiles) -> String {
         let forward = trace.direction == FlowDirection::Forward;
@@ -186,18 +233,23 @@ impl MarkdownFormatter {
                 Self::topic_outcomes(trace, place)
             ),
             Subject::Step(step) if step.kind == FlowStepKind::Call => {
-                let label = match step.declared_reason() {
-                    Some(r) if step.confidence == EdgeConfidence::Ambiguous => {
-                        format!("declared: {r}, ambiguous")
-                    }
-                    Some(r) => format!("declared: {r}"),
-                    None => Self::strength_label(step).to_string(),
-                };
+                // The weakest occurrence's strength (unless it is itself a declared hop), then
+                // every declared reason: a declared hop is never hidden by a weaker resolved one.
+                let mut labels: Vec<String> = Vec::new();
+                if step.declared_reason().is_none() {
+                    labels.push(Self::strength_label(step).to_string());
+                }
+                labels.extend(place.declared.iter().cloned());
                 format!(
-                    "{}{} ({}) [{label}]",
+                    "{}{} ({}) {}",
                     Self::flow_name(&step.node.name),
                     Self::mark_text(step),
-                    files.node(step.node)
+                    files.node(step.node),
+                    labels
+                        .iter()
+                        .map(|l| format!("[{l}]"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
                 )
             }
             Subject::Step(step) => Self::flow_step_text(step, forward, files),
@@ -266,6 +318,11 @@ impl MarkdownFormatter {
             String::new()
         };
         let head_used = files.take_used();
+        if n == 0 {
+            out.push_str(&notes);
+            out.push_str("\n*No places: the trace has no hop, so there is nothing to list (see the notes above for what bounded it).*\n");
+            return Self::flow_with_table(out, &files, &head_used, "");
+        }
         if offset >= n {
             out.push_str(&notes);
             out.push_str(&format!(
@@ -273,8 +330,7 @@ impl MarkdownFormatter {
             ));
             return Self::flow_with_table(out, &files, &head_used, "");
         }
-        let declared =
-            |p: &Place| matches!(&p.subject, Subject::Step(s) if s.declared_reason().is_some());
+        let declared = |p: &Place| !p.declared.is_empty();
         let declared_footer = |k: usize| {
             format!("\n*{k} place(s) reached through config-declared dispatch (`[[engines.calls.dispatch]]`): the project's config asserts these calls, nothing in the code resolves them.*\n")
         };

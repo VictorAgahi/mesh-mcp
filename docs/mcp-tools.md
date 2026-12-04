@@ -1210,7 +1210,10 @@ heuristic / ambiguous, chain end, call depth limit) and the hops it appears in (
 hops). The header, bounds, depth / chain-end / fan-out notes, the `Files` table and the unbound-calls
 section are those of the first hop page. It is paged by place: `More places: repeat the same call
 with offset: N`, `Showing places a-b of N`. The first line after the title says it is a deduplicated
-view of N hops. It is a rendering only: the walk, the bounds and the weakest-hop rule are the same,
+view of N hops. A place is a declaration (`F<n>:<line>` of the callable, the site or the route), not a call site: the
+call site of each call (`at F<n>:<line>`) and the order of the steps are in the hops (`view: hops`).
+`offset` counts hops in one view and places in the other: do not carry an `offset` from one to the
+other. It is a rendering only: the walk, the bounds and the weakest-hop rule are the same,
 and a place seen in several hops shows the weakest confidence among them, so the strength of a chain
 is read in the hops.
 
