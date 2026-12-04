@@ -917,10 +917,16 @@ impl MarkdownFormatter {
             .take(limit.max(1))
         {
             let via = match (&row.via_key, row.via) {
-                (Some(k), _) => Self::code_cell(&format!(
-                    "wildcard {}",
-                    crate::flow_graph::shown_topic_text(&graph.topic_display(k))
-                )),
+                (Some(k), _) => {
+                    let wildcard = Self::code_cell(&format!(
+                        "wildcard {}",
+                        crate::flow_graph::shown_topic_text(&graph.topic_display(k))
+                    ));
+                    match &row.handler {
+                        Some(h) => format!("{wildcard}, in {}", Self::code_cell(h)),
+                        None => wildcard,
+                    }
+                }
                 (None, Some(v)) => Self::code_cell(&v.name),
                 (None, None) => match &row.handler {
                     Some(h) => Self::code_cell(h),

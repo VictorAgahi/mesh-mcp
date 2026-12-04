@@ -589,6 +589,35 @@ async fn analyze_impact_lists_the_wildcard_consumer_of_a_concrete_subject() {
     assert!(trace.contains("at `dispatch main.ts:1`"), "{trace}");
 }
 
+/// 98b: a wildcard consumer row keeps its handler beside the wildcard.
+#[tokio::test]
+async fn a_wildcard_consumer_row_names_its_enclosing_callable() {
+    let (_dir, state) = rooted_workspace(&[
+        (
+            "kitchen",
+            &[("main.ts", "publish('kitchen.accepted', 1);\n")],
+        ),
+        (
+            "dispatch",
+            &[(
+                "main.ts",
+                "function wire() {\n  subscribe('q', ['kitchen.*'], onKitchen);\n}\n",
+            )],
+        ),
+    ]);
+    let text = call(
+        &state,
+        "analyze_impact",
+        json!({ "target": "kitchen.accepted" }),
+    )
+    .await;
+    let row = text
+        .lines()
+        .find(|l| l.contains("| consumer |"))
+        .unwrap_or_else(|| panic!("a consumer row\n{text}"));
+    assert!(row.contains("`wildcard kitchen.*`, in `wire`"), "{row}");
+}
+
 /// The legacy same-file rule links a consume site to every publish of its file. A handler that
 /// switches on the message type has no call path to any of them: the guesses are ONE block per consume
 /// site, each publish under its own hop id, nothing dropped (9.0 T19 D3).
@@ -1708,6 +1737,13 @@ regex = '^\s+name:\s*\x27(\w+)\x27\s*\}\)'
 target_group = 1
 
 [[engines.contracts.patterns]]
+name = "on-signal-py"
+kind = "topic_consumer"
+file_pattern = "*.py"
+regex = '@on_signal\(\x27(\w+)\x27\)'
+target_group = 1
+
+[[engines.contracts.patterns]]
 name = "emit"
 kind = "topic_producer"
 file_pattern = "*.ts"
@@ -1783,6 +1819,24 @@ async fn analyze_impact_names_the_handler_of_a_decorator_consumer() {
             "{topic}: {row}\n{text}"
         );
     }
+    // A non-TypeScript consumer row names its enclosing callable too.
+    let (_py_dir, py_state) = signal_workspace(&[(
+        "tills.py",
+        "@on_signal('TillVoided')\ndef void_till(e):\n    return e\n",
+    )]);
+    let text = common::plain(
+        &call(
+            &py_state,
+            "analyze_impact",
+            json!({ "target": "TillVoided" }),
+        )
+        .await,
+    );
+    let row = text
+        .lines()
+        .find(|l| l.contains("| consumer |"))
+        .unwrap_or_else(|| panic!("no python consumer row\n{text}"));
+    assert!(row.contains("`void_till`"), "{row}");
     let text =
         common::plain(&call(&state, "analyze_impact", json!({ "target": "KioskBooted" })).await);
     let row = text

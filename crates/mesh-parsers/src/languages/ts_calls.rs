@@ -239,14 +239,24 @@ impl Builder {
     /// Records the callable declared by `node`; its index, or `None` when the name is
     /// empty, the node was recorded already or the per-file cap was hit.
     pub(super) fn callable(&mut self, node: Node, name: &str, owner: Option<&str>) -> Option<u32> {
-        self.callable_from(node, node, name, owner)
+        self.record(node, None, name, owner)
     }
 
-    /// Like `callable`, with the span starting at the first decorator of `decl`.
-    fn callable_from(
+    /// A method or field callable: the span starts at the first decorator of `decl`.
+    fn decorated_callable(
         &mut self,
         node: Node,
         decl: Node,
+        name: &str,
+        owner: Option<&str>,
+    ) -> Option<u32> {
+        self.record(node, Some(decl), name, owner)
+    }
+
+    fn record(
+        &mut self,
+        node: Node,
+        decl: Option<Node>,
         name: &str,
         owner: Option<&str>,
     ) -> Option<u32> {
@@ -254,10 +264,11 @@ impl Builder {
             return None;
         }
         let idx = self.facts.callables.len() as u32;
+        let fact_start = node.start_position().row as u32 + 1;
         let fact = CallableFact {
             name: CompactStr::new(name),
             owner: owner.map(CompactStr::new),
-            line_start: node.start_position().row as u32 + 1,
+            line_start: fact_start,
             line_end: node.end_position().row as u32 + 1,
         };
         if Self::push_capped(
@@ -267,7 +278,8 @@ impl Builder {
             &mut self.facts.capped,
         ) {
             self.callable_at.insert(node.start_byte(), idx);
-            self.span_start.push(decorated_start(decl));
+            self.span_start
+                .push(decl.map_or(fact_start, decorated_start));
             return Some(idx);
         }
         None
@@ -414,7 +426,7 @@ pub fn extract(
             let Some(name) = text(name_node, source) else {
                 return;
             };
-            b.callable_from(node, node, name, Some(owner));
+            b.decorated_callable(node, node, name, Some(owner));
             if name == "constructor" {
                 b.parameter_properties(node, owner, source);
             }
@@ -436,7 +448,7 @@ pub fn extract(
                     "arrow_function" | "function_expression" | "function"
                 )
             }) {
-                b.callable_from(v, node, name, Some(owner));
+                b.decorated_callable(v, node, name, Some(owner));
                 return;
             }
             let declared = node
@@ -848,6 +860,31 @@ export class TillService {
 
     /// T98 decoys: a class decorator, a comment above the first decorator and the previous
     /// member's decorators are not part of a method's span.
+    /// T98: an overload signature stops the walk (decorators sit on the implementation), and a
+    /// decorated method of a class nested in a function gets its own span, not the function's.
+    #[test]
+    fn overloads_and_nested_classes_keep_their_own_decorators() {
+        let code = "\
+export class A {
+  foo(x: string): void;
+  @Dec()
+  foo(x: any) { return 1; }
+}
+export function make() {
+  @Outer()
+  class Inner {
+    @OnSignal({ name: 'N' })
+    run() { return 1; }
+  }
+  return Inner;
+}
+";
+        let f = facts(code);
+        assert_eq!(span(&f, "foo"), (3, 4));
+        assert_eq!(span(&f, "run"), (9, 10));
+        assert_eq!(span(&f, "make"), (6, 13));
+    }
+
     #[test]
     fn decorators_that_belong_elsewhere_are_not_included() {
         let code = "\

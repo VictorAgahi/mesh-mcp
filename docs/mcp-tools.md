@@ -607,6 +607,7 @@ The graph has no "service" field, so a service is a workspace **root** (`repo_id
 - `Ambiguous` fan-out: a client whose `CallsRpc` edges point at several homonymous contracts gets **one row per candidate**, each classified against that candidate's owners.
 - A service-level client (bound to the method's service — `NewFooServiceClient`, `getService('FooService')` — not to the method) is capped at `heuristic`: the edge proves the binding, not that this method is called.
 - **Dedup**: one row per `(element, role, via)`; reached by several paths, the strongest confidence wins (exact > heuristic > ambiguous), then `EXTERNAL` on a tie. A direct-match row is dropped when the same element and role also has a row linked through a contract.
+- **Handler in a consumer row**: a consumer row's `Via` cell names the callable its consume site lies in (`Class.method` or `function`), for every language: the kept call-layer callable, else the one the file's stored facts place around the site. It is empty at module level and for a class-level decorator (a class is not a callable). A wildcard consumer reads `wildcard kitchen.*, in `Class.method``. In TypeScript a decorated method or arrow-function field spans from its first decorator, so a pattern on a decorator line (`@OnX({ name: 'topic' })`) names the decorated handler; the printed location of such a callable is its first decorator line.
 - **Order** (total, stable across runs): `EXTERNAL` first, then role (handler, client, producer, topic, consumer, saga), path, line, name, via.
 
 #### Pagination and truncation
