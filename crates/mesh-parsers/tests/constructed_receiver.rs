@@ -37,6 +37,13 @@ const FILES: &[(&str, &str)] = &[
          \n\
          \n\
          @shared_task\n\
+         def run_pump_late_bound():\n\
+         \x20   d = None\n\
+         \x20   d = PumpDriver()\n\
+         \x20   d.start_flow()\n\
+         \n\
+         \n\
+         @shared_task\n\
          def run_pump_qualified():\n\
          \x20   pump.PumpDriver().start_flow()\n\
          \n\
