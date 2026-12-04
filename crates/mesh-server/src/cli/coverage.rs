@@ -999,21 +999,22 @@ mod tests {
     }
 
     #[test]
-    fn a_contract_pattern_the_legacy_matcher_applies_is_never_warned_about() {
+    fn a_contract_pattern_is_warned_about_like_any_other_rule() {
         let config = Config::load_from_str(
             "[workspace]\nname = \"w\"\nroots = [\".\"]\n[engines.contracts]\nenabled = true\n[[engines.contracts.patterns]]\nname = \"p\"\nkind = \"topic_producer\"\nregex = 'x(.)'\nfile_pattern = \"*.ts\"\n[[coverage.candidates]]\nregex = 'y'\nfile_pattern = \"*.ts\"\nreason = \"r\"\n",
         )
         .expect("config");
-        // Only the substring reading of `ts` applies the pattern here (`ts-utils`, a Python file).
+        // `ts-utils/a.py` is not a `.ts` file: both rules select nothing and both are warned about.
         let files = [(0, PathBuf::from("/w/ts-utils/a.py"))];
         assert_eq!(
             unmatched_file_patterns(&config, &files),
-            vec!["[[coverage.candidates]] `y`: file_pattern `*.ts` matches no indexed file"]
+            vec![
+                "[[engines.contracts.patterns]] `p`: file_pattern `*.ts` matches no indexed file",
+                "[[coverage.candidates]] `y`: file_pattern `*.ts` matches no indexed file"
+            ]
         );
-        // A contract pattern that even the substring reading does not apply is warned about.
-        assert_eq!(
-            unmatched_file_patterns(&config, &[(0, PathBuf::from("/w/a.py"))]).len(),
-            2
+        assert!(
+            unmatched_file_patterns(&config, &[(0, PathBuf::from("/w/ts-utils/a.ts"))]).is_empty()
         );
     }
 

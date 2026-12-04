@@ -37,6 +37,7 @@ pub use ts_config::TsAliasIndex;
 
 use crate::decapitate::LanguageKind;
 use crate::guard::{AstGuard, ParseOutcome};
+use mesh_core::config::alternative_selects;
 use mesh_core::{
     ArgGate, Broker, CallFacts, CompactStr, ConfigValues, ContractGraph, ContractNode,
     ContractsConfig, CustomPatternConfig, FilePath, MemberResolution, MemberTable, NodeKind,
@@ -192,7 +193,7 @@ impl ExtractConfig {
 }
 
 /// Matches `path_str` (already lowercased) against a configured spec-file
-/// pattern by suffix or substring, mirroring `CompiledPattern::matches_path`.
+/// pattern by suffix or substring (its own rule, not the `file_pattern` one).
 fn spec_file_matches(path_str: &str, pattern: &str) -> bool {
     let clean = mesh_core::strip_workspace_root_prefix(pattern);
     let needle = clean
@@ -1230,9 +1231,9 @@ pub struct RootRelativeIndex {
 #[derive(Debug, Clone)]
 pub struct CompiledPattern {
     pub kind: PatternKind,
-    /// Normalised `file_pattern` alternatives (braces and commas expanded, leading `*`/`.`
-    /// stripped), each matched by suffix or substring.
-    file_needles: Option<Vec<String>>,
+    /// `file_pattern` alternatives (braces and commas expanded, leading `*` stripped), each
+    /// read by `mesh_core::config::alternative_selects`.
+    file_alternatives: Option<Vec<String>>,
     regex: regex::Regex,
     target_group: usize,
     /// Fixed topic (trimmed); replaces the captured `target_group`.
@@ -1246,7 +1247,7 @@ impl CompiledPattern {
     pub fn compile(cfg: &CustomPatternConfig) -> Result<Self, regex::Error> {
         Ok(Self {
             kind: cfg.kind,
-            file_needles: cfg.file_needles(),
+            file_alternatives: cfg.file_alternatives(),
             regex: regex::Regex::new(&cfg.regex)?,
             target_group: cfg.target_group,
             topic: cfg.topic.as_deref().map(|t| t.trim().to_string()),
@@ -1275,10 +1276,8 @@ impl CompiledPattern {
 
     #[inline]
     fn matches_path(&self, path_str: &str) -> bool {
-        match &self.file_needles {
-            Some(needles) => needles
-                .iter()
-                .any(|n| path_str.ends_with(n.as_str()) || path_str.contains(n.as_str())),
+        match &self.file_alternatives {
+            Some(alts) => alts.iter().any(|a| alternative_selects(a, path_str)),
             None => true,
         }
     }

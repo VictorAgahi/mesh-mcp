@@ -4,8 +4,8 @@
 
 use crate::indexer::WorkspaceIndexer;
 use mesh_core::config::{
-    file_pattern_matches, file_pattern_selects, missing_secret_excludes, Config, CoverageCandidate,
-    CoverageConfig, CoverageIgnore, CoverageIgnoreRule,
+    file_pattern_selects, missing_secret_excludes, Config, CoverageCandidate, CoverageConfig,
+    CoverageIgnore, CoverageIgnoreRule,
 };
 use mesh_core::config_values::mask_placeholder_defaults;
 use mesh_core::member_consts::{literal_is_credential, name_is_printable};
@@ -772,10 +772,8 @@ pub(crate) fn exclude_secret_warning(config: &Config) -> Option<String> {
 }
 
 /// A `file_pattern` that selects none of `files`, one line each, for the patterns, candidate
-/// rows and ignore rules of `config`: such an entry does nothing, and nothing else says so. Each
-/// construct is tested with the matcher that applies it: contract patterns with the legacy
-/// suffix-or-substring one (never a warning for a pattern the extraction applies), the coverage
-/// constructs with the stricter [`file_pattern_selects`].
+/// rows and ignore rules of `config`: such an entry does nothing, and nothing else says so. Every
+/// construct is tested with the one matcher, [`file_pattern_selects`].
 pub(crate) fn unmatched_file_patterns(
     config: &Config,
     files: &[(mesh_core::types::RepoId, PathBuf)],
@@ -807,14 +805,11 @@ pub(crate) fn unmatched_file_patterns(
         .iter()
         .map(|(_, f)| f.to_string_lossy().into_owned())
         .collect();
-    let legacy = patterns.filter_map(|(what, fp)| Some((what, fp.as_deref()?)));
-    let strict = candidates
+    patterns
+        .chain(candidates)
         .chain(rules)
-        .filter_map(|(what, fp)| Some((what, fp.as_deref()?)));
-    let none_legacy = legacy.filter(|(_, fp)| !paths.iter().any(|p| file_pattern_matches(fp, p)));
-    let none_strict = strict.filter(|(_, fp)| !paths.iter().any(|p| file_pattern_selects(fp, p)));
-    none_legacy
-        .chain(none_strict)
+        .filter_map(|(what, fp)| Some((what, fp.as_deref()?)))
+        .filter(|(_, fp)| !paths.iter().any(|p| file_pattern_selects(fp, p)))
         .map(|(what, fp)| format!("{what}: file_pattern `{fp}` matches no indexed file"))
         .collect()
 }
