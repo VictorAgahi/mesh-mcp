@@ -858,14 +858,15 @@ export class TillService {
         );
     }
 
-    /// T98 decoys: a class decorator, a comment above the first decorator and the previous
-    /// member's decorators are not part of a method's span.
     /// T98: an overload signature stops the walk (decorators sit on the implementation), and a
     /// decorated method of a class nested in a function gets its own span, not the function's.
     #[test]
     fn overloads_and_nested_classes_keep_their_own_decorators() {
         let code = "\
 export class A {
+  @Before()
+  bar() { return 0; }
+  @Pre()
   foo(x: string): void;
   @Dec()
   foo(x: any) { return 1; }
@@ -880,11 +881,14 @@ export function make() {
 }
 ";
         let f = facts(code);
-        assert_eq!(span(&f, "foo"), (3, 4));
-        assert_eq!(span(&f, "run"), (9, 10));
-        assert_eq!(span(&f, "make"), (6, 13));
+        assert_eq!(span(&f, "bar"), (2, 3));
+        assert_eq!(span(&f, "foo"), (6, 7));
+        assert_eq!(span(&f, "run"), (12, 13));
+        assert_eq!(span(&f, "make"), (9, 16));
     }
 
+    /// T98 decoys: a class decorator, a comment above the first decorator and the previous
+    /// member's decorators are not part of a method's span.
     #[test]
     fn decorators_that_belong_elsewhere_are_not_included() {
         let code = "\
