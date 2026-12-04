@@ -538,8 +538,8 @@ pub fn extract(tree: &Tree, source: &[u8], receivers: &[String], gate: &ArgGate)
     b.facts
 }
 
-/// Drops the `ConstructedLocal` sites whose variable is not bound exactly once in its callable
-/// (counted over the whole body, so a rebinding after the call, a comprehension target or a nested
+/// Drops the `ConstructedLocal` sites whose variable is not bound exactly once in its callable, by
+/// `name = Cls(..)` (a later binding clears the class; counted over the whole body, so a rebinding after the call, a comprehension target or a nested
 /// import cancels it). A site shared by several variables goes if any of them is rebound: a missed
 /// edge beats a false one. Argument reads are re-indexed.
 fn drop_rebound_locals(
@@ -552,7 +552,7 @@ fn drop_rebound_locals(
         .filter(|(c, n, _, t)| {
             binds
                 .get(&(*c, n.clone()))
-                .is_none_or(|(count, ty)| *count != 1 || ty.as_ref() != Some(t))
+                .is_none_or(|(_, ty)| ty.as_ref() != Some(t))
         })
         .map(|(c, _, m, t)| (*c, m.as_str(), t.as_str()))
         .collect();
