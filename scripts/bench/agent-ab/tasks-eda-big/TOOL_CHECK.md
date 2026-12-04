@@ -95,24 +95,37 @@ dispatch rule; saleor's mutations are not entries (T94). In-sample result: these
 ## Run 3 (2026-12-04): chain-only blind pass on top of run 2's config, binary d669d27
 
 Binary d669d27 = p9/base after T94 (`[[engines.calls.mark]]`). Control and run 2's config re-run with it give exactly the run 2
-numbers (no-rule invariance). A second blind Sonnet session started from run 2's `eda.toml` with a fresh budget, was told only to
-connect entry points to effects with `[[engines.calls.dispatch]]` / `[[engines.calls.mark]]` (never the tasks), and added 7 dispatch
+numbers (no-rule invariance). A second Sonnet session started from run 2's `eda.toml` with a fresh budget and added 7 dispatch
 rules, 9 mark rules and 2 patterns (about 85 trace_flow calls); event coverage unchanged (95.9 %, raw 45.1 %). Two sessions in
-total: run 2 (coverage) + run 3 (chains). Results in `~/bench-results/eda/tool-check-d669d27/`, amended harness (pages followed).
+total: run 2 (coverage) + run 3 (chains). Results in `~/bench-results/eda/tool-check-d669d27/`, amended harness (pages followed);
+the two briefs and both configs are archived in its `inputs/`.
+
+Deviation from the protocol above ("knows only `agent-guide`"): run 3's brief was written by the orchestrator after reading the
+expected rows, and it named the kinds of break to look for: GraphQL mutations, CLI commands, workers and job processors as entry
+points; calls on a local or parameter, `getattr` / registry dispatch, and "a worker step that publishes nothing". It named no
+identifier, file or task of the three systems, but it narrowed the search: run 3 is therefore NOT a guide-only blind run.
+Blindness checks: neither session's transcript contains a file path under `~/bench-truth-eda`, `~/bench-results`, the
+tasks-eda-big directory or a MeshMCP checkout (count-only grep; the only checkout path is the auto-loaded project `CLAUDE.md`);
+no new file appeared in the main checkout. Self-reported slips: run 3 ran one relative glob from the checkout directory that
+resolved to `~/*/src` and returned only read errors. Each run is n = 1.
 
 | task | control strict | run 3 strict | lines per mention (ctrl / run 3) | pre-registered verdict |
 | :-- | --: | --: | --: | :-- |
-| E1 | 0.027 | 0.027 (1/37) | 27 / 93 | fail: the queried name resolves to a Celery topic of the same name; the webhook hook chain exists but is not reached from that name |
-| E2 | 0.059 | **0.588** (10/17) | 7 / 23.1 | recall passes; noise fails (> 2x control) |
-| E3 | 0.083 | 0.333 (8/24) | 8 / 6.8 | fail (recall) |
+| E1 | 0.027 | 0.027 (1/37) | 27 / 93 | fail: the queried name resolves to a Celery topic of the same name (the agent reports a mutation -> webhook hook chain; not reached from that name, not verified by an unscored call) |
+| E2 | 0.059 | **0.588** (10/17) | 7 / 23.1 | recall passes; noise fails (> 2x control); declared-entry precision 9/25 = 0.36 |
+| E3 | 0.083 | 0.333 (8/24) | 8 / 6.8 | fail (recall); declared-entry precision 6/6 |
 | E4 | 0.0 | 0.118 (2/17) | 15 / 89.3 | fail |
 | E5 | 0.0 | **0.667** (10/15) | - / 14.1 | PASS (recall > 0, noise <= 30) |
 | E6 | 0.0 | **0.923** (24/26) | - / 67.1 | recall passes; noise fails |
 
-Reading: with config written by a blind agent in two sessions, 5 of 6 tasks moved off the floor and one passes the full
-pre-registered bar; recall >= 0.5 on 3 of 6 (E2, E5, E6). The cost is output volume: three tasks exceed the noise bound, mostly
-from over-approximated table dispatch (saleor `call_order_event*` -> every `order_*` hook) and deep paged reverse traces.
-In-sample: these systems informed the constructs; the blind agents never saw tasks, expected rows or truth.
+Declared-entry precision (the pre-registered "share reached only through declared edges" in its measurable form here): distinct
+names printed with `[declared entry:` in the run 3 outputs that are expected rows: E2 9 of 25 (0.36), E3 6 of 6; no declared
+entries in E1, E4, E5, E6 outputs. Mention recall is unchanged with the T89 "unbound" blocks stripped (checked on all six).
+
+Verdict: 1 of 6 tasks (E5) passes the full pre-registered bar; recall >= 0.5 on 3 of 6 (E2, E5, E6). E2's recall rests in part on
+over-approximation: 16 of its 25 declared entries are not expected rows (table dispatch `call_order_event*` -> every `order_*`
+hook). Three tasks exceed the noise bound (table dispatch, deep paged reverse traces). In-sample, n = 1, and run 3's brief narrowed
+the search (see the deviation above); the agents never saw tasks, expected rows or truth.
 Remaining gaps named by the agent: a method passed as a value (`call_event(manager.x, ...)`, ~242 saleor sites), `cls.x` /
 `super()` dispatch, a callback table (`callbacks.onMessage`), `ofType(handler.event)` registries, an unmarked leaf is pruned
 even when a dispatch targets it, display names shared by several classes (`Command`).
