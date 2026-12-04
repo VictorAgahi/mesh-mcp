@@ -159,7 +159,49 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    Invented names above: write the names of the codebase you are reading, and only what you saw in
    its code. Calls on locals of other languages are not recorded; the same gate would extend to them
    one extractor at a time.
-7. **Write `.agents/mesh-coverage.md`**: the final `mesh-mcp coverage` totals per root, the date,
+7. **Declare entry points and effects** (every language). The calls layer keeps only the callables
+   on a path from an entry (a consumer, an HTTP route, a gRPC method, a schedule) to a publish.
+   Two shapes fall out: an entry no parser knows (a job or action framework: `class CloseOrder(BaseAction):
+   def run(self): ...`, a command, a hook), whose chain is pruned because nothing starts it, and a
+   leaf that publishes nothing (a workflow step's `execute()` reached from a worker), which is the
+   effect the user asks about but is pruned too. Run `trace_flow` from a publish you know
+   (`direction: reverse`) and from a worker, see which one is missing, then declare it. Every
+   selector you give must match; at least one is required; `reason` and `label` are required:
+   ```toml
+   # every `run` of a subclass of BaseAction starts a chain; it is printed under its class name
+   [[engines.calls.mark]]
+   role = "entry"
+   label = "action"
+   reason = "jobs run through BaseAction.run"
+   extends = "BaseAction"        # transitive subclasses, the base itself excluded; written as in `class X(BaseAction)`
+   method = "run"                # glob on the method name (the callable needs an owner class)
+   display = "{owner}"           # or "{owner}.{method}" (the default name); `trace_flow` accepts it
+
+   # a workflow step is the effect: kept as a terminal like a publish
+   [[engines.calls.mark]]
+   role = "sink"
+   label = "step"
+   reason = "a workflow step is the effect, it publishes nothing"
+   path = "jobs/steps/**"        # glob on the path relative to its root; `*` stays in one directory, `**` crosses; comma lists and one level of braces
+   method = "execute"
+   ```
+   `extends` also finds the subclasses of a base that lives OUTSIDE the workspace (a framework's
+   `BaseCommand`): it reads the base name as written in the subclass heritage, so spell it exactly
+   so; a homonym base defined in another repo seeds too. With `display`, the callable is addressed
+   by that name only (`trace_flow CloseOrder`, not `CloseOrder.run`), and two marked methods of one
+   class share it.
+   `name` is a glob on the callable name (`Owner.name` when the glob holds a dot) and also selects free
+   functions. Answers print `[declared entry: <label>]` or `[declared sink: <label>]` on the step, and a
+   reverse `trace_flow` from a publish lists the declared entries that reach it, a forward one from
+   an entry lists the declared sinks it reaches. A mark is your assertion, not something the parser
+   saw: the path to it is still resolved from the code (and says how), so a mark does not connect
+   anything on its own; combine it with a `[[engines.calls.dispatch]]` rule when the path itself is
+   dynamic. Keep the selectors narrow (`extends` plus `method`, or a directory plus a method): a rule
+   that selects most callables floods the answers. Limits: 64 rules are read (the rest are ignored) and
+   a rule marks at most 20,000 callables (the rest are dropped); both are said in `trace_flow` and in
+   `mesh-mcp doctor`, which also lists the rules that matched nothing. Invented names above: write the
+   names of the codebase you are reading, and only what you saw in its code.
+8. **Write `.agents/mesh-coverage.md`**: the final `mesh-mcp coverage` totals per root, the date,
    BOTH numbers of the TOTAL line (the coverage and the raw coverage before ignores, with the
    ignored count), the raw coverage of each root, the result of the `trace_flow` check, the remaining unbound candidates (`path:line`), and for each group of them why
    it is left (not a message site, dynamic topic, not expressible). Tell the user plainly. Below

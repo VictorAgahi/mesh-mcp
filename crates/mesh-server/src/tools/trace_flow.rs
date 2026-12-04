@@ -211,6 +211,7 @@ impl McpTool for TraceFlowTool {
             health.credential_gap_note(),
             health.site_cap_gap_note(),
             health.dispatch_gap_note(),
+            health.mark_gap_note(),
         ]
         .into_iter()
         .flatten()

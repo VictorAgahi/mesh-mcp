@@ -551,6 +551,9 @@ impl WorkspaceIndexer {
         snapshot
             .contract_graph
             .set_dispatch_rules(Self::dispatch_rules(config));
+        snapshot
+            .contract_graph
+            .set_call_marks(Self::mark_rules(config), roots);
         let mut vfs = vfs;
         if let Some(vfs) = vfs.as_deref_mut() {
             Self::note_stable_rejects(vfs, &stable_rejects, &unread_configs);
@@ -1636,6 +1639,15 @@ impl WorkspaceIndexer {
             .calls
             .as_ref()
             .map_or(&[], |c| c.dispatch.as_slice())
+    }
+
+    /// `[[engines.calls.mark]]` (9.0 T94).
+    fn mark_rules(config: &Config) -> &[mesh_core::MarkRule] {
+        config
+            .engines
+            .calls
+            .as_ref()
+            .map_or(&[], |c| c.mark.as_slice())
     }
 
     /// Reads `[engines.docs] enabled`, `[engines.contracts] enabled` and

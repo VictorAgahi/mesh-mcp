@@ -1403,3 +1403,69 @@ async fn a_producer_reached_through_a_wildcard_joins_the_pattern_event() {
     assert!(text.contains("p.ts:2"), "{text}");
     assert!(!mermaid_block(&text).contains("covered by"), "{text}");
 }
+
+const ACTION_SERVICE: &str = "from confluent_kafka import Producer\n\nproducer = Producer({\"bootstrap.servers\": \"localhost:9092\"})\n\n\ndef close_order(order):\n    producer.produce(\"order.closed\", value=order)\n";
+const ACTION_BASE: &str = "class BaseAction:\n    def run(self, order):\n        pass\n";
+const ACTION_CLOSE: &str = "from app.actions.base import BaseAction\nfrom app.service import close_order\n\n\nclass CloseOrder(BaseAction):\n    def run(self, order):\n        close_order(order)\n";
+const ENTRY_RULE: &str = "\n[[engines.calls.mark]]\nrole = \"entry\"\nlabel = \"action\"\nreason = \"jobs run through BaseAction.run\"\nextends = \"BaseAction\"\nmethod = \"run\"\ndisplay = \"{owner}\"\n";
+
+/// 9.0 T94: a hop that ends at a declared entry is drawn with its mark, not dropped.
+#[tokio::test]
+async fn a_declared_entry_is_drawn_with_its_mark() {
+    let files = [
+        ("app/service.py", ACTION_SERVICE),
+        ("app/actions/base.py", ACTION_BASE),
+        ("app/actions/close.py", ACTION_CLOSE),
+    ];
+    let (_dir, state) = temp_workspace_with(&files, ENTRY_RULE);
+    for detail in [false, true] {
+        let text = call(
+            &state,
+            json!({ "event": "order.closed", "direction": "upstream", "detail": detail }),
+        )
+        .await;
+        assert_mermaid_sane(&text);
+        assert!(
+            text.contains("CloseOrder [declared entry: action]"),
+            "detail {detail}\n{text}"
+        );
+    }
+    let (_dir, state) = temp_workspace_with(&files, "");
+    let text = call(
+        &state,
+        json!({ "event": "order.closed", "direction": "upstream" }),
+    )
+    .await;
+    assert!(!text.contains("CloseOrder"), "{text}");
+}
+
+/// A hop that ends at a declared sink (it publishes nothing) is drawn with its mark.
+#[tokio::test]
+async fn a_declared_sink_is_drawn_with_its_mark() {
+    let files = [
+        ("svc/package.json", "{\"name\": \"svc\"}\n"),
+        (
+            "svc/jobs/worker.ts",
+            "import { Controller } from '@nestjs/common';\nimport { EventPattern } from '@nestjs/microservices';\nimport { CloseStep } from './steps/close-step';\n\n@Controller()\nexport class OrderWorker {\n  constructor(private readonly step: CloseStep) {}\n\n  @EventPattern('order.close_requested')\n  async process(data: any) {\n    await this.step.execute(data);\n  }\n}\n",
+        ),
+        (
+            "svc/jobs/steps/close-step.ts",
+            "import { Injectable } from '@nestjs/common';\n\n@Injectable()\nexport class CloseStep {\n  async execute(data: any) {\n    return data;\n  }\n}\n",
+        ),
+    ];
+    let rule = "\n[[engines.calls.mark]]\nrole = \"sink\"\nlabel = \"step\"\nreason = \"a workflow step is the effect\"\npath = \"jobs/steps/**\"\nmethod = \"execute\"\n";
+    let (_dir, state) = temp_workspace_with(&files, rule);
+    for detail in [false, true] {
+        let text = call(
+            &state,
+            json!({ "event": "order.close_requested", "direction": "downstream", "detail": detail }),
+        )
+        .await;
+        assert_mermaid_sane(&text);
+        assert!(
+            text.contains("CloseStep.execute [declared sink: step]"),
+            "detail {detail}\n{text}"
+        );
+        assert!(!text.contains("no publish found"), "{text}");
+    }
+}

@@ -21,6 +21,7 @@
 //! is computed from the same engine ([`ContractGraph::analyze_impact_with_depth`]).
 
 use super::*;
+use crate::config::MarkRole;
 use std::collections::VecDeque;
 
 /// Default and maximum length of one hop's call path (calls between an entry and
@@ -123,9 +124,21 @@ pub struct FlowStep<'g> {
     /// For a `Call` step: the resolution rule (`injected_field`, `this`, ...).
     pub via: Option<CompactStr>,
     pub confidence: EdgeConfidence,
+    /// The `[[engines.calls.mark]]` entry or sink the step's callable is declared as.
+    pub mark: Option<&'g CallMark>,
 }
 
 impl FlowStep<'_> {
+    /// The confidence this step lends to its chain: a step on a callable the config declares
+    /// (an entry or sink mark) is the project's claim, not a resolution, so at most `heuristic`.
+    pub fn strength(&self) -> EdgeConfidence {
+        if self.mark.is_some() {
+            weakest(self.confidence, EdgeConfidence::Heuristic)
+        } else {
+            self.confidence
+        }
+    }
+
     /// The reason of the `[[engines.calls.dispatch]]` rule a `Call` step came from, `None` for a
     /// call resolved from the code.
     pub fn declared_reason(&self) -> Option<&str> {
@@ -767,6 +780,7 @@ impl ContractGraph {
                     call_file: self.get_node(edge.from).map(|n| &n.file_path),
                     via,
                     confidence: edge.confidence,
+                    mark: self.call_mark(node.id),
                 });
             }
             cur = prev;
@@ -845,6 +859,7 @@ impl ContractGraph {
             call_file: None,
             via: None,
             confidence,
+            mark: self.call_mark(node.id),
         }
     }
 
@@ -901,6 +916,25 @@ impl ContractGraph {
             let walk = self.call_walk(idx, &roots, FlowDirection::Forward, bounds, limits);
             cut = walk.cut;
             for &x in &walk.order {
+                // A declared sink is an effect that publishes nothing: the path to it is a result,
+                // unless the callable also holds a publish (its own segments say so).
+                if !roots.contains(&x)
+                    && self.call_mark(x).is_some_and(|m| m.role == MarkRole::Sink)
+                    && !idx.producers_in.contains_key(&x)
+                {
+                    if self.get_node(x).is_some_and(hide) {
+                        *hidden += 1;
+                        continue;
+                    }
+                    let (calls, root) = self.call_steps(&walk, x);
+                    let mut steps = vec![self.rooted_start(s, &start, root)];
+                    steps.extend(calls);
+                    call_linked = true;
+                    segs.push(Segment {
+                        steps,
+                        fallback: false,
+                    });
+                }
                 for &p in idx.producers_in.get(&x).map(Vec::as_slice).unwrap_or(&[]) {
                     if p.id == s.id {
                         continue;
@@ -996,6 +1030,34 @@ impl ContractGraph {
             let walk = self.call_walk(idx, &roots, FlowDirection::Reverse, bounds, limits);
             cut = walk.cut;
             for &x in &walk.order {
+                // A declared entry starts a chain like a route does. Its own step is the last call
+                // of the walk, or a handler step when the publish is inside it.
+                if self.call_mark(x).is_some_and(|m| m.role == MarkRole::Entry)
+                    && !idx.entries_in.contains_key(&x)
+                {
+                    if self.get_node(x).is_some_and(hide) {
+                        *hidden += 1;
+                        continue;
+                    }
+                    let (calls, root) = self.call_steps(&walk, x);
+                    let mut steps = vec![self.rooted_start(p, &start, root)];
+                    steps.extend(calls);
+                    if roots.contains(&x) {
+                        if let Some(c) = self.get_node(x) {
+                            steps.push(self.site_step(
+                                FlowStepKind::Handler,
+                                c,
+                                None,
+                                None,
+                                EdgeConfidence::Exact,
+                            ));
+                        }
+                    }
+                    segs.push(Segment {
+                        steps,
+                        fallback: false,
+                    });
+                }
                 for &e in idx.entries_in.get(&x).map(Vec::as_slice).unwrap_or(&[]) {
                     if e.id == p.id {
                         continue;
@@ -1120,7 +1182,7 @@ impl ContractGraph {
                 let steps = seg
                     .steps
                     .iter()
-                    .fold(EdgeConfidence::Exact, |acc, s| weakest(acc, s.confidence));
+                    .fold(EdgeConfidence::Exact, |acc, s| weakest(acc, s.strength()));
                 for &h in &from {
                     for &to in idx
                         .produces
@@ -1316,8 +1378,8 @@ impl ContractGraph {
                     id: String::new(),
                     level: p.level,
                     parent: p.parent,
-                    confidence: start.confidence,
-                    chain_confidence: weakest(parent_conf, start.confidence),
+                    confidence: start.strength(),
+                    chain_confidence: weakest(parent_conf, start.strength()),
                     steps: vec![start],
                     fallback: false,
                     next: Vec::new(),
@@ -1339,7 +1401,7 @@ impl ContractGraph {
                 let confidence = seg
                     .steps
                     .iter()
-                    .fold(EdgeConfidence::Exact, |acc, s| weakest(acc, s.confidence));
+                    .fold(EdgeConfidence::Exact, |acc, s| weakest(acc, s.strength()));
                 let Some(last) = seg.steps.last() else {
                     continue;
                 };

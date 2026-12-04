@@ -68,13 +68,26 @@ fn is_markup(c: char) -> bool {
         )
 }
 
-fn ident(s: &str) -> Result<CompactStr, String> {
+/// `s` as one bounded line an answer can print: markup and invisible characters dropped,
+/// whitespace collapsed, at most `max` characters. `None` when nothing is left (a blank text).
+pub(in crate::contracts) fn one_line(s: &str, max: usize) -> Option<String> {
+    let line = s
+        .chars()
+        .filter(|&c| !is_markup(c))
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!line.is_empty()).then(|| line.chars().take(max).collect())
+}
+
+pub(in crate::contracts) fn ident(s: &str) -> Result<CompactStr, String> {
     let ok = !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
     ok.then(|| CompactStr::new(s))
         .ok_or_else(|| format!("{s:?} is not a plain name"))
 }
 
-fn glob(g: &str) -> Result<GlobMatcher, String> {
+pub(in crate::contracts) fn glob(g: &str) -> Result<GlobMatcher, String> {
     if g.is_empty() {
         return Err("an empty glob".to_string());
     }
@@ -95,21 +108,8 @@ pub(in crate::contracts) fn compile(
     index: usize,
     rule: &DispatchRule,
 ) -> Result<CompiledRule, String> {
-    let reason = rule
-        .reason
-        .chars()
-        .filter(|&c| !is_markup(c))
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if reason.is_empty() {
-        return Err("`reason` is required".to_string());
-    }
-    let reason: CompactStr = reason
-        .chars()
-        .take(MAX_REASON_CHARS)
-        .collect::<String>()
+    let reason: CompactStr = one_line(&rule.reason, MAX_REASON_CHARS)
+        .ok_or_else(|| "`reason` is required".to_string())?
         .into();
     let to = rule.to.trim();
     let shape = match (

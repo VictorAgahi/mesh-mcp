@@ -316,10 +316,51 @@ pub struct EnginesConfig {
 pub struct CallsConfig {
     #[serde(default)]
     pub dispatch: Vec<DispatchRule>,
+    /// `[[engines.calls.mark]]`: callables the project declares as entry points or effects (9.0 T94).
+    #[serde(default)]
+    pub mark: Vec<MarkRule>,
 }
 
 /// The most `[[engines.calls.dispatch]]` rules read; the rest are ignored (`doctor` warns).
 pub const MAX_DISPATCH_RULES: usize = 64;
+
+/// The most `[[engines.calls.mark]]` rules read; the rest are ignored (`doctor` warns).
+pub const MAX_MARK_RULES: usize = 64;
+
+/// What a `[[engines.calls.mark]]` rule makes of the callables it selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkRole {
+    /// Starts a call chain, like a consumer or a route (the calls layer keeps what it reaches).
+    Entry,
+    /// Ends a call chain, like a publish (the calls layer keeps the paths that reach it).
+    Sink,
+}
+
+/// One declared entry point or effect (9.0 T94). `label` is the short word printed in answers
+/// (`[declared entry: <label>]`), `reason` is for `doctor`. At least one selector is required and
+/// every selector given must match: `extends` (a subclass of that type, transitive), `method`
+/// (glob on the method name, the callable must have an owner), `path` (glob on the file path,
+/// comma lists and one level of braces), `name` (glob on the callable name, `Owner.name` when it
+/// holds a dot). `display` (`{owner}` or `{owner}.{method}`) renames the callable in answers and
+/// is what `trace_flow` accepts as its target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MarkRule {
+    pub role: MarkRole,
+    pub label: String,
+    pub reason: String,
+    #[serde(default)]
+    pub extends: Option<String>,
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub display: Option<String>,
+}
 
 /// One declared dispatch shape. Three forms, told apart by their keys; `reason` is required and
 /// is printed on every hop the rule creates (`[declared: <reason>]`):
@@ -515,7 +556,7 @@ pub enum PatternConfidence {
 }
 
 /// Splits `text` at the commas that are not inside braces.
-fn split_top_level(text: &str) -> Vec<&str> {
+pub(crate) fn split_top_level(text: &str) -> Vec<&str> {
     let (mut parts, mut depth, mut from) = (Vec::new(), 0usize, 0);
     for (i, c) in text.char_indices() {
         match c {

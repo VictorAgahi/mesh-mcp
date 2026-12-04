@@ -19,7 +19,7 @@ use crate::markdown::{MarkdownFormatter, MAX_OUTPUT_BYTES, NON_RESULT_RESERVE_BY
 use mesh_core::member_consts::name_is_printable;
 use mesh_core::{
     split_qualified_topic_key, Broker, CompactStr, ContractGraph, ContractNode, EdgeConfidence,
-    FlowBounds, FlowEnd, FlowLimit, FlowOutcome, FlowStepKind, FlowTrace, NodeId,
+    FlowBounds, FlowEnd, FlowLimit, FlowOutcome, FlowStep, FlowStepKind, FlowTrace, NodeId,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
@@ -466,6 +466,18 @@ impl<'a, 'g> Builder<'a, 'g> {
         }
     }
 
+    /// A node of a declared entry or sink, named with its mark (`name [declared sink: step]`).
+    fn declared_site(&mut self, step: &FlowStep<'g>, kind: Kind) -> usize {
+        let n = self.site(step.node, kind);
+        if let Some(m) = step.mark {
+            let tag = format!(" [{}]", m.text());
+            if !self.nodes[n].name.ends_with(&tag) {
+                self.nodes[n].name.push_str(&tag);
+            }
+        }
+        n
+    }
+
     fn hop_end_marker(
         &mut self,
         hop: &mesh_core::FlowHop<'_>,
@@ -519,7 +531,7 @@ impl<'a, 'g> Builder<'a, 'g> {
             let first = self.site(start.node, Kind::Consumer);
             let evs = self.events_of(start.topic.as_deref());
             cur = weakest(
-                weakest(cur, start.confidence),
+                weakest(cur, start.strength()),
                 self.join_conf(start.node, &evs),
             );
             for ev in evs {
@@ -535,8 +547,23 @@ impl<'a, 'g> Builder<'a, 'g> {
                 .last()
                 .and_then(|p| self.input.graph.enclosing_callable(p.node))
                 .map(|c| c.id);
+            let mut declared_end = false;
             for (k, step) in hop.steps.iter().enumerate().skip(1) {
                 match step.kind {
+                    // A declared sink ends the hop on a call: it publishes nothing, so no
+                    // producer node stands for it and the callable itself is drawn.
+                    FlowStepKind::Call if step.mark.is_some() && k + 1 == hop.steps.len() => {
+                        let n = self.declared_site(step, Kind::Call);
+                        let label = if self.input.detail {
+                            Self::link_label(0, hop.fallback)
+                        } else {
+                            cur = weakest(cur, calls_conf);
+                            Self::link_label(calls, hop.fallback)
+                        };
+                        cur = weakest(weakest(cur, structural), step.strength());
+                        self.edge(prev, n, cur, label);
+                        declared_end = true;
+                    }
                     // The last call is the callable holding the publish: the producer node
                     // stands for it.
                     FlowStepKind::Call
@@ -544,14 +571,14 @@ impl<'a, 'g> Builder<'a, 'g> {
                             && Some(k) == last_call
                             && Some(step.node.id) == owner => {}
                     FlowStepKind::Call if self.input.detail => {
-                        let n = self.site(step.node, Kind::Call);
-                        cur = weakest(cur, step.confidence);
+                        let n = self.declared_site(step, Kind::Call);
+                        cur = weakest(cur, step.strength());
                         self.edge(prev, n, cur, String::new());
                         prev = n;
                     }
                     FlowStepKind::Call => {
                         calls += 1;
-                        calls_conf = weakest(calls_conf, step.confidence);
+                        calls_conf = weakest(calls_conf, step.strength());
                     }
                     FlowStepKind::Produce => {
                         let p = self.site(step.node, Kind::Producer);
@@ -564,7 +591,7 @@ impl<'a, 'g> Builder<'a, 'g> {
                         cur = weakest(cur, structural);
                         self.edge(prev, p, cur, label);
                         prev = p;
-                        cur = weakest(cur, step.confidence);
+                        cur = weakest(cur, step.strength());
                         produced = Some((p, step.node, cur));
                     }
                     _ => {}
@@ -572,6 +599,7 @@ impl<'a, 'g> Builder<'a, 'g> {
             }
             match produced {
                 Some((p, node, conf)) => self.outcomes(hop, node, p, conf, false, bounds),
+                None if declared_end => {}
                 None => self.hop_end_marker(hop, prev, false, bounds),
             }
         }
@@ -611,7 +639,7 @@ impl<'a, 'g> Builder<'a, 'g> {
             let producer = self.site(start.node, Kind::Producer);
             let evs = self.events_of(start.topic.as_deref());
             cur = weakest(
-                weakest(cur, start.confidence),
+                weakest(cur, start.strength()),
                 self.join_conf(start.node, &evs),
             );
             for ev in evs {
@@ -634,26 +662,32 @@ impl<'a, 'g> Builder<'a, 'g> {
                 match step.kind {
                     // The last caller is the callable holding the entry site: the entry node
                     // stands for it.
+                    // A declared entry up the call chain is the origin: drawn with its mark.
+                    FlowStepKind::Call if step.mark.is_some() && k + 1 == hop.steps.len() => {
+                        cur = weakest(cur, step.strength());
+                        let n = self.declared_site(step, Kind::Origin);
+                        entry = Some((n, step.node, step.kind, step.strength()));
+                    }
                     FlowStepKind::Call
                         if self.input.detail
                             && Some(k) == last_call
                             && Some(step.node.id) == owner => {}
                     FlowStepKind::Call if self.input.detail => {
-                        let n = self.site(step.node, Kind::Call);
-                        cur = weakest(cur, step.confidence);
+                        let n = self.declared_site(step, Kind::Call);
+                        cur = weakest(cur, step.strength());
                         chain.push((n, cur));
                     }
                     FlowStepKind::Call => {
                         calls += 1;
-                        calls_conf = weakest(calls_conf, step.confidence);
+                        calls_conf = weakest(calls_conf, step.strength());
                     }
                     FlowStepKind::Consume => {
                         let n = self.site(step.node, Kind::Consumer);
-                        entry = Some((n, step.node, step.kind, step.confidence));
+                        entry = Some((n, step.node, step.kind, step.strength()));
                     }
                     FlowStepKind::Route | FlowStepKind::Handler | FlowStepKind::Cron => {
-                        let n = self.site(step.node, Kind::Origin);
-                        entry = Some((n, step.node, step.kind, step.confidence));
+                        let n = self.declared_site(step, Kind::Origin);
+                        entry = Some((n, step.node, step.kind, step.strength()));
                     }
                     FlowStepKind::Produce => {}
                 }

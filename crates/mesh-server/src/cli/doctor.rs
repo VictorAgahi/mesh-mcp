@@ -91,15 +91,15 @@ impl DoctorCommand {
     /// Scans the workspace once (no persistent cache, nothing written) and
     /// reports the rejected-file summary: counts per reason, first 10 paths.
     fn index_health_check(config_path: Option<&Path>) -> Vec<DoctorCheck> {
-        let mut dispatch = None;
-        let check = Self::index_health_inner(config_path, &mut dispatch);
+        let mut declared = Vec::new();
+        let check = Self::index_health_inner(config_path, &mut declared);
         // The depth line is part of the summary every branch prints, but a cut tree is never "ok".
         let check = if check.status == "ok" && check.message.contains("Crawl depth limit (") {
             DoctorCheck::warn(check.name, check.message)
         } else {
             check
         };
-        std::iter::once(check).chain(dispatch).collect()
+        std::iter::once(check).chain(declared).collect()
     }
 
     /// A `file_pattern` (contract pattern, `[[coverage.candidates]]`, `[[coverage.ignore_rule]]`)
@@ -213,9 +213,76 @@ impl DoctorCommand {
         })
     }
 
+    /// `[[engines.calls.mark]]` (9.0 T94): the rule count, rules the engine ignores (same parser as
+    /// the engine) and rules that matched no callable in the graph just built (same matcher).
+    /// `None` without rules.
+    fn mark_check(config: &Config, graph: &mesh_core::ContractGraph) -> Option<DoctorCheck> {
+        let rules = config.engines.calls.as_ref().map(|c| c.mark.as_slice())?;
+        if rules.is_empty() {
+            return None;
+        }
+        let mut problems: Vec<String> = Vec::new();
+        if rules.len() > mesh_core::MAX_MARK_RULES {
+            problems.push(format!(
+                "{} rules, only the first {} are read",
+                rules.len(),
+                mesh_core::MAX_MARK_RULES
+            ));
+        }
+        for (i, r) in rules.iter().enumerate().take(mesh_core::MAX_MARK_RULES) {
+            if let Err(why) = mesh_core::check_mark_rule(r) {
+                problems.push(format!("rule #{}: {why}; the rule is skipped", i + 1));
+            }
+        }
+        let hits = graph.call_mark_hits();
+        if hits.is_empty() {
+            problems.push("not evaluated: no rule is valid, or no file has call facts".to_string());
+        }
+        for (i, n) in hits {
+            if *n == 0 {
+                problems.push(format!(
+                    "rule #{} matched no callable (selectors {:?}): {:?}{}",
+                    i + 1,
+                    rules[*i]
+                        .extends
+                        .iter()
+                        .chain(&rules[*i].method)
+                        .chain(&rules[*i].path)
+                        .chain(&rules[*i].name)
+                        .collect::<Vec<_>>(),
+                    rules[*i].reason,
+                    if rules[*i].extends.is_some() {
+                        "; no callable matched: check that the base class name is spelled as \
+                         written in the subclass (`class X(Base)`)"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+        }
+        let capped = graph.call_stats().mark_capped;
+        if capped > 0 {
+            problems.push(format!(
+                "{capped} rule(s) cut at {} callables each",
+                mesh_core::MAX_MARKED_PER_RULE
+            ));
+        }
+        Some(if problems.is_empty() {
+            DoctorCheck::ok(
+                "Call marks",
+                format!(
+                    "{} declared entry / sink rule(s), each matched at least once; their steps are labelled declared",
+                    rules.len()
+                ),
+            )
+        } else {
+            DoctorCheck::warn("Call marks", problems.join("; "))
+        })
+    }
+
     fn index_health_inner(
         config_path: Option<&Path>,
-        dispatch: &mut Option<DoctorCheck>,
+        declared: &mut Vec<DoctorCheck>,
     ) -> DoctorCheck {
         let Ok((config, base_dir)) = WorkspaceIndexer::discover_config(config_path) else {
             return DoctorCheck::info("Index health", "skipped (no config to scan)");
@@ -229,7 +296,8 @@ impl DoctorCommand {
         }
         let roots = WorkspaceIndexer::resolve_roots(&config, &base_dir);
         let snapshot = WorkspaceIndexer::build_snapshot(&config, &roots, None, None, None);
-        *dispatch = Self::dispatch_check(&config, &snapshot.contract_graph);
+        declared.extend(Self::dispatch_check(&config, &snapshot.contract_graph));
+        declared.extend(Self::mark_check(&config, &snapshot.contract_graph));
         let health = &snapshot.health;
         let summary = health.render_summary(10);
         let summary = summary.trim_end();
@@ -1815,6 +1883,56 @@ mod pattern_confidence_tests {
         );
         assert!(warn.message.contains("rule #3"), "{}", warn.message);
         assert!(!warn.message.contains("rule #1"), "{}", warn.message);
+    }
+
+    #[test]
+    fn mark_rules_report_invalid_and_unmatched() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dunce::canonicalize(dir.path()).expect("canonical");
+        std::fs::write(
+            root.join("jobs.py"),
+            "from confluent_kafka import Producer\n\n\nclass Job:\n    def run(self, e):\n        self.p = Producer({})\n        self.p.produce(\"x.done\", value=e)\n",
+        )
+        .expect("write");
+        let head = "[workspace]\nname = \"w\"\nroots = [\".\"]\n";
+        let matched = "[[engines.calls.mark]]\nrole = \"entry\"\nlabel = \"job\"\nreason = \"a\"\nmethod = \"run\"\n";
+        let unmatched = "[[engines.calls.mark]]\nrole = \"sink\"\nlabel = \"s\"\nreason = \"b\"\nmethod = \"nothing\"\n";
+        let invalid = "[[engines.calls.mark]]\nrole = \"sink\"\nlabel = \"s\"\nreason = \"c\"\n";
+        let run = |rules: &str| {
+            let config =
+                mesh_core::Config::load_from_str(&format!("{head}{rules}")).expect("config");
+            let roots = vec![root.clone()];
+            let (graph, _) = crate::WorkspaceIndexer::build_graph(&config, &roots, None);
+            DoctorCommand::mark_check(&config, &graph)
+        };
+        assert!(run("").is_none());
+        let ok = run(matched).expect("check");
+        assert_eq!(ok.status, "ok", "{}", ok.message);
+        assert!(ok.message.starts_with("1 declared entry / sink rule(s)"));
+        let warn = run(&format!("{matched}{unmatched}{invalid}")).expect("check");
+        assert_eq!(warn.status, "warn");
+        assert!(
+            warn.message.contains("rule #2 matched no callable"),
+            "{}",
+            warn.message
+        );
+        assert!(warn.message.contains("rule #3"), "{}", warn.message);
+        assert!(!warn.message.contains("rule #1"), "{}", warn.message);
+        // The base-class hint is for `extends` rules only.
+        assert!(
+            !warn.message.contains("spelled as written"),
+            "{}",
+            warn.message
+        );
+        let extends = "[[engines.calls.mark]]\nrole = \"entry\"\nlabel = \"c\"\nreason = \"d\"\nextends = \"NoSuchBase\"\n";
+        let warn = run(extends).expect("check");
+        assert!(
+            warn.message.contains(
+                "no callable matched: check that the base class name is spelled as written in the subclass (`class X(Base)`)"
+            ),
+            "{}",
+            warn.message
+        );
     }
 
     #[test]

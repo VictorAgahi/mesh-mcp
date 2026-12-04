@@ -437,6 +437,7 @@ mod tests {
         ("engines.contracts.producer_calls", ReloadKind::Full),
         ("engines.contracts.placeholder_defaults", ReloadKind::Full),
         ("engines.calls.dispatch", ReloadKind::Full),
+        ("engines.calls.mark", ReloadKind::Full),
         ("engines.policy.enabled", ReloadKind::DisplayOnly),
         ("engines.policy.enforce_git_hooks", ReloadKind::DisplayOnly),
         (
@@ -480,6 +481,7 @@ mod tests {
         [[engines.contracts.patterns]]\nname = \"p\"\nkind = \"saga\"\nregex = 'x'\nfile_pattern = \"*.ts\"\ntarget_group = 1\nconsumer_group = 2\nconfidence = \"exact\"\n\
         [[engines.contracts.producer_calls]]\nname = \"c\"\ncallee = \"createJob\"\narg = 0\ntopic_keys = [\"type\"]\nqueue_keys = [\"target\"]\n\
         [[engines.calls.dispatch]]\nreceiver = \"registry\"\nto = \"Registry.{callee}\"\nreason = \"r\"\n\
+        [[engines.calls.mark]]\nrole = \"entry\"\nlabel = \"l\"\nreason = \"r\"\nmethod = \"run\"\n\
         [engines.policy]\nenabled = true\nenforce_git_hooks = false\ncryptographic_audit_trail = false\n\
         read_governance_mode = \"audit_warn\"\n\
         [engines.policy.stop_rules]\nr = \"stop\"\n\
@@ -527,6 +529,11 @@ mod tests {
                 } else if path == "engines.calls.dispatch" {
                     items.push(serde_json::json!({
                         "receiver": "added", "caller": null, "to": "A.{callee}", "reason": "r"
+                    }));
+                } else if path == "engines.calls.mark" {
+                    items.push(serde_json::json!({
+                        "role": "sink", "label": "added", "reason": "r", "extends": null,
+                        "method": "x", "path": null, "name": null, "display": null
                     }));
                 } else if path == "engines.contracts.patterns" {
                     items.push(serde_json::json!({

@@ -89,18 +89,7 @@ impl<'g> Deriver<'g> {
                     method,
                     base,
                 } => {
-                    // Every transitive subclass of every type named `base`, the bases excluded.
-                    let mut seen: FastSet<TypeKey<'g>> = classes(base).iter().copied().collect();
-                    let mut queue: VecDeque<TypeKey<'g>> = seen.iter().copied().collect();
-                    let mut subs: BTreeSet<TypeKey<'g>> = BTreeSet::new();
-                    while let Some(c) = queue.pop_front() {
-                        for &s in self.subtypes.get(&c).map_or(&[][..], Vec::as_slice) {
-                            if seen.insert(s) {
-                                subs.insert(s);
-                                queue.push_back(s);
-                            }
-                        }
-                    }
+                    let subs = self.subclasses_of(base);
                     'files: for (i, (_, f)) in self.files.iter().enumerate() {
                         for (k, c) in f.facts.callables.iter().enumerate() {
                             if c.owner.as_deref() != Some(class.as_str())
