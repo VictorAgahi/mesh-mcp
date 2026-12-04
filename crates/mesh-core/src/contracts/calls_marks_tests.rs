@@ -343,6 +343,8 @@ fn hook_dispatch() -> Vec<DispatchRule> {
     let rule = |receiver: Option<&str>, caller: Option<&str>, to: &str| DispatchRule {
         receiver: receiver.map(str::to_string),
         caller: caller.map(str::to_string),
+        callee: None,
+        arg: None,
         to: to.to_string(),
         reason: "hooks run by name".to_string(),
     };

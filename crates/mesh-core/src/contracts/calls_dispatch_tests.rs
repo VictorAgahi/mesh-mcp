@@ -8,16 +8,23 @@ use crate::config::DispatchRule;
 const H: EdgeConfidence = EdgeConfidence::Heuristic;
 const A: EdgeConfidence = EdgeConfidence::Ambiguous;
 
-fn rule(receiver: Option<&str>, caller: Option<&str>, to: &str, reason: &str) -> DispatchRule {
+pub(super) fn rule(
+    receiver: Option<&str>,
+    caller: Option<&str>,
+    to: &str,
+    reason: &str,
+) -> DispatchRule {
     DispatchRule {
         receiver: receiver.map(str::to_string),
         caller: caller.map(str::to_string),
+        callee: None,
+        arg: None,
         to: to.to_string(),
         reason: reason.to_string(),
     }
 }
 
-fn local(name: &str) -> CallReceiver {
+pub(super) fn local(name: &str) -> CallReceiver {
     CallReceiver::Local(CompactStr::new(name))
 }
 
@@ -35,7 +42,7 @@ fn spec(
     }
 }
 
-fn refold(g: &mut ContractGraph, f: &FileSpec) {
+pub(super) fn refold(g: &mut ContractGraph, f: &FileSpec) {
     g.add_call_facts(path(f.path), 0, CompactStr::new("app"), f.facts.clone());
     g.add_node(node("decl", NodeKind::ServiceClass, f.path, 1));
     for (line, topic) in &f.consumers {
@@ -48,7 +55,7 @@ fn refold(g: &mut ContractGraph, f: &FileSpec) {
     }
 }
 
-fn build_with(rules: &[DispatchRule], files: &[FileSpec]) -> ContractGraph {
+pub(super) fn build_with(rules: &[DispatchRule], files: &[FileSpec]) -> ContractGraph {
     let mut g = ContractGraph::new();
     g.set_dispatch_rules(rules);
     for f in files {
@@ -163,16 +170,18 @@ fn both_rules() -> Vec<DispatchRule> {
     ]
 }
 
-fn edge(from: &str, to: &str, c: EdgeConfidence) -> (String, String, EdgeConfidence) {
+pub(super) fn edge(from: &str, to: &str, c: EdgeConfidence) -> (String, String, EdgeConfidence) {
     (from.into(), to.into(), c)
 }
 
-fn sorted(mut v: Vec<(String, String, EdgeConfidence)>) -> Vec<(String, String, EdgeConfidence)> {
+pub(super) fn sorted(
+    mut v: Vec<(String, String, EdgeConfidence)>,
+) -> Vec<(String, String, EdgeConfidence)> {
     v.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     v
 }
 
-fn metadata(g: &ContractGraph) -> Vec<String> {
+pub(super) fn metadata(g: &ContractGraph) -> Vec<String> {
     let mut v: Vec<String> = g
         .call_edges()
         .iter()
@@ -371,7 +380,7 @@ fn local_sites_of_a_file_off_every_path_are_kept_the_others_pruned() {
     assert_eq!(pruned("/w/app/plain.py"), Some(true));
 }
 
-fn lines(g: &ContractGraph) -> Vec<String> {
+pub(super) fn lines(g: &ContractGraph) -> Vec<String> {
     g.canonical_lines()
         .into_iter()
         .filter(|l| l.contains("Calls") || l.contains("callable"))

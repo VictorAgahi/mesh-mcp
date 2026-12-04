@@ -24,6 +24,9 @@ Code: `crates/mesh-parsers/src/languages/**` plus `decapitate.rs`, `markdown.rs`
 ## Declared dispatch receivers (T93)
 Python records `CallReceiver::Local(name)` (`py_calls.rs`) only for a name that is the `receiver` of an `[[engines.calls.dispatch]]` rule (`ExtractConfig::call_receivers`); with no rule the facts are unchanged. A from-imported object a rule names is `Local` (the rule wins over the module reading); `import name` stays `Namespace`. Other languages record no local receivers: extending the gate means one extractor at a time, with the same names-from-config input.
 
+## Declared dispatch arguments (T95)
+Python and TypeScript read positional arguments only for call sites whose callee matches a `callee` rule (`ExtractConfig::call_arg_callees`, an `ArgGate`; `call_support::read_call_args`). A matching callee nothing else resolves is recorded as `CallReceiver::ArgOnly`. Only the method names derived by `mesh_core::arg_method_names` are stored (`CallFacts::call_args`), and a site is kept per distinct argument. A keyword or a spread at or before the position makes it unreadable (empty text). With no rule, extraction and the cache JSON are unchanged. Java, Go and C# record nothing.
+
 ## Traps seen here
 - Decorator-only matches (`@task`) need an import or scope gate; a same-name local shadows the client.
 - Dynamic or placeholder topics go to the unresolved class: null name, never a guess.

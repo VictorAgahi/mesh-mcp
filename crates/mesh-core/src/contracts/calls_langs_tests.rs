@@ -48,6 +48,7 @@ fn spring(impls: usize) -> Vec<FileSpec> {
         spec(
             "/w/src/main/java/com/shop/Listener.java",
             CallFacts {
+                call_args: Vec::new(),
                 callables: vec![callable(Some("Listener"), "onOrder", 10, 14)],
                 call_sites: vec![site(0, "charge", field("billing"), 12)],
                 injections: vec![inject("Listener", "billing", "BillingService")],
@@ -645,6 +646,7 @@ fn live_reloads_of_an_implementation_file_match_a_fresh_build() {
 #[test]
 fn call_facts_round_trip_through_compact_json() {
     let facts = CallFacts {
+        call_args: Vec::new(),
         callables: vec![callable(Some("A"), "m", 1, 2), callable(None, "f", 3, 4)],
         call_sites: vec![
             site(0, "x", CallReceiver::This, 1),

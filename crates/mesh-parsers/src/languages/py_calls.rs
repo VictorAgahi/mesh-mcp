@@ -19,9 +19,11 @@
 //! Every walk is iterative, every list is capped per file and a hit cap sets
 //! `CallFacts::capped` (counted in `IndexHealth`).
 
-use super::call_support::{collect_sites, is_ident, prune_unused, Shadows};
+use super::call_support::{
+    collect_sites_with_args, is_ident, prune_unused, read_call_args, Shadows,
+};
 use super::ts_calls::{text, walk, Builder, MAX_DECLS_PER_FILE};
-use mesh_core::{CallFacts, CallReceiver, CompactStr, TypeFact, TypeFactKind};
+use mesh_core::{ArgGate, CallFacts, CallReceiver, CompactStr, TypeFact, TypeFactKind};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Tree};
 
@@ -186,7 +188,7 @@ fn init_injections(b: &mut Builder, func: Node, class: &str, source: &[u8]) {
 }
 
 /// The call facts of one parsed Python file.
-pub fn extract(tree: &Tree, source: &[u8], receivers: &[String]) -> CallFacts {
+pub fn extract(tree: &Tree, source: &[u8], receivers: &[String], gate: &ArgGate) -> CallFacts {
     let root = tree.root_node();
     let mut b = Builder::new();
 
@@ -378,69 +380,98 @@ pub fn extract(tree: &Tree, source: &[u8], receivers: &[String]) -> CallFacts {
         .collect();
 
     let mut shadows = Shadows::default();
-    collect_sites(&mut b, root, &mut |node, caller, fact| {
-        if node.kind() != "call" {
-            bind_locals(node, source, &mut |name| shadows.bind(caller, name));
-            return None;
-        }
-        let function = node.child_by_field_name("function")?;
-        let owner = fact.owner.as_deref();
-        match function.kind() {
-            "identifier" => {
-                let name = text(function, source)?;
-                if shadows.has(caller, name) {
-                    None
-                } else if functions.contains(name) {
-                    Some((CompactStr::new(name), CallReceiver::ImportedSymbol))
-                } else if free.contains(name) {
-                    Some((CompactStr::new(name), CallReceiver::SameModule))
-                } else {
-                    None
-                }
+    collect_sites_with_args(
+        &mut b,
+        root,
+        &mut |node, caller, fact| {
+            if node.kind() != "call" {
+                bind_locals(node, source, &mut |name| shadows.bind(caller, name));
+                return None;
             }
-            "attribute" => {
-                let callee =
-                    CompactStr::new(text(function.child_by_field_name("attribute")?, source)?);
-                let object = function.child_by_field_name("object")?;
-                match object.kind() {
-                    "identifier" => {
-                        let name = text(object, source)?;
-                        if owner.is_some() && matches!(name, "self" | "cls") {
-                            Some((callee, CallReceiver::This))
-                        } else if modules.contains(name)
+            let function = node.child_by_field_name("function")?;
+            let owner = fact.owner.as_deref();
+            let site = (|| match function.kind() {
+                "identifier" => {
+                    let name = text(function, source)?;
+                    if shadows.has(caller, name) {
+                        None
+                    } else if functions.contains(name) {
+                        Some((CompactStr::new(name), CallReceiver::ImportedSymbol))
+                    } else if free.contains(name) {
+                        Some((CompactStr::new(name), CallReceiver::SameModule))
+                    } else {
+                        None
+                    }
+                }
+                "attribute" => {
+                    let callee =
+                        CompactStr::new(text(function.child_by_field_name("attribute")?, source)?);
+                    let object = function.child_by_field_name("object")?;
+                    match object.kind() {
+                        "identifier" => {
+                            let name = text(object, source)?;
+                            if owner.is_some() && matches!(name, "self" | "cls") {
+                                Some((callee, CallReceiver::This))
+                            } else if modules.contains(name)
                             && !shadows.has(caller, name)
                             // A from-imported object a rule names is a receiver, not a module.
                             && !(functions.contains(name) && receivers.iter().any(|r| r == name))
-                        {
-                            Some((callee, CallReceiver::Namespace(CompactStr::new(name))))
-                        } else if receivers.iter().any(|r| r == name) {
-                            // A local, parameter or from-imported object a dispatch rule names.
-                            Some((callee, CallReceiver::Local(CompactStr::new(name))))
-                        } else {
-                            None
+                            {
+                                Some((callee, CallReceiver::Namespace(CompactStr::new(name))))
+                            } else if receivers.iter().any(|r| r == name) {
+                                // A local, parameter or from-imported object a dispatch rule names.
+                                Some((callee, CallReceiver::Local(CompactStr::new(name))))
+                            } else {
+                                None
+                            }
                         }
-                    }
-                    "attribute" => {
-                        let base = object.child_by_field_name("object")?;
-                        let field = text(object.child_by_field_name("attribute")?, source)?;
-                        let owner = owner?;
-                        if base.kind() == "identifier"
-                            && text(base, source) == Some("self")
-                            && (derived.contains(owner)
-                                || fields
-                                    .contains(&(CompactStr::new(owner), CompactStr::new(field))))
-                        {
-                            Some((callee, CallReceiver::InjectedField(CompactStr::new(field))))
-                        } else {
-                            None
+                        "attribute" => {
+                            let base = object.child_by_field_name("object")?;
+                            let field = text(object.child_by_field_name("attribute")?, source)?;
+                            let owner = owner?;
+                            if base.kind() == "identifier"
+                                && text(base, source) == Some("self")
+                                && (derived.contains(owner)
+                                    || fields.contains(&(
+                                        CompactStr::new(owner),
+                                        CompactStr::new(field),
+                                    )))
+                            {
+                                Some((callee, CallReceiver::InjectedField(CompactStr::new(field))))
+                            } else {
+                                None
+                            }
                         }
+                        _ => None,
                     }
-                    _ => None,
                 }
+                _ => None,
+            })();
+            // A callee an argument rule names is kept for its argument even when nothing resolves it.
+            site.or_else(|| {
+                let name = match function.kind() {
+                    "identifier" => text(function, source)?,
+                    "attribute" => text(function.child_by_field_name("attribute")?, source)?,
+                    _ => return None,
+                };
+                gate.matches(name)
+                    .then(|| (CompactStr::new(name), CallReceiver::ArgOnly))
+            })
+        },
+        &mut |node, callee| {
+            if gate.is_empty() || node.kind() != "call" {
+                return Vec::new();
             }
-            _ => None,
-        }
-    });
+            // A keyword or a spread at or before the position makes it unreliable.
+            read_call_args(
+                gate,
+                node,
+                source,
+                callee,
+                &["keyword_argument", "list_splat", "dictionary_splat"],
+            )
+        },
+    );
 
     prune_unused(&mut b);
     b.facts.shrink_to_fit();
@@ -508,7 +539,7 @@ mod tests {
             LanguageKind::Python,
             code,
             AstGuard::INDEX_PARSE_TIMEOUT_MICROS,
-            |tree| extract(tree, code.as_bytes(), &[]),
+            |tree| extract(tree, code.as_bytes(), &[], &ArgGate::default()),
         ) {
             ParseOutcome::Parsed(f) => f,
             _ => CallFacts::default(),
@@ -521,7 +552,7 @@ mod tests {
             LanguageKind::Python,
             code,
             AstGuard::INDEX_PARSE_TIMEOUT_MICROS,
-            |tree| extract(tree, code.as_bytes(), &receivers),
+            |tree| extract(tree, code.as_bytes(), &receivers, &ArgGate::default()),
         ) {
             ParseOutcome::Parsed(f) => f,
             _ => CallFacts::default(),

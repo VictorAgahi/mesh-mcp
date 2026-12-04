@@ -13,9 +13,10 @@
 //! Every walk is iterative (`TreeCursor`), every list is capped per file and a hit
 //! cap sets `CallFacts::capped` (counted in `IndexHealth`).
 
+use super::call_support::{read_call_args, SiteKey};
 use mesh_core::{
-    CallFact, CallFacts, CallReceiver, CallableFact, CompactStr, ImportFact, InjectionFact,
-    TypeFact, TypeFactKind,
+    ArgGate, CallArg, CallFact, CallFacts, CallReceiver, CallableFact, CompactStr, ImportFact,
+    InjectionFact, TypeFact, TypeFactKind,
 };
 use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Tree};
@@ -234,7 +235,12 @@ impl Builder {
 
 /// The call facts of one parsed file. `rewrite` maps an aliased module specifier to
 /// the relative path the file would have written (`TsAliasIndex::rewrite`).
-pub fn extract(tree: &Tree, source: &[u8], rewrite: &dyn Fn(&str) -> Option<String>) -> CallFacts {
+pub fn extract(
+    tree: &Tree,
+    source: &[u8],
+    rewrite: &dyn Fn(&str) -> Option<String>,
+    gate: &ArgGate,
+) -> CallFacts {
     let root = tree.root_node();
     let mut b = Builder {
         facts: CallFacts::default(),
@@ -437,7 +443,7 @@ pub fn extract(tree: &Tree, source: &[u8], rewrite: &dyn Fn(&str) -> Option<Stri
     });
 
     b.prune_injections();
-    b.call_sites(root, source);
+    b.call_sites(root, source, gate);
     b.prune_imports();
     b.facts.shrink_to_fit();
     b.facts
@@ -556,7 +562,7 @@ impl Builder {
         self.facts.imports = kept;
     }
 
-    fn call_sites(&mut self, root: Node, source: &[u8]) {
+    fn call_sites(&mut self, root: Node, source: &[u8], gate: &ArgGate) {
         let fields: HashSet<(&str, &str)> = self
             .facts
             .injections
@@ -585,7 +591,8 @@ impl Builder {
             .filter(|c| c.owner.is_none())
             .map(|c| c.name.as_str())
             .collect();
-        let mut seen: HashSet<(u32, CompactStr, CallReceiver)> = HashSet::new();
+        let mut seen: HashSet<SiteKey> = HashSet::new();
+        let mut call_args: Vec<CallArg> = Vec::new();
         let mut sites: Vec<CallFact> = Vec::new();
         let mut capped = false;
         // Enclosing callable tracked on the way down (end byte, index): asking each
@@ -669,16 +676,39 @@ impl Builder {
                 }),
                 _ => None,
             };
+            // A callee an argument rule names is kept for its argument even when nothing
+            // resolves it (an unknown receiver, a function of another package).
+            let site = site.or_else(|| {
+                let name = match function.kind() {
+                    "identifier" => text(function, source),
+                    "member_expression" => function
+                        .child_by_field_name("property")
+                        .and_then(|p| text(p, source)),
+                    _ => None,
+                }?;
+                gate.matches(name).then_some((name, CallReceiver::ArgOnly))
+            });
             let Some((callee, receiver)) = site else {
                 return;
             };
-            if !seen.insert((caller, CompactStr::new(callee), receiver.clone())) {
+            // A spread at or before the position makes it unreliable.
+            let read = read_call_args(gate, node, source, callee, &["spread_element"]);
+            if !seen.insert((
+                caller,
+                CompactStr::new(callee),
+                receiver.clone(),
+                read.clone(),
+            )) {
                 return;
             }
             if sites.len() >= MAX_CALL_SITES_PER_FILE {
                 capped = true;
                 return;
             }
+            call_args.extend(
+                read.into_iter()
+                    .map(|(pos, text)| CallArg(sites.len() as u32, pos, text)),
+            );
             sites.push(CallFact {
                 caller,
                 callee: CompactStr::new(callee),
@@ -687,6 +717,7 @@ impl Builder {
             });
         });
         self.facts.call_sites = sites;
+        self.facts.call_args = call_args;
         self.facts.capped |= capped;
     }
 }
@@ -703,9 +734,12 @@ mod tests {
             code,
             AstGuard::INDEX_PARSE_TIMEOUT_MICROS,
             |tree| {
-                extract(tree, code.as_bytes(), &|m| {
-                    (m == "@app/svc").then(|| "./svc".to_string())
-                })
+                extract(
+                    tree,
+                    code.as_bytes(),
+                    &|m| (m == "@app/svc").then(|| "./svc".to_string()),
+                    &ArgGate::default(),
+                )
             },
         ) {
             ParseOutcome::Parsed(f) => f,

@@ -173,11 +173,17 @@ impl DoctorCommand {
         } else {
             for (i, n) in hits {
                 if *n == 0 {
-                    let what = match &rules[*i].receiver {
-                        Some(r) => format!(
+                    let what = match (&rules[*i].receiver, &rules[*i].callee) {
+                        (Some(r), _) => format!(
                             "no call on a local, parameter or imported object named `{r}`, or no such target class"
                         ),
-                        None => "no callable or class of that shape in the workspace".to_string(),
+                        (None, Some(c)) => format!(
+                            "no call of a callee matching `{c}` with a readable argument at position {}, or no such target method",
+                            rules[*i].arg.unwrap_or(0)
+                        ),
+                        (None, None) => {
+                            "no callable or class of that shape in the workspace".to_string()
+                        }
                     };
                     problems.push(format!(
                         "rule #{} matched nothing ({what}): {:?}",
@@ -186,6 +192,12 @@ impl DoctorCommand {
                     ));
                 }
             }
+        }
+        let unresolved = graph.call_stats().dispatch_arg_unresolved;
+        if unresolved > 0 {
+            problems.push(format!(
+                "{unresolved} call site(s) of a `callee` + `arg` rule name no target in that argument (not a dotted identifier or a list of them, or a keyword argument)"
+            ));
         }
         let capped = graph.call_stats().dispatch_capped;
         if capped > 0 {
@@ -1849,7 +1861,7 @@ mod pattern_confidence_tests {
         for (rel, text) in [
             (
                 "api.py",
-                "from fastapi import FastAPI\napp = FastAPI()\n\n\n@app.post(\"/x\")\ndef handle(e):\n    registry.go(e)\n",
+                "from fastapi import FastAPI\napp = FastAPI()\n\n\n@app.post(\"/x\")\ndef handle(e):\n    registry.go(e)\n\n\n@app.post(\"/y\")\ndef other(e, n):\n    fire(registry, Events.GO, e)\n    fire(registry, n, e)\n",
             ),
             (
                 "reg.py",
@@ -1883,6 +1895,25 @@ mod pattern_confidence_tests {
         );
         assert!(warn.message.contains("rule #3"), "{}", warn.message);
         assert!(!warn.message.contains("rule #1"), "{}", warn.message);
+        // The argument form: a rule that reads `Events.GO`, one whose callee no call has, and the
+        // call whose argument is a variable, counted.
+        let by_arg = "[[engines.calls.dispatch]]\ncallee = \"fire\"\narg = 2\nto = \"Registry.{arg}\"\nreason = \"d\"\n";
+        let no_callee = "[[engines.calls.dispatch]]\ncallee = \"nothing\"\narg = 2\nto = \"Registry.{arg}\"\nreason = \"e\"\n";
+        let warn = run(&format!("{by_arg}{no_callee}")).expect("check");
+        assert_eq!(warn.status, "warn");
+        assert!(
+            warn.message
+                .contains("rule #2 matched nothing (no call of a callee matching `nothing`"),
+            "{}",
+            warn.message
+        );
+        assert!(!warn.message.contains("rule #1"), "{}", warn.message);
+        assert!(
+            warn.message
+                .contains("1 call site(s) of a `callee` + `arg` rule name no target"),
+            "{}",
+            warn.message
+        );
     }
 
     #[test]

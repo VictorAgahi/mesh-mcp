@@ -1,6 +1,8 @@
 //! Call edges declared by `[[engines.calls.dispatch]]` (9.0 T93), derived next to the resolved
 //! ones. A receiver-form rule resolves the `Local` call sites an extractor recorded for its
-//! receiver name; the fan-out and table forms read callables and heritage only. Every edge is
+//! receiver name; an argument rule reads the argument the extractor recorded at each call site
+//! whose callee matches (the caller of that site reaches `Class.<m>`); the fan-out and table forms
+//! read callables and heritage only. Every edge is
 //! `heuristic` (`ambiguous` when a receiver rule meets several candidates), carries its rule's
 //! reason in the edge metadata, and is never `exact`.
 
@@ -29,6 +31,8 @@ pub(super) struct DeclaredSet {
     pub(super) hits: Vec<(usize, usize)>,
     /// Rules cut at [`MAX_DECLARED_EDGES_PER_RULE`].
     pub(super) capped: usize,
+    /// Call sites an argument rule matched by callee but could not read a target from.
+    pub(super) arg_unresolved: usize,
 }
 
 impl<'g> Deriver<'g> {
@@ -81,6 +85,53 @@ impl<'g> Deriver<'g> {
                                 confidence,
                                 rule: ri,
                             }));
+                        }
+                    }
+                }
+                Shape::CalleeArg {
+                    callee,
+                    arg,
+                    class,
+                    prefix,
+                    suffix,
+                } => {
+                    'args: for (i, (_, f)) in self.files.iter().enumerate() {
+                        for &CallArg(si, pos, ref methods) in &f.facts.call_args {
+                            let Some(site) = f.facts.call_sites.get(si as usize) else {
+                                continue;
+                            };
+                            if usize::from(pos) != *arg || !callee.is_match(site.callee.as_str()) {
+                                continue;
+                            }
+                            if edges.len() > MAX_DECLARED_EDGES_PER_RULE {
+                                break 'args;
+                            }
+                            if methods.is_empty() {
+                                set.arg_unresolved += 1;
+                                continue;
+                            }
+                            let caller = self.offsets[i] + site.caller as usize;
+                            for m in methods.split(' ') {
+                                let name = format!("{prefix}{m}{suffix}");
+                                let targets: BTreeSet<usize> = classes(class)
+                                    .iter()
+                                    .filter(|k| self.lang[k.0] == self.lang[i])
+                                    .filter_map(|&k| self.find_method(k, &name))
+                                    .filter(|&t| t != caller)
+                                    .collect();
+                                let confidence = if targets.len() > 1 {
+                                    EdgeConfidence::Ambiguous
+                                } else {
+                                    EdgeConfidence::Heuristic
+                                };
+                                edges.extend(targets.into_iter().map(|target| Declared {
+                                    caller,
+                                    target,
+                                    line: site.line,
+                                    confidence,
+                                    rule: ri,
+                                }));
+                            }
                         }
                     }
                 }
