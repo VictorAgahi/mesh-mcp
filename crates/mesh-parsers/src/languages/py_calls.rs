@@ -385,22 +385,24 @@ pub fn extract(tree: &Tree, source: &[u8], receivers: &[String], gate: &ArgGate)
         .facts
         .imports
         .iter()
-        .filter(|i| i.exported != "*" && i.local.starts_with(char::is_uppercase) && !stdlib(i))
+        .filter(|i| i.exported != "*" && !stdlib(i))
         .map(|i| i.local.clone())
         .chain(b.facts.types.iter().map(|t| t.name.clone()))
         .filter(|n| n.starts_with(char::is_uppercase))
         .collect();
     let mut shadows = Shadows::default();
-    // Per (caller, name): bindings seen so far and the class of the first, when it is `name = Cls(..)`.
-    // shortcut: a second binding after the call in document order is not seen, upgrade with Shadows.
+    // Per (caller, name): every binding of the name in the callable (counted over the whole walk,
+    // so one after the call cancels too) and the class of the first when it is `name = Cls(..)`.
     let mut ctor_binds: HashMap<(u32, CompactStr), (u32, Option<CompactStr>)> = HashMap::new();
+    // Every `x.m()` read as `ConstructedLocal`: (caller, x, m, Cls), judged once the walk is done.
+    let mut local_uses: Vec<(u32, CompactStr, CompactStr, CompactStr)> = Vec::new();
     collect_sites_with_args(
         &mut b,
         root,
         &mut |node, caller, fact| {
             if node.kind() != "call" {
                 let built = (node.kind() == "assignment")
-                    .then(|| constructed_by(node, source, &ctor_types))
+                    .then(|| constructed_by(node, source, &ctor_types, &|c| shadows.has(caller, c)))
                     .flatten();
                 bind_locals(node, source, &mut |name| {
                     shadows.bind(caller, name);
@@ -412,6 +414,14 @@ pub fn extract(tree: &Tree, source: &[u8], receivers: &[String], gate: &ArgGate)
                         .as_ref()
                         .filter(|(n, _)| e.0 == 1 && *n == name)
                         .map(|(_, t)| t.clone());
+                });
+                // Bindings `bind_locals` does not report still cancel a constructed local.
+                other_bindings(node, source, &mut |name| {
+                    let e = ctor_binds
+                        .entry((caller, CompactStr::new(name)))
+                        .or_default();
+                    e.0 += 1;
+                    e.1 = None;
                 });
                 return None;
             }
@@ -452,6 +462,12 @@ pub fn extract(tree: &Tree, source: &[u8], receivers: &[String], gate: &ArgGate)
                                 // `x = Cls(..)` bound once in this callable.
                                 match ctor_binds.get(&(caller, CompactStr::new(name))) {
                                     Some((_, Some(t))) => {
+                                        local_uses.push((
+                                            caller,
+                                            CompactStr::new(name),
+                                            callee.clone(),
+                                            t.clone(),
+                                        ));
                                         Some((callee, CallReceiver::ConstructedLocal(t.clone())))
                                     }
                                     _ => None,
@@ -516,9 +532,101 @@ pub fn extract(tree: &Tree, source: &[u8], receivers: &[String], gate: &ArgGate)
         },
     );
 
+    drop_rebound_locals(&mut b, &ctor_binds, &local_uses);
     prune_unused(&mut b);
     b.facts.shrink_to_fit();
     b.facts
+}
+
+/// Drops the `ConstructedLocal` sites whose variable is not bound exactly once in its callable
+/// (counted over the whole body, so a rebinding after the call, a comprehension target or a nested
+/// import cancels it). A site shared by several variables goes if any of them is rebound: a missed
+/// edge beats a false one. Argument reads are re-indexed.
+fn drop_rebound_locals(
+    b: &mut Builder,
+    binds: &HashMap<(u32, CompactStr), (u32, Option<CompactStr>)>,
+    uses: &[(u32, CompactStr, CompactStr, CompactStr)],
+) {
+    let bad: HashSet<(u32, &str, &str)> = uses
+        .iter()
+        .filter(|(c, n, _, t)| {
+            binds
+                .get(&(*c, n.clone()))
+                .is_none_or(|(count, ty)| *count != 1 || ty.as_ref() != Some(t))
+        })
+        .map(|(c, _, m, t)| (*c, m.as_str(), t.as_str()))
+        .collect();
+    if bad.is_empty() {
+        return;
+    }
+    let mut remap: Vec<Option<u32>> = Vec::with_capacity(b.facts.call_sites.len());
+    let mut kept = 0u32;
+    b.facts.call_sites.retain(|s| {
+        let drop = matches!(&s.receiver, CallReceiver::ConstructedLocal(t)
+            if bad.contains(&(s.caller, s.callee.as_str(), t.as_str())));
+        remap.push((!drop).then(|| {
+            kept += 1;
+            kept - 1
+        }));
+        !drop
+    });
+    b.facts
+        .call_args
+        .retain_mut(|a| match remap.get(a.0 as usize) {
+            Some(Some(new)) => {
+                a.0 = *new;
+                true
+            }
+            _ => false,
+        });
+}
+
+/// Names bound by statements `bind_locals` does not report: an import, a nested `def` or `class`,
+/// `global` / `nonlocal`, and every identifier of a `match` pattern (a capture; a class name in the
+/// pattern is taken too, which only cancels more).
+fn other_bindings(node: Node, source: &[u8], bind: &mut dyn FnMut(&str)) {
+    let mut cursor = node.walk();
+    match node.kind() {
+        "import_statement" | "import_from_statement" => {
+            let from = node.kind() == "import_from_statement";
+            for n in node.children_by_field_name("name", &mut cursor) {
+                let bound = match n.kind() {
+                    "aliased_import" => n.child_by_field_name("alias"),
+                    _ => Some(n),
+                };
+                if let Some(t) = bound.and_then(|n| text(n, source)) {
+                    bind(if from {
+                        t
+                    } else {
+                        t.split('.').next().unwrap_or(t)
+                    });
+                }
+            }
+        }
+        "function_definition" | "class_definition" => {
+            if let Some(t) = node
+                .child_by_field_name("name")
+                .and_then(|n| text(n, source))
+            {
+                bind(t);
+            }
+        }
+        "global_statement" | "nonlocal_statement" => {
+            for n in node.named_children(&mut cursor) {
+                if let Some(t) = text(n, source) {
+                    bind(t);
+                }
+            }
+        }
+        "case_pattern" => walk(node, &mut |n| {
+            if n.kind() == "identifier" {
+                if let Some(t) = text(n, source) {
+                    bind(t);
+                }
+            }
+        }),
+        _ => {}
+    }
 }
 
 /// `name = Cls(..)` (also `name: T = Cls(..)`): the bound name and the constructed class, when `Cls`
@@ -527,6 +635,7 @@ fn constructed_by(
     assign: Node,
     source: &[u8],
     ctor_types: &HashSet<CompactStr>,
+    shadowed: &dyn Fn(&str) -> bool,
 ) -> Option<(String, CompactStr)> {
     let left = assign
         .child_by_field_name("left")
@@ -537,7 +646,7 @@ fn constructed_by(
     let ctor = call
         .child_by_field_name("function")
         .filter(|f| f.kind() == "identifier")?;
-    let ty = text(ctor, source).filter(|t| ctor_types.contains(*t))?;
+    let ty = text(ctor, source).filter(|t| ctor_types.contains(*t) && !shadowed(t))?;
     Some((text(left, source)?.to_string(), CompactStr::new(ty)))
 }
 

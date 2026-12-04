@@ -1969,16 +1969,15 @@ impl<'g> Deriver<'g> {
             // The injected-field arm without the field lookup: the type is named at the call.
             CallReceiver::Constructed(t) | CallReceiver::ConstructedLocal(t) => {
                 let local = matches!(site.receiver, CallReceiver::ConstructedLocal(_));
+                // `Cls(..)` builds exactly `Cls`: its own method or an inherited one, never a
+                // subclass override (`dispatch` would fan out from an abstract base).
                 for (ty, c) in self.resolve_type(file, t.as_str()) {
-                    let impls = self.dispatch(ty, callee);
-                    let c = if impls.len() > 1 {
-                        EdgeConfidence::Ambiguous
-                    } else if local && c == EdgeConfidence::Exact {
-                        EdgeConfidence::Heuristic
-                    } else {
-                        c
-                    };
-                    for target in impls {
+                    if let Some(target) = self.find_method(ty, callee) {
+                        let c = if local && c == EdgeConfidence::Exact {
+                            EdgeConfidence::Heuristic
+                        } else {
+                            c
+                        };
                         keep_strongest(&mut found, target, c);
                     }
                 }

@@ -49,6 +49,54 @@ const FILES: &[(&str, &str)] = &[
          \n\
          \n\
          @shared_task\n\
+         def run_param_shadow(PumpDriver):\n\
+         \x20   d = PumpDriver()\n\
+         \x20   d.start_flow()\n\
+         \n\
+         \n\
+         @shared_task\n\
+         def run_param_shadow_direct(PumpDriver):\n\
+         \x20   PumpDriver().start_flow()\n\
+         \n\
+         \n\
+         @shared_task\n\
+         def run_comprehension(others):\n\
+         \x20   d = PumpDriver()\n\
+         \x20   return [d.start_flow() for d in others]\n\
+         \n\
+         \n\
+         @shared_task\n\
+         def run_rebound_after():\n\
+         \x20   d = PumpDriver()\n\
+         \x20   d.start_flow()\n\
+         \x20   d = None\n\
+         \n\
+         \n\
+         @shared_task\n\
+         def run_nested_import():\n\
+         \x20   d = PumpDriver()\n\
+         \x20   d.start_flow()\n\
+         \x20   from orchard.other import d\n\
+         \n\
+         \n\
+         @shared_task\n\
+         def run_match(x):\n\
+         \x20   d = PumpDriver()\n\
+         \x20   match x:\n\
+         \x20       case [d]:\n\
+         \x20           pass\n\
+         \x20   d.start_flow()\n\
+         \n\
+         \n\
+         @shared_task\n\
+         def run_nested_def():\n\
+         \x20   d = PumpDriver()\n\
+         \x20   def d():\n\
+         \x20       pass\n\
+         \x20   d.start_flow()\n\
+         \n\
+         \n\
+         @shared_task\n\
          def run_unknown():\n\
          \x20   MissingDriver().start_flow()\n",
     ),
@@ -70,6 +118,44 @@ const FILES: &[(&str, &str)] = &[
          @shared_task\n\
          def run_inline():\n\
          \x20   PumpDriver().start_flow()\n",
+    ),
+    (
+        "/w/orchard/notify.py",
+        "from abc import ABC\n\
+         from celery import shared_task\n\
+         \n\
+         \n\
+         @shared_task\n\
+         def sms_sent():\n\
+         \x20   pass\n\
+         \n\
+         \n\
+         class Notifier(ABC):\n\
+         \x20   def send(self):\n\
+         \x20       sms_sent.delay()\n\
+         \n\
+         \x20   def ping(self):\n\
+         \x20       sms_sent.delay()\n\
+         \n\
+         \n\
+         class SmsNotifier(Notifier):\n\
+         \x20   def send(self):\n\
+         \x20       sms_sent.delay()\n\
+         \n\
+         \n\
+         class PushNotifier(Notifier):\n\
+         \x20   def send(self):\n\
+         \x20       sms_sent.delay()\n\
+         \n\
+         \n\
+         @shared_task\n\
+         def run_notify():\n\
+         \x20   Notifier().send()\n\
+         \n\
+         \n\
+         @shared_task\n\
+         def run_inherited():\n\
+         \x20   SmsNotifier().ping()\n",
     ),
 ];
 
@@ -110,15 +196,19 @@ fn trace(g: &ContractGraph, task: &str) -> String {
 #[test]
 fn only_the_direct_and_the_once_bound_forms_resolve() {
     let got = edges(&index());
-    let to = |from: &str, c| (from.to_string(), "PumpDriver.start_flow".to_string(), c);
+    let to = |from: &str, m: &str, c| (from.to_string(), m.to_string(), c);
+    let flow = "PumpDriver.start_flow";
     assert_eq!(
         got,
         vec![
-            to("run_inline", EdgeConfidence::Exact),
-            to("run_pump", EdgeConfidence::Exact),
-            to("run_pump_local", EdgeConfidence::Heuristic),
+            to("run_inherited", "Notifier.ping", EdgeConfidence::Exact),
+            to("run_inline", flow, EdgeConfidence::Exact),
+            // `Notifier()` builds the abstract class itself: not `SmsNotifier.send`, not both.
+            to("run_notify", "Notifier.send", EdgeConfidence::Exact),
+            to("run_pump", flow, EdgeConfidence::Exact),
+            to("run_pump_local", flow, EdgeConfidence::Heuristic),
         ],
-        "run_pump_rebound, run_pump_late_bound, run_pump_qualified and run_unknown must give no edge"
+        "every other task of jobs.py is a decoy and must give no edge"
     );
 }
 
@@ -140,6 +230,13 @@ fn a_task_reaches_the_publish_through_a_constructed_instance() {
         "run_pump_rebound",
         "run_pump_late_bound",
         "run_pump_qualified",
+        "run_param_shadow",
+        "run_param_shadow_direct",
+        "run_comprehension",
+        "run_rebound_after",
+        "run_nested_import",
+        "run_match",
+        "run_nested_def",
         "run_unknown",
     ] {
         let out = trace(&g, no_edge);
@@ -170,4 +267,62 @@ fn the_facts_name_the_class_and_survive_the_cache_round_trip() {
     let json = serde_json::to_string(&fi.calls).expect("serialize");
     let back: mesh_core::CallFacts = serde_json::from_str(&json).expect("deserialize");
     assert_eq!(back, fi.calls);
+}
+
+fn receivers_of(code: &str) -> Vec<CallReceiver> {
+    let fi = PolyglotIndexer::extract(Path::new("/w/orchard/x.py"), code, 0);
+    assert!(!fi.parse_failed, "must parse");
+    fi.calls
+        .call_sites
+        .iter()
+        .map(|s| s.receiver.clone())
+        .filter(|r| {
+            matches!(
+                r,
+                CallReceiver::Constructed(_) | CallReceiver::ConstructedLocal(_)
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn only_a_capitalised_non_stdlib_class_is_constructed() {
+    // Positive control: an imported class and a class of the file.
+    assert_eq!(
+        receivers_of("from orchard.pump import PumpDriver\n\n\ndef f():\n    PumpDriver().go()\n"),
+        vec![CallReceiver::Constructed("PumpDriver".into())]
+    );
+    assert_eq!(
+        receivers_of(
+            "class Local:\n    def go(self):\n        pass\n\n\ndef f():\n    Local().go()\n"
+        ),
+        vec![CallReceiver::Constructed("Local".into())]
+    );
+    // A standard-library class names no workspace class.
+    assert_eq!(
+        receivers_of(
+            "from collections import OrderedDict\n\n\ndef f():\n    OrderedDict().popitem()\n"
+        ),
+        vec![]
+    );
+    // A lowercase name is a factory function, not a class.
+    assert_eq!(
+        receivers_of(
+            "from orchard.pump import make_driver\n\n\ndef f():\n    make_driver().go()\n"
+        ),
+        vec![]
+    );
+    assert_eq!(
+        receivers_of(
+            "class driver:\n    def go(self):\n        pass\n\n\ndef f():\n    driver().go()\n"
+        ),
+        vec![]
+    );
+    // A parameter named like the class shadows it, in both forms.
+    assert_eq!(
+        receivers_of(
+            "from orchard.pump import PumpDriver\n\n\ndef f(PumpDriver):\n    PumpDriver().go()\n"
+        ),
+        vec![]
+    );
 }
