@@ -1198,6 +1198,22 @@ hops as fit (at least one, so a page of one block bigger than a page by itself i
 says which hops the page holds. The first page carries the entry, the bounds, the legend and the
 notes; a later page says so and prints only its hops and the `Files` it uses.
 
+**Places view (T96).** The `view` argument picks the rendering: `hops` (the page above) or `places`.
+Default: a forward trace prints hops; a reverse trace prints hops when the hop rendering of the whole
+trace fits one page (output unchanged), else its distinct places. The places view lists every
+distinct step of the hops once, grouped by role (chain starts: consumers, routes, handlers, declared
+entries; publishers, with the enclosing callable and the topic; intermediate callers; upstream
+topics, with what followed them), each with its `F<n>:<line>`, its confidence (the weakest of its
+occurrences), the labels the hops carry (`[declared entry: <label>]`, `[declared: <reason>]`,
+heuristic / ambiguous, chain end, call depth limit) and the hops it appears in (the first five, then
+`+N more`, and `first at offset N`: repeat the call with `view: hops` and that `offset` to read the
+hops). The header, bounds, depth / chain-end / fan-out notes, the `Files` table and the unbound-calls
+section are those of the first hop page. It is paged by place: `More places: repeat the same call
+with offset: N`, `Showing places a-b of N`. The first line after the title says it is a deduplicated
+view of N hops. It is a rendering only: the walk, the bounds and the weakest-hop rule are the same,
+and a place seen in several hops shows the weakest confidence among them, so the strength of a chain
+is read in the hops.
+
 #### JSON Schema
 ```json
 {
@@ -1211,6 +1227,7 @@ notes; a later page says so and prints only its hops and the `Files` it uses.
     "event_depth": { "type": "integer", "minimum": 1, "maximum": 5 },
     "call_depth": { "type": "integer", "minimum": 1, "maximum": 12 },
     "fan_out": { "type": "integer", "minimum": 1, "maximum": 50 },
+    "view": { "enum": ["places", "hops"] },
     "offset": { "type": "integer", "minimum": 0 },
     "include_tests": { "type": "boolean" }
   }
