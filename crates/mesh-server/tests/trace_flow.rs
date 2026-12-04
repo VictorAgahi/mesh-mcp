@@ -589,6 +589,35 @@ async fn analyze_impact_lists_the_wildcard_consumer_of_a_concrete_subject() {
     assert!(trace.contains("at `dispatch main.ts:1`"), "{trace}");
 }
 
+/// 98b: a wildcard consumer row keeps its handler beside the wildcard.
+#[tokio::test]
+async fn a_wildcard_consumer_row_names_its_enclosing_callable() {
+    let (_dir, state) = rooted_workspace(&[
+        (
+            "kitchen",
+            &[("main.ts", "publish('kitchen.accepted', 1);\n")],
+        ),
+        (
+            "dispatch",
+            &[(
+                "main.ts",
+                "function wire() {\n  subscribe('q', ['kitchen.*'], onKitchen);\n}\n",
+            )],
+        ),
+    ]);
+    let text = call(
+        &state,
+        "analyze_impact",
+        json!({ "target": "kitchen.accepted" }),
+    )
+    .await;
+    let row = text
+        .lines()
+        .find(|l| l.contains("| consumer |"))
+        .unwrap_or_else(|| panic!("a consumer row\n{text}"));
+    assert!(row.contains("`wildcard kitchen.*`, in `wire`"), "{row}");
+}
+
 /// The legacy same-file rule links a consume site to every publish of its file. A handler that
 /// switches on the message type has no call path to any of them: the guesses are ONE block per consume
 /// site, each publish under its own hop id, nothing dropped (9.0 T19 D3).
@@ -859,7 +888,11 @@ export async function pub() {
         json!({ "target": "kitchen.accepted" }),
     )
     .await;
-    assert_eq!(via_cells(&plain), vec!["`wildcard kitchen.*`"], "{plain}");
+    assert_eq!(
+        via_cells(&plain),
+        vec!["`wildcard kitchen.*`, in `sec`"],
+        "{plain}"
+    );
     let secret = call(
         &state,
         "analyze_impact",
@@ -1621,4 +1654,198 @@ async fn the_places_view_counts_what_the_event_depth_left_unexpanded() {
         ),
         "{text}"
     );
+}
+
+// ---- 9.0 T98: a decorator-line consumer is attached to the decorated handler ----
+
+const SIGNALS: &str = "export function OnSignal(_o: { name: string }) {
+  return (_t: unknown, _k: string) => {};
+}
+";
+
+const LEDGER: &str = "export class LedgerWriter {
+  record(e: unknown) {
+    this.bus.emit('LedgerRecorded', e);
+  }
+}
+";
+
+const TILL: &str = "import { OnSignal } from './signals';
+import { LedgerWriter } from './ledger.writer';
+
+export class TillService {
+  constructor(private readonly writer: LedgerWriter) {}
+
+  @OnSignal({ name: 'TillOpened' })
+  async onTillOpened(e: unknown) {
+    await this.writer.record(e);
+  }
+
+  @OnSignal({ name: 'TillClosed' })
+  @Retry(3)
+  // note
+  async onTillClosed(e: unknown) {
+    await this.writer.record(e);
+  }
+
+  @OnSignal({
+    name: 'TillAudited' })
+  async onTillAudited(e: unknown) {
+    await this.writer.record(e);
+  }
+
+  @OnSignal({ name: 'TillSettled' })
+  onTillSettled(e: unknown) {
+    return e;
+  }
+
+  @OnSignal({ name: 'TillPinged' })
+  ping = async (e: unknown) => {
+    await this.writer.record(e);
+  };
+}
+
+@OnSignal({ name: 'KioskBooted' })
+export class Kiosk {
+  constructor(private readonly writer: LedgerWriter) {}
+  run() {
+    this.writer.record(1);
+  }
+}
+";
+
+/// `@OnSignal` is an app decorator no built-in knows; the config pattern is the only thing that
+/// sees it. The second consumer pattern matches the argument line of a multi-line decorator.
+fn signal_workspace(files: &[(&str, &str)]) -> (tempfile::TempDir, Arc<AppState>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = r##"[workspace]
+name = "t"
+version = "1.0.0"
+roots = ["."]
+
+[engines.contracts]
+enabled = true
+
+[[engines.contracts.patterns]]
+name = "on-signal"
+kind = "topic_consumer"
+file_pattern = "*.ts"
+regex = '@OnSignal\(\s*\{\s*name:\s*\x27(\w+)\x27'
+target_group = 1
+
+[[engines.contracts.patterns]]
+name = "on-signal-arg"
+kind = "topic_consumer"
+file_pattern = "*.ts"
+regex = '^\s+name:\s*\x27(\w+)\x27\s*\}\)'
+target_group = 1
+
+[[engines.contracts.patterns]]
+name = "on-signal-py"
+kind = "topic_consumer"
+file_pattern = "*.py"
+regex = '@on_signal\(\x27(\w+)\x27\)'
+target_group = 1
+
+[[engines.contracts.patterns]]
+name = "emit"
+kind = "topic_producer"
+file_pattern = "*.ts"
+regex = '\.emit\(\x27(\w+)\x27'
+target_group = 1
+"##;
+    std::fs::write(dir.path().join("mesh-mcp.toml"), config).expect("config");
+    for (name, body) in files {
+        std::fs::write(dir.path().join(name), body).expect("file");
+    }
+    let root = dunce::canonicalize(dir.path()).expect("canonicalize");
+    let state = state_for_abs(&root.to_string_lossy());
+    (dir, state)
+}
+
+#[tokio::test]
+async fn a_decorator_line_consumer_is_attached_to_its_handler() {
+    let (_dir, state) = signal_workspace(&[
+        ("signals.ts", SIGNALS),
+        ("till.service.ts", TILL),
+        ("ledger.writer.ts", LEDGER),
+    ]);
+    for (topic, handler) in [
+        ("TillOpened", "TillService.onTillOpened"),
+        ("TillClosed", "TillService.onTillClosed"),
+        ("TillAudited", "TillService.onTillAudited"),
+        ("TillPinged", "TillService.ping"),
+    ] {
+        let text = common::plain(&call(&state, "trace_flow", json!({ "target": topic })).await);
+        assert!(
+            text.contains(&format!("in `{handler}`")),
+            "{topic}:\n{text}"
+        );
+        assert!(
+            text.contains("call `LedgerWriter.record`"),
+            "{topic}:\n{text}"
+        );
+        assert!(
+            text.contains("produce `LedgerRecorded`"),
+            "{topic}:\n{text}"
+        );
+        assert!(
+            !text.contains("same file, no call path"),
+            "{topic}:\n{text}"
+        );
+    }
+    // A class-level decorator decorates no method: the site stays unattached.
+    let text = common::plain(&call(&state, "trace_flow", json!({ "target": "KioskBooted" })).await);
+    assert!(text.contains("consume `KioskBooted`"), "{text}");
+    assert!(!text.contains("in `Kiosk.run`"), "{text}");
+}
+
+/// 98b: the consumer row of `analyze_impact` names its handler, also when the handler reaches no
+/// publish (so it is not a kept callable), and stays `—` for a class-level decorator.
+#[tokio::test]
+async fn analyze_impact_names_the_handler_of_a_decorator_consumer() {
+    let (_dir, state) = signal_workspace(&[
+        ("signals.ts", SIGNALS),
+        ("till.service.ts", TILL),
+        ("ledger.writer.ts", LEDGER),
+    ]);
+    for (topic, handler) in [
+        ("TillOpened", "TillService.onTillOpened"),
+        ("TillSettled", "TillService.onTillSettled"),
+    ] {
+        let text = common::plain(&call(&state, "analyze_impact", json!({ "target": topic })).await);
+        let row = text
+            .lines()
+            .find(|l| l.contains("| consumer |"))
+            .unwrap_or_else(|| panic!("{topic}: no consumer row\n{text}"));
+        assert!(
+            row.contains(&format!("`{handler}`")),
+            "{topic}: {row}\n{text}"
+        );
+    }
+    // A non-TypeScript consumer row names its enclosing callable too.
+    let (_py_dir, py_state) = signal_workspace(&[(
+        "tills.py",
+        "@on_signal('TillVoided')\ndef void_till(e):\n    return e\n",
+    )]);
+    let text = common::plain(
+        &call(
+            &py_state,
+            "analyze_impact",
+            json!({ "target": "TillVoided" }),
+        )
+        .await,
+    );
+    let row = text
+        .lines()
+        .find(|l| l.contains("| consumer |"))
+        .unwrap_or_else(|| panic!("no python consumer row\n{text}"));
+    assert!(row.contains("`void_till`"), "{row}");
+    let text =
+        common::plain(&call(&state, "analyze_impact", json!({ "target": "KioskBooted" })).await);
+    let row = text
+        .lines()
+        .find(|l| l.contains("| consumer |"))
+        .unwrap_or_else(|| panic!("no consumer row\n{text}"));
+    assert!(!row.contains("Kiosk.run"), "{row}");
 }

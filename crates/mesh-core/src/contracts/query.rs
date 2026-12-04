@@ -1296,6 +1296,7 @@ impl ContractGraph {
                 broker: None,
                 channel_named: false,
                 via_key: None,
+                handler: None,
             });
         }
 
@@ -1374,6 +1375,13 @@ impl ContractGraph {
                 let via = (role == ImpactRole::Producer)
                     .then(|| self.enclosing_declaration(node))
                     .flatten();
+                let handler = (role == ImpactRole::Consumer)
+                    .then(|| {
+                        self.enclosing_callable(node)
+                            .map(|c| c.name.clone())
+                            .or_else(|| self.fact_callable_name(node))
+                    })
+                    .flatten();
                 let broker = self.row_broker(
                     node,
                     match role {
@@ -1398,6 +1406,7 @@ impl ContractGraph {
                     broker,
                     channel_named: broker.is_some() && self.named_after_channel(node),
                     via_key,
+                    handler,
                 });
             }
         }

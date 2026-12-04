@@ -463,6 +463,10 @@ pub struct ImpactRow<'g> {
     /// The wildcard the row is linked through (9.0 T19): the subscription that covers a concrete
     /// target, or the concrete subject a wildcard target covers. `None` for a direct match.
     pub via_key: Option<CompactStr>,
+    /// A consumer row's handler (`Class.method`): the callable its site is attached to, or,
+    /// when that handler reaches no publish and was not kept, the one the file's facts say
+    /// holds the site. `None` at module level or on a class-level decorator.
+    pub handler: Option<CompactStr>,
 }
 
 /// Impact matrix of a change to a gRPC method/service or an async event.

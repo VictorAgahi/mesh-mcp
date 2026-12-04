@@ -917,12 +917,21 @@ impl MarkdownFormatter {
             .take(limit.max(1))
         {
             let via = match (&row.via_key, row.via) {
-                (Some(k), _) => Self::code_cell(&format!(
-                    "wildcard {}",
-                    crate::flow_graph::shown_topic_text(&graph.topic_display(k))
-                )),
+                (Some(k), _) => {
+                    let wildcard = Self::code_cell(&format!(
+                        "wildcard {}",
+                        crate::flow_graph::shown_topic_text(&graph.topic_display(k))
+                    ));
+                    match &row.handler {
+                        Some(h) => format!("{wildcard}, in {}", Self::code_cell(h)),
+                        None => wildcard,
+                    }
+                }
                 (None, Some(v)) => Self::code_cell(&v.name),
-                (None, None) => "—".to_string(),
+                (None, None) => match &row.handler {
+                    Some(h) => Self::code_cell(h),
+                    None => "—".to_string(),
+                },
             };
             // The hub's spelling as written goes through the topic gate (a token-shaped name is masked).
             let shown_name = crate::flow_graph::shown_label(&graph.hub_display(row.node));
@@ -1310,6 +1319,7 @@ mod tests {
                     broker: None,
                     channel_named: false,
                     via_key: None,
+                    handler: None,
                 })
                 .collect(),
         }
