@@ -3,7 +3,9 @@
 //! sites a language's `classify` names, de-duplicated and capped per file.
 
 use super::ts_calls::{walk, Builder, MAX_CALL_SITES_PER_FILE};
-use mesh_core::{CallFact, CallReceiver, CallableFact, CompactStr};
+use mesh_core::{
+    arg_method_names, ArgGate, CallArg, CallFact, CallReceiver, CallableFact, CompactStr,
+};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
@@ -21,7 +23,20 @@ pub(super) fn collect_sites<'t>(
     root: Node<'t>,
     classify: &mut dyn FnMut(Node<'t>, u32, &CallableFact) -> Option<Site>,
 ) {
-    let mut seen: HashSet<(u32, CompactStr, CallReceiver)> = HashSet::new();
+    collect_sites_with_args(b, root, classify, &mut |_, _| Vec::new());
+}
+
+/// [`collect_sites`] that also records, through `args(node, callee)`, the arguments an
+/// argument-form dispatch rule reads (`CallFacts::call_args`). A site with arguments is kept per
+/// distinct argument text: `fire(A.X)` and `fire(A.Y)` in one callable are two sites.
+pub(super) fn collect_sites_with_args<'t>(
+    b: &mut Builder,
+    root: Node<'t>,
+    classify: &mut dyn FnMut(Node<'t>, u32, &CallableFact) -> Option<Site>,
+    args: &mut dyn FnMut(Node<'t>, &str) -> Vec<(u8, CompactStr)>,
+) {
+    let mut seen: HashSet<(u32, CompactStr, CallReceiver, Vec<(u8, CompactStr)>)> = HashSet::new();
+    let mut call_args: Vec<CallArg> = Vec::new();
     let mut sites: Vec<CallFact> = Vec::new();
     let mut capped = false;
     // Enclosing callable tracked on the way down (end byte, index): asking each call
@@ -54,13 +69,18 @@ pub(super) fn collect_sites<'t>(
         let Some((callee, receiver)) = classify(node, caller, fact) else {
             return;
         };
-        if !seen.insert((caller, callee.clone(), receiver.clone())) {
+        let read = args(node, callee.as_str());
+        if !seen.insert((caller, callee.clone(), receiver.clone(), read.clone())) {
             return;
         }
         if sites.len() >= MAX_CALL_SITES_PER_FILE {
             capped = true;
             return;
         }
+        call_args.extend(
+            read.into_iter()
+                .map(|(pos, text)| CallArg(sites.len() as u32, pos, text)),
+        );
         sites.push(CallFact {
             caller,
             callee,
@@ -68,8 +88,60 @@ pub(super) fn collect_sites<'t>(
             line: node.start_position().row as u32 + 1,
         });
     });
+    b.facts.call_args = call_args;
     b.facts.call_sites = sites;
     b.facts.capped |= capped;
+}
+
+/// The positional argument `pos` (1-based) of the call `call`: `None` when the call has fewer, or
+/// when an argument of a kind in `unreliable` (a keyword or a spread) comes at or before it, so
+/// that the position no longer tells which value it is.
+pub(super) fn positional_arg<'t>(
+    call: Node<'t>,
+    pos: usize,
+    unreliable: &[&str],
+) -> Option<Node<'t>> {
+    let list = call.child_by_field_name("arguments")?;
+    let mut cursor = list.walk();
+    let mut seen = 0;
+    for child in list.named_children(&mut cursor) {
+        if child.kind() == "comment" {
+            continue;
+        }
+        if unreliable.contains(&child.kind()) {
+            return None;
+        }
+        seen += 1;
+        if seen == pos {
+            return Some(child);
+        }
+    }
+    None
+}
+
+/// What `gate` asks to read at the call `call` of `callee`: for each rule position, the method
+/// names its argument designates (`arg_method_names`), or an empty text when it designates none
+/// (the derive counts that). The argument text itself is never kept. Empty (no allocation) when no
+/// rule matches `callee`.
+pub(super) fn read_call_args(
+    gate: &ArgGate,
+    call: Node,
+    source: &[u8],
+    callee: &str,
+    unreliable: &[&str],
+) -> Vec<(u8, CompactStr)> {
+    gate.positions(callee)
+        .into_iter()
+        .map(|pos| {
+            let names = positional_arg(call, pos, unreliable)
+                .and_then(|n| std::str::from_utf8(&source[n.start_byte()..n.end_byte()]).ok())
+                .and_then(arg_method_names);
+            (
+                pos as u8,
+                names.map_or_else(CompactStr::default, CompactStr::from),
+            )
+        })
+        .collect()
 }
 
 /// Names a parameter or a local binds inside each recorded callable, in document order

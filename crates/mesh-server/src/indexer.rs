@@ -1629,6 +1629,8 @@ impl WorkspaceIndexer {
             .unwrap_or_default();
         extract_cfg.ts_aliases = TsAliasIndex::new(roots);
         extract_cfg.call_receivers = mesh_core::dispatch_receivers(Self::dispatch_rules(config));
+        extract_cfg.call_arg_callees =
+            mesh_core::dispatch_arg_callees(Self::dispatch_rules(config));
         extract_cfg
     }
 

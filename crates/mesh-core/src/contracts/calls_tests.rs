@@ -113,6 +113,7 @@ fn layered() -> Vec<FileSpec> {
         FileSpec {
             path: "/w/src/consumer.ts",
             facts: CallFacts {
+                call_args: Vec::new(),
                 callables: vec![callable(Some("Consumer"), "handle", 10, 12)],
                 call_sites: vec![site(0, "run", field("svc"), 11)],
                 injections: vec![inject("Consumer", "svc", "Service")],
@@ -126,6 +127,7 @@ fn layered() -> Vec<FileSpec> {
         FileSpec {
             path: "/w/src/service.ts",
             facts: CallFacts {
+                call_args: Vec::new(),
                 callables: vec![
                     callable(Some("Service"), "run", 5, 8),
                     callable(Some("Service"), "helper", 9, 11),
@@ -145,6 +147,7 @@ fn layered() -> Vec<FileSpec> {
         FileSpec {
             path: "/w/src/notifiers.ts",
             facts: CallFacts {
+                call_args: Vec::new(),
                 callables: vec![
                     callable(Some("Email"), "send", 5, 7),
                     callable(Some("Sms"), "send", 10, 12),
@@ -252,6 +255,7 @@ fn cyclic_injection_terminates_and_keeps_both_directions() {
         FileSpec {
             path: "/w/a.ts",
             facts: CallFacts {
+                call_args: Vec::new(),
                 callables: vec![
                     callable(Some("A"), "post", 3, 6),
                     callable(Some("A"), "entry", 7, 9),
@@ -271,6 +275,7 @@ fn cyclic_injection_terminates_and_keeps_both_directions() {
         FileSpec {
             path: "/w/b.ts",
             facts: CallFacts {
+                call_args: Vec::new(),
                 callables: vec![callable(Some("B"), "confirm", 3, 5)],
                 call_sites: vec![site(0, "post", field("a"), 4)],
                 injections: vec![inject("B", "a", "A")],
