@@ -254,14 +254,15 @@ impl TryFrom<CallFactRepr> for CallFact {
 pub struct CallArg(pub u32, pub u8, pub CompactStr);
 
 /// A call site that is no call of its callable but the registration of an entry on a function it
-/// names: `signal.connect(handler)` (Django). `line` is the line of the entry site node the
-/// registration produces (the `connect` token); `receiver` and `callee` say what `handler` is, and
-/// resolve like a call site's. [`CallReceiver::ArgOnly`] marks a handler nothing could name (a
+/// names: `signal.connect(handler)` (Django). `line` and `topic` identify the entry site node the
+/// registration produces (the `connect` token, named after the signal); `receiver` and `callee`
+/// say what `handler` is, and resolve like a call site's. [`CallReceiver::ArgOnly`] marks a handler nothing could name (a
 /// lambda, a method reference): the site is still anchored by reference, on nothing, never on the
 /// function that registers it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntryRef {
     pub line: u32,
+    pub topic: CompactStr,
     pub callee: CompactStr,
     pub receiver: CallReceiver,
 }
@@ -379,7 +380,10 @@ pub struct CallFacts {
 impl CallFacts {
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.callables.is_empty() && self.imports.is_empty() && self.types.is_empty()
+        self.callables.is_empty()
+            && self.imports.is_empty()
+            && self.types.is_empty()
+            && self.entry_refs.is_empty()
     }
 
     /// Releases spare capacity: the facts of every file stay in memory for the
@@ -617,7 +621,7 @@ impl ContractGraph {
     pub fn enclosing_callable(&self, node: &ContractNode) -> Option<&ContractNode> {
         // A site anchored by reference (`signal.connect(handler)`) is no part of the function
         // that registers it.
-        if self.derived_calls.ref_sites.contains_key(&node.id) {
+        if self.is_ref_anchored(node) {
             return None;
         }
         let ids = self.derived_calls.by_file.get(&node.file_path)?;
@@ -629,24 +633,44 @@ impl ContractGraph {
 
     /// Whether `node` is an entry site anchored by an [`EntryRef`]: its callables are the ones the
     /// reference resolved to (possibly none), and the facts' enclosing function is not its owner.
+    ///
+    /// Decided from the stored facts, so a file off every entry -> producer path answers too.
     pub fn is_ref_anchored(&self, node: &ContractNode) -> bool {
-        self.derived_calls.ref_sites.contains_key(&node.id)
+        self.entry_refs_of(node).next().is_some()
+    }
+
+    /// The registrations of `node`: the references of its file at its line, for its signal.
+    fn entry_refs_of<'a>(&'a self, node: &'a ContractNode) -> impl Iterator<Item = &'a EntryRef> {
+        let refs = (node.kind == NodeKind::EventStream)
+            .then(|| self.call_facts.get(&node.file_path))
+            .flatten()
+            .map_or(&[][..], |f| f.facts.entry_refs.as_slice());
+        refs.iter()
+            .filter(move |r| r.line as usize == node.line_start && r.topic == node.name)
+    }
+
+    /// The handler a reference-anchored site registers, as written (`None` when it names nothing
+    /// the extractor could read, or when several registrations share the line and signal).
+    pub fn ref_handler_name(&self, node: &ContractNode) -> Option<CompactStr> {
+        let mut refs = self.entry_refs_of(node);
+        let r = refs
+            .next()
+            .filter(|r| r.receiver != CallReceiver::ArgOnly)?;
+        refs.next().is_none().then(|| r.callee.clone())
     }
 
     /// Whether the callable `x` is where the site `node` lives, not an inference: its enclosing
     /// callable, or for a site anchored by reference one its reference resolved to exactly.
     pub(super) fn owns_site(&self, node: &ContractNode, x: NodeId) -> bool {
-        match self.derived_calls.ref_sites.get(&node.id) {
-            Some(&c) => {
-                c == EdgeConfidence::Exact
-                    && self
-                        .derived_calls
-                        .site_anchors
-                        .get(&node.id)
-                        .is_some_and(|a| a.contains(&x))
-            }
-            None => self.enclosing_callable(node).is_some_and(|c| c.id == x),
+        if !self.is_ref_anchored(node) {
+            return self.enclosing_callable(node).is_some_and(|c| c.id == x);
         }
+        self.derived_calls.ref_sites.get(&node.id) == Some(&EdgeConfidence::Exact)
+            && self
+                .derived_calls
+                .site_anchors
+                .get(&node.id)
+                .is_some_and(|a| a.contains(&x))
     }
 
     /// `Owner.name` of the smallest callable the stored facts of `node`'s file place around
@@ -2346,9 +2370,18 @@ impl<'g> Deriver<'g> {
                     // `signal.connect(handler)`: the entry is the function `handler` names, never
                     // the one that registers it (`ready()` would walk every handler connected
                     // there). A handler nothing resolves anchors nothing.
-                    if is_entry && refs.iter().any(|r| r.line as usize == l) {
-                        let mut weakest = EdgeConfidence::Exact;
-                        for r in refs.iter().filter(|r| r.line as usize == l) {
+                    let name = self.graph.nodes.get(&site).map(|n| &n.name);
+                    let mine = |r: &&EntryRef| r.line as usize == l && Some(&r.topic) == name;
+                    if is_entry && refs.iter().any(|r| mine(&r)) {
+                        // Two registrations of one signal on a line cannot be told apart: neither
+                        // anchors the site.
+                        let ambiguous = refs.iter().filter(|r| mine(r)).count() > 1;
+                        let mut weakest = if ambiguous {
+                            EdgeConfidence::Heuristic
+                        } else {
+                            EdgeConfidence::Exact
+                        };
+                        for r in refs.iter().filter(|r| mine(r)).filter(|_| !ambiguous) {
                             for (t, c) in
                                 self.resolve_site(i, None, r.callee.as_str(), &r.receiver).0
                             {

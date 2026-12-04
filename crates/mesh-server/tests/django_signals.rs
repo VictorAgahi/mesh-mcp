@@ -130,3 +130,48 @@ async fn an_unresolved_handler_names_no_function() {
         "{out}"
     );
 }
+
+/// The file holding the `connect` is on no entry -> producer path (its handlers publish nothing):
+/// the row still names the handler the call registers, never `ready`.
+#[tokio::test]
+async fn a_handler_that_publishes_nothing_is_still_named_and_ready_never_is() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    std::fs::create_dir_all(root.join("shed")).unwrap();
+    std::fs::write(
+        root.join("shed/handlers.py"),
+        "def note_pot(sender, **kw):\n    pass\n\n\ndef note_tray(sender, **kw):\n    pass\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("shed/apps.py"),
+        "from django.apps import AppConfig
+from django.db.models.signals import post_save, post_delete, pre_save
+from shed import handlers
+from shed.handlers import note_pot
+
+class ShedConfig(AppConfig):
+    def ready(self):
+        post_save.connect(note_pot)
+        post_delete.connect(handlers.note_tray)
+        pre_save.connect(lambda sender, **kw: None)
+",
+    )
+    .unwrap();
+    let state = state_for(&root);
+    for (target, line, via) in [
+        ("post_save", 8, "`note_pot`"),
+        ("post_delete", 9, "`note_tray`"),
+        ("pre_save", 10, "—"),
+    ] {
+        let out = text(&state, "analyze_impact", json!({"target": target})).await;
+        let consumers: Vec<&str> = out.lines().filter(|l| l.contains("| consumer |")).collect();
+        assert_eq!(consumers.len(), 1, "{target}: {out}");
+        assert!(
+            consumers[0].contains(&format!("`shed/apps.py:{line}`"))
+                && consumers[0].ends_with(&format!("| {via} |")),
+            "{target}: {out}"
+        );
+        assert!(!out.contains("ShedConfig.ready"), "{target}: {out}");
+    }
+}

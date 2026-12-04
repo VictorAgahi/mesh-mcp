@@ -362,7 +362,7 @@ impl PythonExtractor {
         let brokers = py_brokers::scan(tree, content);
         let celery = CeleryGate::scan(tree, source_bytes);
         let django = DjangoViews::scan(tree, source_bytes);
-        let signals = py_signals::imports_django(tree, source_bytes);
+        let signals = py_signals::Signals::scan(tree, source_bytes);
         let mut tags = BrokerTags::default();
         Self::visit_node(
             root,
@@ -381,7 +381,7 @@ impl PythonExtractor {
             &brokers,
             &celery,
             &django,
-            signals,
+            &signals,
             &mut tags,
             &mut relations.connects,
             &mut relations.celery.sites,
@@ -439,7 +439,7 @@ impl PythonExtractor {
         brokers: &py_brokers::Scan,
         celery: &CeleryGate,
         django: &DjangoViews,
-        signals: bool,
+        signals: &py_signals::Signals,
         tags: &mut BrokerTags,
         connects: &mut Vec<(usize, usize)>,
         waiting: &mut Vec<CelerySite>,
@@ -591,7 +591,7 @@ impl PythonExtractor {
                 // `@receiver(sig, sender=M)`: a consumer of `sig` on this function. A decorator
                 // met twice (the parent's children and the previous siblings) counts once.
                 let mut receiver_sig: Vec<String> = Vec::new();
-                if signals {
+                if signals.django() {
                     let mut seen: Vec<usize> = Vec::new();
                     for dec in &decorators {
                         if seen.contains(&dec.start_byte()) {
@@ -659,12 +659,15 @@ impl PythonExtractor {
             }
             "call" => {
                 let idx = enclosing.unwrap_or(0);
-                if !nodes.is_empty() {
+                {
                     let claim = brokers.claim(node);
                     let (p0, c0, w0) = (producers.len(), consumers.len(), waiting.len());
                     // A call `py_brokers` reads (another broker) or knows is no producer (a
-                    // class of this file) is not the shape-based Kafka reader's.
-                    if matches!(claim, None | Some(Claim::Broker(Broker::Kafka))) {
+                    // class of this file) is not the shape-based Kafka reader's. With no node yet
+                    // the call has none to attach to; a signal site does not need one.
+                    if !nodes.is_empty()
+                        && matches!(claim, None | Some(Claim::Broker(Broker::Kafka)))
+                    {
                         Self::detect_event_call(
                             node,
                             source,
@@ -681,12 +684,14 @@ impl PythonExtractor {
                     }
                     // A Django signal: `X.send(sender=..)` produces, `X.connect(h)` consumes.
                     let mut signal = false;
-                    if signals && claim.is_none() && producers.len() == p0 {
-                        if let Some(topic) = py_signals::send_call(node, source) {
+                    if claim.is_none() && producers.len() == p0 {
+                        if let Some(topic) = py_signals::send_call(node, source, signals) {
                             signal = true;
                             tags.producers.push((producers.len(), Broker::InProc));
                             producers.push((idx, CompactStr::new(topic)));
-                        } else if let Some(connect) = py_signals::connect_call(node, source) {
+                        } else if let Some(connect) =
+                            py_signals::connect_call(node, source, signals)
+                        {
                             tags.consumers.push((consumers.len(), Broker::InProc));
                             connects.push((consumers.len(), connect.line));
                             consumers.push((idx, CompactStr::new(connect.topic)));

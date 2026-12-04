@@ -544,14 +544,15 @@ pub fn extract(tree: &Tree, source: &[u8], receivers: &[String], gate: &ArgGate)
     // `handler`, not on the function that registers it. Every such registration is recorded, one
     // that names nothing as `ArgOnly`: the site is then anchored on nothing, never on `ready()`.
     // shortcut: a handler name rebound locally, and `self.method` handlers, are not followed.
-    if py_signals::imports_django(tree, source) {
+    let signals = py_signals::Signals::scan(tree, source);
+    if signals.django() {
         let mut capped = false;
         let mut refs = Vec::new();
         walk(root, &mut |node| {
             if node.kind() != "call" {
                 return;
             }
-            let Some(c) = py_signals::connect_call(node, source) else {
+            let Some(c) = py_signals::connect_call(node, source, &signals) else {
                 return;
             };
             let name = |n: Node| text(n, source).map(CompactStr::new);
@@ -589,6 +590,7 @@ pub fn extract(tree: &Tree, source: &[u8], receivers: &[String], gate: &ArgGate)
                 &mut refs,
                 EntryRef {
                     line: c.line as u32,
+                    topic: CompactStr::new(&c.topic),
                     callee,
                     receiver,
                 },

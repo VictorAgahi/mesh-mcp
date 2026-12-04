@@ -316,11 +316,23 @@ fn a_file_without_a_django_import_has_no_signal_sites() {
 }
 
 #[test]
-fn only_the_django_call_shapes_are_signal_sites() {
-    let code = "from django.db import connection\n\
+fn only_a_name_that_is_a_signal_gives_a_site() {
+    // Positional single argument, in a file that imports django: none of these is a signal.
+    let code = "import sqlite3\n\
+                import psycopg2\n\
+                import websockets\n\
+                from django.db import connection\n\
+                from django.dispatch import Signal\n\
+                \n\
+                hub = Signal()\n\
                 \n\
                 \n\
-                def decoys(sock, cb):\n\
+                def decoys(sock, client, cb, path, dsn, addr, uri, host):\n\
+                \x20   sqlite3.connect(path)\n\
+                \x20   psycopg2.connect(dsn)\n\
+                \x20   sock.connect(addr)\n\
+                \x20   websockets.connect(uri)\n\
+                \x20   client.connect(host)\n\
                 \x20   nats.connect(\"nats://x:4222\")\n\
                 \x20   db.connect(host=\"x\", port=1)\n\
                 \x20   bus.connect(cb, cb)\n\
@@ -328,15 +340,135 @@ fn only_the_django_call_shapes_are_signal_sites() {
                 \x20   self.bus.connect(cb)\n\
                 \x20   queue.send(\"payload\")\n\
                 \x20   queue.send(b\"payload\", key=1)\n\
-                \x20   sock.send(sender)\n\
-                \x20   hub.send(sender=1).wait()\n";
+                \x20   sock.send(sender=1)\n\
+                \x20   hub.send(sender=1)\n\
+                \x20   hub.connect(cb)\n";
     let fi = PolyglotIndexer::extract(Path::new("/w/decoys.py"), code, 0);
     let consumers: Vec<_> = fi.consumers.iter().map(|(_, t)| t.to_string()).collect();
     let producers: Vec<_> = fi.producers.iter().map(|(_, t)| t.to_string()).collect();
-    // Only `hub.send(sender=1)` has the shape of a send.
-    assert_eq!(consumers, Vec::<String>::new());
+    // Only `hub`, assigned `Signal()` in the file, is one.
+    assert_eq!(consumers, vec!["hub".to_string()]);
     assert_eq!(producers, vec!["hub".to_string()]);
-    assert_eq!(fi.calls.entry_refs.len(), 0);
+    assert_eq!(fi.calls.entry_refs.len(), 1);
+}
+
+#[test]
+fn a_name_imported_from_django_or_a_signals_module_is_a_signal() {
+    let code = "from django.contrib.auth.signals import user_logged_in\n\
+                from shed.signals import pot_filled\n\
+                from shed import signals\n\
+                from django.db.models import signals as model_signals\n\
+                \n\
+                \n\
+                def wire(cb):\n\
+                \x20   user_logged_in.connect(cb)\n\
+                \x20   pot_filled.connect(cb)\n\
+                \x20   signals.pot_emptied.connect(cb)\n\
+                \x20   model_signals.post_delete.connect(cb)\n\
+                \x20   post_init.connect(cb)\n";
+    let fi = PolyglotIndexer::extract(Path::new("/w/wire.py"), code, 0);
+    let mut consumers: Vec<_> = fi.consumers.iter().map(|(_, t)| t.to_string()).collect();
+    consumers.sort();
+    assert_eq!(
+        consumers,
+        vec![
+            "post_delete",
+            "post_init",
+            "pot_emptied",
+            "pot_filled",
+            "user_logged_in"
+        ]
+    );
+}
+
+#[test]
+fn a_module_level_connect_is_a_site_with_or_without_a_definition() {
+    // No def or class at all: the site still exists.
+    let bare = "from django.db.models.signals import post_save\n\
+                from shed.handlers import note_pot\n\
+                \n\
+                post_save.connect(note_pot)\n";
+    let fi = PolyglotIndexer::extract(Path::new("/w/shed/wiring.py"), bare, 0);
+    let got: Vec<_> = fi
+        .consumers
+        .iter()
+        .map(|(n, t)| (t.to_string(), fi.nodes[*n].line_start))
+        .collect();
+    assert_eq!(got, vec![("post_save".to_string(), 4)]);
+    assert_eq!(fi.calls.entry_refs.len(), 1);
+    // A connect before the first def of the file.
+    let before = "from django.db.models.signals import post_save\n\
+                  from shed.handlers import note_pot\n\
+                  \n\
+                  post_save.connect(note_pot)\n\
+                  \n\
+                  \n\
+                  def later():\n\
+                  \x20   pass\n";
+    let fi = PolyglotIndexer::extract(Path::new("/w/shed/wiring2.py"), before, 0);
+    let got: Vec<_> = fi
+        .consumers
+        .iter()
+        .map(|(n, t)| (t.to_string(), fi.nodes[*n].line_start))
+        .collect();
+    assert_eq!(got, vec![("post_save".to_string(), 4)]);
+}
+
+#[test]
+fn two_connects_on_one_line_each_keep_their_handler() {
+    let files = [
+        (
+            "/w/shed/handlers.py",
+            "from celery import shared_task\n\
+             \n\
+             \n\
+             @shared_task\n\
+             def potted():\n\
+             \x20   pass\n\
+             \n\
+             \n\
+             def on_fill(sender, **kw):\n\
+             \x20   potted.delay()\n\
+             \n\
+             \n\
+             def on_empty(sender, **kw):\n\
+             \x20   potted.delay()\n",
+        ),
+        (
+            "/w/shed/apps.py",
+            "from django.db.models.signals import post_save, post_delete\n\
+             from shed.handlers import on_fill, on_empty\n\
+             \n\
+             \n\
+             def ready():\n\
+             \x20   post_save.connect(on_fill); post_delete.connect(on_empty)\n\
+             \x20   post_save.connect(on_fill); post_save.connect(on_empty)\n",
+        ),
+    ];
+    let g = index(&files);
+    let sites: Vec<_> = g
+        .get_nodes_for_file(Path::new("/w/shed/apps.py"))
+        .iter()
+        .filter_map(|id| g.get_node(*id))
+        .filter(|n| n.kind == NodeKind::EventStream)
+        .collect();
+    let anchors = |topic: &str, line: usize| -> Vec<String> {
+        sites
+            .iter()
+            .filter(|n| n.name == topic && n.line_start == line)
+            .flat_map(|n| g.site_callables(n))
+            .map(|c| c.name.to_string())
+            .collect()
+    };
+    // Two signals on line 6: each site goes to its own handler.
+    assert_eq!(anchors("post_save", 6), vec!["on_fill".to_string()]);
+    assert_eq!(anchors("post_delete", 6), vec!["on_empty".to_string()]);
+    // Two registrations of one signal on line 7: neither anchors the site.
+    assert!(anchors("post_save", 7).is_empty());
+    assert!(sites
+        .iter()
+        .filter(|n| n.line_start == 7)
+        .all(|n| g.is_ref_anchored(n)));
 }
 
 #[test]
@@ -345,6 +477,7 @@ fn a_credential_shaped_signal_name_reaches_no_topic_node_or_signature() {
     let canary = ["bearer_", "9f8e7d6c5b4a"].concat();
     let code = format!(
         "from django.dispatch import receiver\n\
+         from nursery.signals import {canary}\n\
          \n\
          \n\
          @receiver({canary})\n\
