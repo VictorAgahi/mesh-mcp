@@ -8,7 +8,7 @@ Re-run on 2026-12-02, macOS: `make verify TARGET=<name>`, two byte-identical run
 
 | hash | tp | fp | fn | chains in order |
 | :-- | --: | --: | --: | --: |
-| `16f39f5ca40f` | 352 | 1 | 14 | 36/40 |
+| `f957e7c3bd72` | 352 | 1 | 14 | 36/40 |
 
 ## `trace_flow` response size, same 40 chains
 

@@ -2,6 +2,7 @@ use super::py_brokers::{self, Claim};
 use super::py_calls::bind_locals;
 use super::py_celery::CeleryGate;
 use super::py_views::DjangoViews;
+use super::FileIndex;
 use mesh_core::member_consts::{
     constant_is_a_name, literal_is_credential, member_is_credential_named,
 };
@@ -57,13 +58,77 @@ pub struct PythonRelations {
     pub(crate) brokers: py_brokers::Scan,
     /// The Celery apps this file defines and its sites waiting on an imported one (9.0 T33).
     pub celery: mesh_core::CelerySource,
+    /// The producers that sit on a call, each with the line of its `delay` / `apply_async` /
+    /// `produce` token (9.0 T104c); see [`apply_call_sites`].
+    pub(crate) call_sites: Vec<CallSite>,
 }
 
-/// The broker of the producers / consumers the shape-based reader registered on a claimed call.
+/// A producer call: the node it is attributed to moves from the enclosing function (whose def
+/// line a coverage candidate three lines away never binds) to the line of the call.
+#[derive(Debug, Clone)]
+pub(crate) struct CallSite {
+    /// Index into [`PythonRelations::producers`].
+    pub producer: usize,
+    /// 1-based row of the method token, where a coverage regex hits.
+    pub line: usize,
+    /// `delay` / `apply_async` (a Celery queue) rather than a stream `produce` / `send`.
+    pub queue: bool,
+}
+
+/// The node of a producer call, named after its topic as `py_brokers::apply` and the TypeScript
+/// call sites do; `template` is any node of the file.
+pub(crate) fn call_site_node(
+    template: &ContractNode,
+    topic: CompactStr,
+    line: usize,
+    queue: bool,
+) -> ContractNode {
+    ContractNode {
+        id: 0,
+        name: topic,
+        kind: if queue {
+            NodeKind::Queue
+        } else {
+            NodeKind::EventStream
+        },
+        file_path: template.file_path.clone(),
+        line_start: line,
+        line_end: line,
+        package: template.package.clone(),
+        repo_id: template.repo_id,
+        signature: Some(CompactStr::new(if queue {
+            "python celery producer call"
+        } else {
+            "python stream producer call"
+        })),
+        docstring: None,
+    }
+}
+
+/// Registers the call-site nodes of `sites` in `out`, whose `nodes` the Python extractor has
+/// already filled: the producer pair moves to the new node. Consumers stay on their function,
+/// the handler a subscription runs.
+pub(crate) fn apply_call_sites(sites: Vec<CallSite>, out: &mut FileIndex) {
+    let Some(template) = out.nodes.first().cloned() else {
+        return;
+    };
+    for site in sites {
+        let Some((_, topic)) = out.producers.get(site.producer) else {
+            continue;
+        };
+        let node = call_site_node(&template, topic.clone(), site.line, site.queue);
+        out.nodes.push(node);
+        out.producers[site.producer].0 = out.nodes.len() - 1;
+    }
+}
+
+/// The broker of the producers / consumers the shape-based reader registered on a claimed call,
+/// and the call lines of its producers.
 #[derive(Default)]
 struct BrokerTags {
     producers: Vec<(usize, Broker)>,
     consumers: Vec<(usize, Broker)>,
+    sites: Vec<CallSite>,
 }
 
 /// The module-level assignments by target text, each name's right-hand sides in file order:
@@ -264,6 +329,7 @@ impl PythonExtractor {
             },
             0,
         );
+        relations.call_sites = tags.sites;
         relations.producer_brokers = tags.producers;
         relations.consumer_brokers = tags.consumers;
         relations.brokers = brokers;
@@ -467,6 +533,7 @@ impl PythonExtractor {
                         module: CompactStr::new(app.module),
                         app: CompactStr::new(app.app),
                         node: idx as u32,
+                        line: 0,
                         topic: CompactStr::new(task),
                     });
                 }
@@ -504,7 +571,7 @@ impl PythonExtractor {
                 let idx = enclosing.unwrap_or(0);
                 if !nodes.is_empty() {
                     let claim = brokers.claim(node);
-                    let (p0, c0) = (producers.len(), consumers.len());
+                    let (p0, c0, w0) = (producers.len(), consumers.len(), waiting.len());
                     // A call `py_brokers` reads (another broker) or knows is no producer (a
                     // class of this file) is not the shape-based Kafka reader's.
                     if matches!(claim, None | Some(Claim::Broker(Broker::Kafka))) {
@@ -521,6 +588,18 @@ impl PythonExtractor {
                             brokers.brokered(),
                             claim.is_some(),
                         );
+                    }
+                    if let Some((line, queue)) = Self::method_token(node, source) {
+                        tags.sites
+                            .extend((p0..producers.len()).map(|producer| CallSite {
+                                producer,
+                                line,
+                                queue,
+                            }));
+                        // A producer waiting on an imported app gets its node when it links.
+                        for site in waiting[w0..].iter_mut().filter(|s| s.producer) {
+                            site.line = line as u32;
+                        }
                     }
                     if let Some(Claim::Broker(b)) = claim {
                         tags.producers.extend((p0..producers.len()).map(|i| (i, b)));
@@ -763,6 +842,17 @@ impl PythonExtractor {
 
     // Native event producer/consumer detection
 
+    /// The 1-based row of the method token of a `recv.method(...)` call, and whether the method
+    /// is a Celery `delay` / `apply_async`.
+    fn method_token(call: Node, source: &[u8]) -> Option<(usize, bool)> {
+        let method = call
+            .child_by_field_name("function")
+            .filter(|f| f.kind() == "attribute")?
+            .child_by_field_name("attribute")?;
+        let queue = matches!(method.utf8_text(source).ok()?, "delay" | "apply_async");
+        Some((method.start_position().row + 1, queue))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn detect_event_call<'t>(
         node: Node<'t>,
@@ -812,6 +902,7 @@ impl PythonExtractor {
                                 module: CompactStr::new(&app.module),
                                 app: CompactStr::new(&app.app),
                                 node: enclosing as u32,
+                                line: 0,
                                 topic: CompactStr::new(task),
                             }),
                             None => {}

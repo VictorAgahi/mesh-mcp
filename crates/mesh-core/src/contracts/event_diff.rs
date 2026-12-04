@@ -118,6 +118,36 @@ fn is_topic_kind(k: NodeKind) -> bool {
     )
 }
 
+/// The declaration the call-site node `site` sits in, among `candidates` (the nodes of its
+/// file): the smallest non-topic node whose lines contain the site's, else the smallest topic-kind
+/// node strictly larger than the site. The fallback is a Celery task (a `Queue` node that is the
+/// function a publish sits in); a topic node named after a consumed topic (`@OnEvent`,
+/// `basic_consume`) never wins over the real function around the site, and a call site of the
+/// same lines is never a declaration.
+pub(super) fn declaration_of<'a>(
+    candidates: impl Iterator<Item = &'a ContractNode>,
+    site: &ContractNode,
+) -> Option<&'a ContractNode> {
+    let (mut plain, mut topic): (Option<&ContractNode>, Option<&ContractNode>) = (None, None);
+    let key = |d: &ContractNode| (d.line_end - d.line_start, d.line_start, d.id);
+    for d in candidates {
+        if d.id == site.id || d.line_start > site.line_start || site.line_end > d.line_end {
+            continue;
+        }
+        let slot = if !is_topic_kind(d.kind) {
+            &mut plain
+        } else if d.line_start < site.line_start || site.line_end < d.line_end {
+            &mut topic
+        } else {
+            continue;
+        };
+        if slot.is_none_or(|best| key(d) < key(best)) {
+            *slot = Some(d);
+        }
+    }
+    plain.or(topic)
+}
+
 impl ContractGraph {
     /// The declaration a site belongs to: the site itself when it is a declaration (a handler
     /// method), else the smallest declaration of its file around its line, else `<top level>`
@@ -128,16 +158,13 @@ impl ContractGraph {
         if !is_topic_kind(node.kind) {
             return node.name.clone();
         }
-        self.get_nodes_for_file(&node.file_path)
-            .iter()
-            .filter_map(|id| self.get_node(*id))
-            .filter(|d| {
-                !is_topic_kind(d.kind)
-                    && d.line_start <= node.line_start
-                    && node.line_end <= d.line_end
-            })
-            .min_by_key(|d| (d.line_end - d.line_start, d.line_start, d.id))
-            .map_or_else(|| CompactStr::new("<top level>"), |d| d.name.clone())
+        declaration_of(
+            self.get_nodes_for_file(&node.file_path)
+                .iter()
+                .filter_map(|id| self.get_node(*id)),
+            node,
+        )
+        .map_or_else(|| CompactStr::new("<top level>"), |d| d.name.clone())
     }
 
     /// The producer and consumer sites declared in `files`, one per channel they are on,

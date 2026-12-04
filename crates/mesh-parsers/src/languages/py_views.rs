@@ -53,13 +53,19 @@ fn base_name(text: &str) -> &str {
     head.rsplit('.').next().unwrap_or(head)
 }
 
+/// The verb a plain string literal spells (`"post"`, `'post'`); `None` for anything else: a prefixed
+/// string (`r"post"`, `f"..."`), a triple-quoted one, an enum member, a variable, a call.
 fn quoted(n: Node, source: &[u8]) -> Option<String> {
+    if n.kind() != "string" {
+        return None;
+    }
     let t = n.utf8_text(source).ok()?;
-    let v = t.trim().trim_matches(['"', '\'']);
-    (!v.is_empty()).then(|| v.to_ascii_uppercase())
+    let quote = t.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let v = t.strip_prefix(quote)?.strip_suffix(quote)?;
+    (!v.is_empty() && v.bytes().all(|b| b.is_ascii_alphabetic())).then(|| v.to_ascii_uppercase())
 }
 
-/// The verbs of a list or tuple of string literals; `None` when any element is not a literal.
+/// The verbs of a list or tuple of plain string literals; `None` when any element is not one.
 fn verb_list(list: Node, source: &[u8]) -> Option<String> {
     if !matches!(list.kind(), "list" | "tuple") {
         return None;
@@ -74,9 +80,11 @@ fn verb_list(list: Node, source: &[u8]) -> Option<String> {
     (!verbs.is_empty()).then(|| verbs.join(","))
 }
 
-/// The verbs a `@action(...)` / `@api_view(...)` decorator declares: `default` when the
-/// decorator has no list at all, `ALL` when the list is not readable.
-fn decorator_verbs(dec: Node, source: &[u8], head: &str, keyword: Option<&str>) -> Option<String> {
+/// The verbs a `@action(...)` / `@api_view(...)` decorator declares, read from the `keyword`
+/// argument (`methods=` / `http_method_names=`) or else the first positional one (`@action(["post"])`):
+/// `GET` when the decorator has no such argument at all, `ALL` when it is not a list of plain
+/// string literals.
+fn decorator_verbs(dec: Node, source: &[u8], head: &str, keyword: &str) -> Option<String> {
     let expr = dec.named_child(0)?;
     let (func, args) = match expr.kind() {
         "call" => (
@@ -91,21 +99,25 @@ fn decorator_verbs(dec: Node, source: &[u8], head: &str, keyword: Option<&str>) 
     }
     let list = args.and_then(|a| {
         let mut c = a.walk();
-        let found = a
+        let given: Vec<Node> = a
             .named_children(&mut c)
-            .find_map(|arg| match (keyword, arg.kind()) {
-                (Some(k), "keyword_argument") => {
-                    let named = arg
-                        .child_by_field_name("name")
-                        .and_then(|n| n.utf8_text(source).ok());
-                    (named == Some(k))
-                        .then(|| arg.child_by_field_name("value"))
-                        .flatten()
-                }
-                (None, k) if k != "keyword_argument" => Some(arg),
-                _ => None,
-            });
-        found
+            .filter(|n| n.kind() != "comment")
+            .collect();
+        let by_keyword = given.iter().find_map(|arg| {
+            let named = (arg.kind() == "keyword_argument")
+                .then(|| arg.child_by_field_name("name"))
+                .flatten()
+                .and_then(|n| n.utf8_text(source).ok());
+            (named == Some(keyword))
+                .then(|| arg.child_by_field_name("value"))
+                .flatten()
+        });
+        by_keyword.or_else(|| {
+            given
+                .first()
+                .copied()
+                .filter(|arg| arg.kind() != "keyword_argument")
+        })
     });
     Some(match list {
         None => "GET".to_string(),
@@ -210,7 +222,7 @@ impl DjangoViews {
             }
             let verbs = decorators
                 .iter()
-                .find_map(|d| decorator_verbs(*d, source, "api_view", None))?;
+                .find_map(|d| decorator_verbs(*d, source, "api_view", "http_method_names"))?;
             return Some((name.to_string(), verbs));
         };
         let viewset = *self.classes.get(class)?;
@@ -225,7 +237,7 @@ impl DjangoViews {
             .or_else(|| {
                 decorators
                     .iter()
-                    .find_map(|d| decorator_verbs(*d, source, "action", Some("methods")))
+                    .find_map(|d| decorator_verbs(*d, source, "action", "methods"))
             })?;
         Some((format!("{class}.{name}"), verb))
     }

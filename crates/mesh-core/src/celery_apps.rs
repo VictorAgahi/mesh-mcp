@@ -27,6 +27,10 @@ pub struct CelerySite {
     pub app: CompactStr,
     /// The task function's node (consumer) or the publishing node (producer).
     pub node: u32,
+    /// A producer call's line (9.0 T104c): `FileIndex::link_celery` gives it a node of its
+    /// own there. 0: the site is on `node` (a consumer, or a file cached before the field).
+    #[serde(default)]
+    pub line: u32,
     pub topic: CompactStr,
 }
 

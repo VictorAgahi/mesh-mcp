@@ -466,6 +466,15 @@ impl FileIndex {
                 continue;
             };
             if site.producer {
+                let at = if site.line == 0 {
+                    at
+                } else {
+                    // The call's own node, as for a producer whose app is in the file.
+                    let call =
+                        python::call_site_node(node, site.topic.clone(), site.line as usize, true);
+                    self.nodes.push(call);
+                    self.nodes.len() - 1
+                };
                 self.producers.push((at, site.topic));
             } else {
                 node.kind = NodeKind::Queue;
@@ -1862,6 +1871,8 @@ impl PolyglotIndexer {
                     out.consumer_brokers = relations.consumer_brokers;
                     out.celery = relations.celery;
                     out.celery.repo_id = repo_id;
+                    // Each producer call is its own node, at the line of the call (9.0 T104c).
+                    python::apply_call_sites(relations.call_sites, &mut out);
                     // RabbitMQ, Redis, NATS, SQS / SNS, Pub/Sub and the Kafka gaps, each under
                     // its own broker.
                     py_brokers::apply(relations.brokers, &mut out);

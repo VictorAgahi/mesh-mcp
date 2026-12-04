@@ -514,8 +514,13 @@ pub fn find_routes<'g>(
 pub const DJANGO_VIEW_SIGNATURE: &str = "django-view ";
 
 /// The hint for a route query that matched nothing in a graph that holds Django view entries:
-/// their paths live in `urls.py`, which is not read, so only the view name finds them.
-pub fn django_view_hint(graph: &ContractGraph) -> Option<&'static str> {
+/// their paths live in `urls.py`, which is not read, so only the view name finds them. Entries of
+/// test files count only with `include_tests`, as for route matches.
+pub fn django_view_hint(
+    graph: &ContractGraph,
+    include_tests: bool,
+    roots: &[PathBuf],
+) -> Option<&'static str> {
     graph
         .all_nodes()
         .any(|n| {
@@ -523,9 +528,10 @@ pub fn django_view_hint(graph: &ContractGraph) -> Option<&'static str> {
                 && n.signature
                     .as_deref()
                     .is_some_and(|s| s.starts_with(DJANGO_VIEW_SIGNATURE))
+                && (include_tests || !is_test_node(n, roots))
         })
         .then_some(
-            "Django paths are not read from `urls.py`: trace the view by name (`Class.method`).",
+            "Django paths are not read from `urls.py`: trace the view by name (`Class.method`, or the function name for an `@api_view` function).",
         )
 }
 

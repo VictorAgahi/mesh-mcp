@@ -69,7 +69,8 @@ async fn an_ini_key_resolves_a_python_topic_and_a_foreign_ini_does_not() {
     );
     let state = state_for(&root);
     let out = text(&state, json!({"target": "orders-out"})).await;
-    assert!(out.contains("app/worker.py:5"), "{out}");
+    // The producer is at the `produce` call (line 6), no longer at the function's def (5).
+    assert!(out.contains("app/worker.py:6"), "{out}");
     let inn = text(&state, json!({"target": "orders-in"})).await;
     assert!(inn.contains("app/worker.py:7"), "{inn}");
     let other = text(&state, json!({"target": "other-out"})).await;
@@ -83,7 +84,7 @@ async fn an_unresolved_ini_key_stays_a_visible_placeholder() {
     write(&root, "app/worker.py", WORKER);
     let state = state_for(&root);
     let out = text(&state, json!({"target": "${topics.out_name}"})).await;
-    assert!(out.contains("app/worker.py:5"), "{out}");
+    assert!(out.contains("app/worker.py:6"), "{out}");
 }
 
 const CAMEL_WORKER: &str = "from confluent_kafka import Producer\n\
@@ -110,7 +111,7 @@ async fn a_camel_case_yaml_key_resolves_a_python_topic_and_a_differently_cased_s
     );
     let state = state_for(&root);
     let out = text(&state, json!({"target": "orders-camel"})).await;
-    assert!(out.contains("app/worker.py:4"), "{out}");
+    assert!(out.contains("app/worker.py:5"), "{out}");
     let decoy = text(&state, json!({"target": "orders-decoy"})).await;
     assert!(!decoy.contains("worker.py"), "{decoy}");
     let wrong = text(&state, json!({"target": "wrong-section"})).await;
