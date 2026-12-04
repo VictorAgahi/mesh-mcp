@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 mod flow;
-pub use flow::FLOW_PAGE_BYTES;
+pub use flow::{TraceView, FLOW_PAGE_BYTES};
 
 pub const MAX_OUTPUT_BYTES: usize = 48 * 1024; // 48 KB hard limit
 
