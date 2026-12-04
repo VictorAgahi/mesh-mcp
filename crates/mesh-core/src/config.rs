@@ -166,9 +166,10 @@ pub struct WorkspaceConfig {
     #[serde(default)]
     pub mount_aliases: HashMap<String, String>,
     /// Global HTTP route prefix (`"/api/v1"`, as set by a framework's
-    /// `setGlobalPrefix`), prepended when `smart_search`, `analyze_impact` and
-    /// `visualize_mesh` display routes and accepted with or without when
-    /// matching. Never detected from source.
+    /// `setGlobalPrefix`, or a URI version such as `/v1`), prepended when
+    /// `smart_search`, `analyze_impact` and `visualize_mesh` display routes, and
+    /// accepted with or without when matching by those tools and `trace_flow`
+    /// (which prints routes as declared). Never detected from source.
     #[serde(default)]
     pub http_prefix: Option<String>,
     /// Per-root override of [`Self::http_prefix`], for a workspace whose roots

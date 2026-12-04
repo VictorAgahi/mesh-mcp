@@ -1,6 +1,6 @@
 use crate::protocol::RequestMeta;
 use crate::tools::{McpTool, ToolError, ToolOutput};
-use mesh_core::routes::{find_routes, RouteQuery, RouteRank};
+use mesh_core::routes::{find_routes, missing_prefix_hint, RouteQuery, RouteRank};
 use mesh_core::{AppState, CompactStr, FlowBounds, FlowDirection, FlowEntry};
 use mesh_parsers::{MarkdownFormatter, TraceView};
 use schemars::JsonSchema;
@@ -188,6 +188,7 @@ impl McpTool for TraceFlowTool {
             EntryKind::Auto if route.is_some() => EntryKind::Route,
             k => k,
         };
+        let mut prefix_hint = None;
         let entry = match kind {
             EntryKind::Route => {
                 let Some(route) = route else {
@@ -207,6 +208,15 @@ impl McpTool for TraceFlowTool {
                     &state.allowed_roots,
                     RouteRank::Value,
                 );
+                if hits.is_empty() {
+                    prefix_hint = missing_prefix_hint(
+                        graph,
+                        &route,
+                        &state.http_prefixes,
+                        include_tests,
+                        &state.allowed_roots,
+                    );
+                }
                 FlowEntry::Route(hits.iter().map(|h| h.node.id).collect())
             }
             EntryKind::Handler => FlowEntry::Handler(target),
@@ -221,7 +231,7 @@ impl McpTool for TraceFlowTool {
         let offset = args.offset.unwrap_or(0) as usize;
         // What is appended after the page counts in its budget.
         let health = &snapshot.health;
-        let gaps: Vec<String> = [
+        let mut gaps: Vec<String> = [
             health.credential_gap_note(),
             health.site_cap_gap_note(),
             health.dispatch_gap_note(),
@@ -231,6 +241,8 @@ impl McpTool for TraceFlowTool {
         .flatten()
         .map(|note| format!("\n*{note}.*\n"))
         .collect();
+        // Counted with the gap notes, so the page budget includes it.
+        gaps.extend(prefix_hint.map(|hint| format!("\n*{hint}*\n")));
         let clash_note = if kind == EntryKind::Topic || kind == EntryKind::Auto {
             crate::tools::analyze_impact::literal_clash_note(graph, target)
         } else {
