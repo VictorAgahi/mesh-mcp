@@ -49,6 +49,8 @@ pub struct FlowViewInput<'a, 'g> {
     /// Forward trace (consumers downstream), when the view goes down.
     pub down: Option<&'a FlowTrace<'g>>,
     pub roots: &'a [PathBuf],
+    /// The HTTP prefix of each root, shown on a route like `analyze_impact` does.
+    pub http_prefixes: &'a mesh_core::routes::HttpPrefixes,
     /// Show every call between a consumer and its publish as a node.
     pub detail: bool,
     /// Most nodes drawn (events and code nodes; the stubs are extra).
@@ -313,9 +315,12 @@ impl<'a, 'g> Builder<'a, 'g> {
         }
         let name = match kind {
             // `VERB /path`: the verb is a word, the path goes through the name gate.
-            Kind::Origin => match mesh_core::routes::display_route(node, None)
-                .as_deref()
-                .and_then(|r| r.split_once(' '))
+            Kind::Origin => match mesh_core::routes::display_route(
+                node,
+                self.input.http_prefixes.text(node.repo_id),
+            )
+            .as_deref()
+            .and_then(|r| r.split_once(' '))
             {
                 // `{id}` is path-parameter syntax, not a secret shape.
                 Some((verb, path)) if name_is_printable(&path.replace(['{', '}'], "")) => {

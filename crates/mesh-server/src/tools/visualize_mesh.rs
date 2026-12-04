@@ -337,6 +337,7 @@ fn run_event_view(
         up: up_trace.as_ref(),
         down: down_trace.as_ref(),
         roots: &state.allowed_roots,
+        http_prefixes: &state.http_prefixes,
         detail: args.detail.unwrap_or(false),
         limit,
         tests_hidden: !include_tests,

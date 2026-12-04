@@ -276,6 +276,7 @@ impl McpTool for TraceFlowTool {
             MarkdownFormatter::format_flow_view(
                 &trace,
                 &state.allowed_roots,
+                &state.http_prefixes,
                 offset,
                 (tail, fit_tail),
                 view,

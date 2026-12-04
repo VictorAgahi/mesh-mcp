@@ -163,7 +163,7 @@ fn reverse(g: &ContractGraph, topic: &str) -> String {
         FlowBounds::default(),
         &|_| false,
     );
-    MarkdownFormatter::format_flow_trace(&t, &[PathBuf::from("/w")], 0, 0)
+    MarkdownFormatter::format_flow_trace(&t, &[PathBuf::from("/w")], &Default::default(), 0, 0)
 }
 
 fn reaches(out: &str, handlers: &[&str]) -> Vec<bool> {

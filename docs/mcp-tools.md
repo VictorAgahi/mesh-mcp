@@ -1186,7 +1186,7 @@ paths, then by exact declaration name.
 
 A route entry is matched like `analyze_impact` matches a route target: the configured `http_prefix`
 (or the `[workspace.http_prefixes]` override of the route's root) is accepted with or without in the
-query; the flow prints routes as declared, without the prefix. With no prefix configured for the root, a `VERB /path` that matches nothing but matches once
+query; the flow prints each route with its root's prefix, as `analyze_impact` does. With no prefix configured for the root, a `VERB /path` that matches nothing but matches once
 its first segment is removed (`POST /v1/events/trigger` against a route declared `/events/trigger`)
 ends its "Entry: no match" page with a hint naming up to three such routes and `http_prefix`. The
 hint is never a match and is not shown when the root has a prefix.
