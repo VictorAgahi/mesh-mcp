@@ -859,7 +859,7 @@ export class TillService {
     }
 
     /// T98: an overload signature stops the walk (decorators sit on the implementation; `bar`,
-    /// decorated, precedes it so a walk that crossed the signature would take `@Before`), and a
+    /// decorated, precedes it so a walk that crossed non-decorator siblings would take `@Before`), and a
     /// decorated method of a class nested in a function gets its own span, not the function's.
     #[test]
     fn overloads_and_nested_classes_keep_their_own_decorators() {

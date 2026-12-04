@@ -130,8 +130,9 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    - a consumer pattern that matches on a decorator line (`@OnX({ name: 'topic' })`). In TypeScript
      the match is attached to the method or arrow-function field the decorator decorates (Python
      already does this), so `trace_flow` shows "in `Class.method`" and follows that method's calls,
-     and `analyze_impact` names it in the `Via` column. A decorator on a class is attached to no
-     method: put the pattern on the method, or mark the handler (step 7). A handler that publishes
+     and `analyze_impact` names it in the `Via` column. A decorator on a top-level class is attached to no
+     method (on a class declared inside a function, to that function): put the pattern on the
+     method; marking the handler (step 7) makes it an entry for traces but does not attach the class-line site. A handler that publishes
      nothing is still named in `analyze_impact`, but `trace_flow` keeps the same-file guess for it.
      A decorated TypeScript callable's printed location is its first decorator line.
    - a candidate you have read and judged not to be a message site:
