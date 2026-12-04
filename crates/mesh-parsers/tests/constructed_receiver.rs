@@ -7,7 +7,7 @@
 use mesh_core::{
     CallReceiver, ContractGraph, EdgeConfidence, FlowBounds, FlowDirection, FlowEntry,
 };
-use mesh_parsers::{MarkdownFormatter, PolyglotIndexer};
+use mesh_parsers::{ExtractConfig, MarkdownFormatter, PolyglotIndexer};
 use std::path::{Path, PathBuf};
 
 const FILES: &[(&str, &str)] = &[
@@ -94,6 +94,18 @@ const FILES: &[(&str, &str)] = &[
          \x20   def d():\n\
          \x20       pass\n\
          \x20   d.start_flow()\n\
+         \n\
+         \n\
+         @shared_task\n\
+         def run_before():\n\
+         \x20   d.start_flow()\n\
+         \x20   d = PumpDriver()\n\
+         \n\
+         \n\
+         @shared_task\n\
+         def pumped():\n\
+         \x20   pumped = PumpDriver()\n\
+         \x20   pumped.start_flow()\n\
          \n\
          \n\
          @shared_task\n\
@@ -201,6 +213,8 @@ fn only_the_direct_and_the_once_bound_forms_resolve() {
     assert_eq!(
         got,
         vec![
+            // A local named like its own callable is still one binding.
+            to("pumped", flow, EdgeConfidence::Heuristic),
             to("run_inherited", "Notifier.ping", EdgeConfidence::Exact),
             to("run_inline", flow, EdgeConfidence::Exact),
             // `Notifier()` builds the abstract class itself: not `SmsNotifier.send`, not both.
@@ -237,6 +251,7 @@ fn a_task_reaches_the_publish_through_a_constructed_instance() {
         "run_nested_import",
         "run_match",
         "run_nested_def",
+        "run_before",
         "run_unknown",
     ] {
         let out = trace(&g, no_edge);
@@ -253,6 +268,12 @@ fn the_facts_name_the_class_and_survive_the_cache_round_trip() {
         .iter()
         .filter(|s| s.callee == "start_flow")
         .map(|s| s.receiver.clone())
+        .filter(|r| {
+            matches!(
+                r,
+                CallReceiver::Constructed(_) | CallReceiver::ConstructedLocal(_)
+            )
+        })
         .collect();
     sites.dedup();
     assert_eq!(
@@ -324,5 +345,50 @@ fn only_a_capitalised_non_stdlib_class_is_constructed() {
             "from orchard.pump import PumpDriver\n\n\ndef f(PumpDriver):\n    PumpDriver().go()\n"
         ),
         vec![]
+    );
+}
+
+/// A rebound local that carries a declared argument read keeps the read (as an `ArgOnly` site, what
+/// it was before `ConstructedLocal` existed); a sibling variable bound once keeps its class.
+#[test]
+fn a_rebound_local_keeps_its_declared_argument_and_a_sibling_keeps_its_class() {
+    let code = "from orchard.bus import Bus, Events, fire\n\n\ndef run():\n    d = Bus()\n    d.fire(1, Events.A)\n    x = Bus()\n    x.fire(2, Events.B)\n    fire(3, Events.C)\n    d = None\n";
+    let cfg = ExtractConfig {
+        call_arg_callees: vec![("fire".to_string(), 2)],
+        ..ExtractConfig::default()
+    };
+    let fi = PolyglotIndexer::extract_with_config(Path::new("/w/orchard/x.py"), code, 0, &cfg);
+    assert!(!fi.parse_failed, "must parse");
+    let read: Vec<(CallReceiver, String, String)> = fi
+        .calls
+        .call_sites
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let arg = fi
+                .calls
+                .call_args
+                .iter()
+                .find(|a| a.0 as usize == i)
+                .map(|a| a.2.to_string())
+                .unwrap_or_default();
+            (s.receiver.clone(), s.callee.to_string(), arg)
+        })
+        .collect();
+    assert_eq!(
+        read,
+        vec![
+            (CallReceiver::ArgOnly, "fire".to_string(), "a".to_string()),
+            (
+                CallReceiver::ConstructedLocal("Bus".into()),
+                "fire".to_string(),
+                "b".to_string()
+            ),
+            (
+                CallReceiver::ImportedSymbol,
+                "fire".to_string(),
+                "c".to_string()
+            ),
+        ]
     );
 }
