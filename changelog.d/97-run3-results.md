@@ -1,0 +1,1 @@
+- docs/quality.md and tasks-eda-big TOOL_CHECK.md record blind init runs 2 and 3 (config-language tickets T90-T94): strict recall E2 0.059 -> 0.588, E5 0 -> 0.667, E6 0 -> 0.923, E3 0.083 -> 0.333, E4 0 -> 0.118, E1 unchanged; noise above the pre-registered bound on E2, E4, E6. In-sample. Docs only.

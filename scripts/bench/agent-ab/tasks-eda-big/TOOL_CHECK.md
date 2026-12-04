@@ -91,3 +91,28 @@ results in `~/bench-results/eda/tool-check-63f9669-paged/`:
 Reading: the config language now lets a blind agent bind vendure's EventBus chain end to end, but reaching the answer costs
 41 pages of trace_flow. Saleor and novu did not move: the agent spent its budget on coverage (13 runs, 694 ignores) and wrote no
 dispatch rule; saleor's mutations are not entries (T94). In-sample result: these systems informed the constructs.
+
+## Run 3 (2026-12-04): chain-only blind pass on top of run 2's config, binary d669d27
+
+Binary d669d27 = p9/base after T94 (`[[engines.calls.mark]]`). Control and run 2's config re-run with it give exactly the run 2
+numbers (no-rule invariance). A second blind Sonnet session started from run 2's `eda.toml` with a fresh budget, was told only to
+connect entry points to effects with `[[engines.calls.dispatch]]` / `[[engines.calls.mark]]` (never the tasks), and added 7 dispatch
+rules, 9 mark rules and 2 patterns (about 85 trace_flow calls); event coverage unchanged (95.9 %, raw 45.1 %). Two sessions in
+total: run 2 (coverage) + run 3 (chains). Results in `~/bench-results/eda/tool-check-d669d27/`, amended harness (pages followed).
+
+| task | control strict | run 3 strict | lines per mention (ctrl / run 3) | pre-registered verdict |
+| :-- | --: | --: | --: | :-- |
+| E1 | 0.027 | 0.027 (1/37) | 27 / 93 | fail: the queried name resolves to a Celery topic of the same name; the webhook hook chain exists but is not reached from that name |
+| E2 | 0.059 | **0.588** (10/17) | 7 / 23.1 | recall passes; noise fails (> 2x control) |
+| E3 | 0.083 | 0.333 (8/24) | 8 / 6.8 | fail (recall) |
+| E4 | 0.0 | 0.118 (2/17) | 15 / 89.3 | fail |
+| E5 | 0.0 | **0.667** (10/15) | - / 14.1 | PASS (recall > 0, noise <= 30) |
+| E6 | 0.0 | **0.923** (24/26) | - / 67.1 | recall passes; noise fails |
+
+Reading: with config written by a blind agent in two sessions, 5 of 6 tasks moved off the floor and one passes the full
+pre-registered bar; recall >= 0.5 on 3 of 6 (E2, E5, E6). The cost is output volume: three tasks exceed the noise bound, mostly
+from over-approximated table dispatch (saleor `call_order_event*` -> every `order_*` hook) and deep paged reverse traces.
+In-sample: these systems informed the constructs; the blind agents never saw tasks, expected rows or truth.
+Remaining gaps named by the agent: a method passed as a value (`call_event(manager.x, ...)`, ~242 saleor sites), `cls.x` /
+`super()` dispatch, a callback table (`callbacks.onMessage`), `ofType(handler.event)` registries, an unmarked leaf is pruned
+even when a dispatch targets it, display names shared by several classes (`Command`).
