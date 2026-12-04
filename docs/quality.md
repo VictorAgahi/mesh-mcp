@@ -1453,9 +1453,11 @@ only, no break kind named: coverage 98.3 % after ignores (87.3 % raw), 12 patter
 | T6 consumers of an event | 3 | 0.0 | 0.0 | 3/3 |
 
 Pre-registered verdict: 0 of 6 pass, does not generalise (n = 1 system, n = 1 session). Post hoc reading, not part of the verdict:
-the location column (an expected row's path:line, +-1, printed anywhere) shows the downstream tasks are found by PLACE but not by
-NAME: TypeScript decorator consumers (`@OnEvent`, `@OnJob`) bind at the decorator line and print as `consume:<topic>` with a
-path:line, never as the handler `Class.method`, and the calls layer does not start from them. Even by place the noise bound fails
+the location column (an expected row's path:line, +-1, printed anywhere) suggests the downstream tasks are found by PLACE but not
+by NAME (T6's 3 hits are the consumer rows themselves; with 117-150 KB outputs, part of T2's and T5's hits may be coincidental):
+TypeScript decorator consumers (`@OnEvent`, `@OnJob`) bind at the decorator line and print as `consume:<topic>` with a path:line,
+not attached to the decorated method, so the consumer rows never name the handler `Class.method`; the agent's entry marks name
+such handlers only in reverse traces and only for names its globs matched. Even by place the noise bound fails
 (T6: 1,038 result lines for 3 rows; analyze_impact at depth 5 over a 158-topic graph). Entry-point tasks fail outright: no
 route -> service -> enqueue call path was resolved and the agent declared no dispatch. The in-sample gains of run 4 (E2, E6) did
-not transfer to this system.
+not show up on this system.
