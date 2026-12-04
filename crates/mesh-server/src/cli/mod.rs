@@ -34,8 +34,9 @@ pub fn setup_skill() -> String {
 
 #[cfg(test)]
 mod tests {
-    /// The guide is what a blind init agent reads on the benchmark systems (saleor, novu, vendure:
-    /// docs/quality.md, tasks-eda-big): an example naming one of their identifiers hands it the answer.
+    /// The guide is what a blind init agent reads on the benchmark systems (saleor, novu, vendure,
+    /// immich: docs/quality.md, tasks-eda-big): an example naming one of their identifiers hands it
+    /// the answer. Entries are lowercase: the guide is lowercased before the search.
     #[test]
     fn the_agent_guide_names_none_of_the_benchmark_systems() {
         let guide = super::agent_guide().to_lowercase();
@@ -53,6 +54,11 @@ mod tests {
             "jobtopicnameenum",
             "workflowqueueservice",
             "eventbus.publish",
+            "immich",
+            "onjob",
+            "jobname.",
+            "queuename.",
+            "assetextractmetadata",
         ] {
             assert!(!guide.contains(leak), "the agent guide names `{leak}`");
         }
