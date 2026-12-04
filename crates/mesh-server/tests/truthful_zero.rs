@@ -322,6 +322,18 @@ const ACTION_FILES: &[(&str, &str)] = &[
 
 const ACTION_RULE: &str = "[[engines.calls.mark]]\nrole = \"entry\"\nlabel = \"action\"\nreason = \"jobs run through BaseAction.run\"\nextends = \"BaseAction\"\nmethod = \"run\"\ndisplay = \"{owner}\"\n";
 
+/// A declared callable is the project's claim: no line that carries a declared mark says `exact`.
+fn assert_declared_is_not_exact(out: &str) {
+    let mut seen = 0;
+    for line in out.lines() {
+        if line.contains("[declared entry:") || line.contains("[declared sink:") {
+            seen += 1;
+            assert!(!line.contains("[exact]"), "{line}");
+        }
+    }
+    assert!(seen > 0, "no declared line\n{out}");
+}
+
 /// 9.0 T94: a callable the project declares an entry starts a chain, and the answer says so.
 #[tokio::test]
 async fn a_declared_entry_is_listed_with_its_label_and_only_when_declared() {
@@ -337,6 +349,8 @@ async fn a_declared_entry_is_listed_with_its_label_and_only_when_declared() {
         .find(|l| l.contains("`CloseOrder`"))
         .unwrap_or_else(|| panic!("no declared entry\n{out}"));
     assert!(line.contains("[declared entry: action]"), "{line}");
+    assert_declared_is_not_exact(&out);
+    assert!(line.contains(", declared]"), "{line}");
     assert!(out.contains("Chain starts here"), "{out}");
     // The decoys: a class outside the base, and a subclass that reaches no publish.
     assert!(!out.contains("Unrelated"), "{out}");
@@ -347,6 +361,7 @@ async fn a_declared_entry_is_listed_with_its_label_and_only_when_declared() {
     // The display name is a trace_flow target.
     let fwd = call(&state, "trace_flow", json!({"target": "CloseOrder"})).await;
     assert!(fwd.contains("[declared entry: action]"), "{fwd}");
+    assert_declared_is_not_exact(&fwd);
     assert!(fwd.contains("produce `order.closed`"), "{fwd}");
 }
 
@@ -397,6 +412,7 @@ async fn a_declared_sink_is_listed_forward_from_its_worker_and_only_when_declare
         .find(|l| l.contains("`CloseStep.execute`"))
         .unwrap_or_else(|| panic!("no declared sink\n{out}"));
     assert!(line.contains("[declared sink: step]"), "{line}");
+    assert_declared_is_not_exact(&out);
     // The same method name under another directory is not selected.
     assert!(!out.contains("AuditLog.execute"), "{out}");
     for banned in BANNED {

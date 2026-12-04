@@ -922,7 +922,7 @@ impl ContractGraph {
                     && self.call_mark(x).is_some_and(|m| m.role == MarkRole::Sink)
                     && !idx.producers_in.contains_key(&x)
                 {
-                    if self.get_node(x).is_some_and(|c| hide(c)) {
+                    if self.get_node(x).is_some_and(hide) {
                         *hidden += 1;
                         continue;
                     }
@@ -1035,7 +1035,7 @@ impl ContractGraph {
                 if self.call_mark(x).is_some_and(|m| m.role == MarkRole::Entry)
                     && !idx.entries_in.contains_key(&x)
                 {
-                    if self.get_node(x).is_some_and(|c| hide(c)) {
+                    if self.get_node(x).is_some_and(hide) {
                         *hidden += 1;
                         continue;
                     }

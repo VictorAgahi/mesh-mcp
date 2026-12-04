@@ -678,3 +678,70 @@ fn extends_seeds_from_the_heritage_text_of_an_undefined_base() {
     );
     assert_eq!(g.call_mark_hits(), &[(0, 2)]);
 }
+
+/// The test filter applies to a declared entry or sink like to any other: it is left out and
+/// counted in `hidden`, not shown.
+#[test]
+fn a_declared_entry_and_sink_obey_the_hide_filter() {
+    let mut files = actions();
+    files[0].producers = vec![(5, "order.closed")];
+    let g = build_with(&[entry_rule()], &[], &files);
+    let rev = |hide: &dyn Fn(&ContractNode) -> bool| {
+        g.trace_flow(
+            FlowEntry::Topic("order.closed"),
+            FlowDirection::Reverse,
+            FlowBounds::default(),
+            hide,
+        )
+    };
+    let shown = rev(&|_| false);
+    assert_eq!(shown.hops.len(), 1);
+    assert_eq!(shown.hidden, 0);
+    let hidden = rev(&|n| n.name == "CloseOrder");
+    assert!(hidden
+        .hops
+        .iter()
+        .all(|h| h.steps.iter().all(|s| s.node.name != "CloseOrder")));
+    assert_eq!(hidden.hidden, 1);
+
+    let sink = step_sink("sinks/**");
+    let g = build_with(&[sink], &[], &steps());
+    let fwd = |hide: &dyn Fn(&ContractNode) -> bool| {
+        g.trace_flow(
+            FlowEntry::Topic("order.close_requested"),
+            FlowDirection::Forward,
+            FlowBounds::default(),
+            hide,
+        )
+    };
+    let has_step = |t: &FlowTrace<'_>| {
+        t.hops
+            .iter()
+            .any(|h| h.steps.iter().any(|s| s.node.name == "Step.execute"))
+    };
+    assert!(has_step(&fwd(&|_| false)));
+    let hidden = fwd(&|n| n.name == "Step.execute");
+    assert!(!has_step(&hidden));
+    assert_eq!(hidden.hidden, 1);
+}
+
+/// A chain that starts or ends at a declared callable is at most `heuristic`: the mark is the
+/// project's claim, whatever the call edges say.
+#[test]
+fn a_chain_at_a_declared_callable_is_at_most_heuristic() {
+    let mut files = actions();
+    files[0].producers = vec![(5, "order.closed")];
+    let g = build_with(&[entry_rule()], &[], &files);
+    let trace = g.trace_flow(
+        FlowEntry::Topic("order.closed"),
+        FlowDirection::Reverse,
+        FlowBounds::default(),
+        &|_| false,
+    );
+    let hop = &trace.hops[0];
+    let last = hop.steps.last().expect("steps");
+    assert_eq!(last.confidence, EdgeConfidence::Exact);
+    assert_eq!(last.strength(), EdgeConfidence::Heuristic);
+    assert_eq!(hop.confidence, EdgeConfidence::Heuristic);
+    assert_eq!(hop.chain_confidence, EdgeConfidence::Heuristic);
+}

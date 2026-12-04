@@ -1918,6 +1918,21 @@ mod pattern_confidence_tests {
         );
         assert!(warn.message.contains("rule #3"), "{}", warn.message);
         assert!(!warn.message.contains("rule #1"), "{}", warn.message);
+        // The base-class hint is for `extends` rules only.
+        assert!(
+            !warn.message.contains("spelled as written"),
+            "{}",
+            warn.message
+        );
+        let extends = "[[engines.calls.mark]]\nrole = \"entry\"\nlabel = \"c\"\nreason = \"d\"\nextends = \"NoSuchBase\"\n";
+        let warn = run(extends).expect("check");
+        assert!(
+            warn.message.contains(
+                "no callable matched: check that the base class name is spelled as written in the subclass (`class X(Base)`)"
+            ),
+            "{}",
+            warn.message
+        );
     }
 
     #[test]
