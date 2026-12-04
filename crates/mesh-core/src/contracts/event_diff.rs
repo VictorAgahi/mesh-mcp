@@ -118,6 +118,17 @@ fn is_topic_kind(k: NodeKind) -> bool {
     )
 }
 
+/// Whether `d` is a declaration the call-site node `site` sits in: its lines contain the site's.
+/// A topic-kind node counts only when it is strictly larger than the site: a Celery task or an
+/// `@EventPattern` handler is a topic-kind node that is also the function a publish sits in,
+/// while another call site of the same line (same lines) is not a declaration.
+pub(super) fn declares(d: &ContractNode, site: &ContractNode) -> bool {
+    d.id != site.id
+        && d.line_start <= site.line_start
+        && site.line_end <= d.line_end
+        && (!is_topic_kind(d.kind) || d.line_start < site.line_start || site.line_end < d.line_end)
+}
+
 impl ContractGraph {
     /// The declaration a site belongs to: the site itself when it is a declaration (a handler
     /// method), else the smallest declaration of its file around its line, else `<top level>`
@@ -131,11 +142,7 @@ impl ContractGraph {
         self.get_nodes_for_file(&node.file_path)
             .iter()
             .filter_map(|id| self.get_node(*id))
-            .filter(|d| {
-                !is_topic_kind(d.kind)
-                    && d.line_start <= node.line_start
-                    && node.line_end <= d.line_end
-            })
+            .filter(|d| declares(d, node))
             .min_by_key(|d| (d.line_end - d.line_start, d.line_start, d.id))
             .map_or_else(|| CompactStr::new("<top level>"), |d| d.name.clone())
     }

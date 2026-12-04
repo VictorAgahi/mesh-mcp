@@ -184,3 +184,43 @@ def listen(c):
     assert_eq!(fi.nodes[fi.consumers[0].0].name.as_str(), "listen");
     assert_eq!(fi.nodes.len(), 1);
 }
+
+/// `diff_mesh` names a site by its owner: a publish inside a Celery task (a `Queue` node) is the
+/// task's, never `<top level>`; two call sites of one line are not each other's owner.
+#[test]
+fn the_owner_of_a_publish_inside_a_task_is_the_task() {
+    let code = "from celery import shared_task
+
+@shared_task
+def ripen(n):
+    pass
+
+@shared_task
+def pick(n):
+    ripen.delay(n); ripen.delay(n + 1)
+
+def plain(n):
+    ripen.delay(n)
+
+ripen.delay(0)
+";
+    let mut g = mesh_core::ContractGraph::new();
+    let path = Path::new("/w/tasks.py");
+    extract("/w/tasks.py", code).apply(&mut g);
+    g.reconcile_edges();
+    let mut owners: Vec<(usize, String)> = g
+        .event_sites_in(&[path])
+        .into_iter()
+        .filter(|s| s.producer)
+        .map(|s| (s.line, s.owner.to_string()))
+        .collect();
+    owners.sort();
+    assert_eq!(
+        owners,
+        vec![
+            (9, "pick".to_string()),
+            (12, "plain".to_string()),
+            (14, "<top level>".to_string()),
+        ]
+    );
+}

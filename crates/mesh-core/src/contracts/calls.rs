@@ -739,28 +739,21 @@ impl ContractGraph {
         }
     }
 
-    /// The smallest declaration (not a topic / stream / queue node) of `node`'s file
-    /// whose lines contain `node`, for a call-site producer or consumer node; `None`
-    /// for any other node or at module level.
+    /// The smallest declaration of `node`'s file whose lines contain `node`, for a call-site
+    /// producer or consumer node; `None` for any other node or at module level. A topic /
+    /// stream / queue node is a declaration only when it is strictly larger than `node` (a
+    /// Celery task, an `@EventPattern` handler), never another call site of the same lines.
     pub fn enclosing_declaration(&self, node: &ContractNode) -> Option<&ContractNode> {
-        let topic_kind = |k: NodeKind| {
-            matches!(
-                k,
-                NodeKind::KafkaTopic | NodeKind::EventStream | NodeKind::Queue
-            )
-        };
-        if !topic_kind(node.kind) {
+        if !matches!(
+            node.kind,
+            NodeKind::KafkaTopic | NodeKind::EventStream | NodeKind::Queue
+        ) {
             return None;
         }
         self.get_nodes_for_file(&node.file_path)
             .iter()
             .filter_map(|id| self.nodes.get(id))
-            .filter(|d| {
-                d.id != node.id
-                    && !topic_kind(d.kind)
-                    && d.line_start <= node.line_start
-                    && node.line_end <= d.line_end
-            })
+            .filter(|d| super::event_diff::declares(d, node))
             .min_by_key(|d| (d.line_end - d.line_start, d.line_start, d.id))
     }
 

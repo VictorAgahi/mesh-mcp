@@ -1352,6 +1352,10 @@ impl ContractGraph {
         async_owners.sort_unstable();
         async_owners.dedup();
         let site_masks = self.site_masks();
+        // A producer call-site node is named after its topic but declares nothing: its own row
+        // is the producer one (Python makes one node per call).
+        let producer_sites: HashSet<NodeId> =
+            self.topic_producers.values().flatten().copied().collect();
         for (nodes, role) in [
             (&flow.upstream_producers, ImpactRole::Producer),
             (&flow.topics, ImpactRole::Topic),
@@ -1370,6 +1374,9 @@ impl ContractGraph {
                 } else {
                     role
                 };
+                if role == ImpactRole::Topic && producer_sites.contains(&node.id) {
+                    continue;
+                }
                 // A call-site producer (9.0) is named after its topic: the row
                 // names the declaration that publishes through `via`.
                 let via = (role == ImpactRole::Producer)

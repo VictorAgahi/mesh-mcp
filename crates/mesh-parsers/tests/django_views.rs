@@ -299,8 +299,8 @@ def plain(request):
 
 #[test]
 fn only_the_rest_framework_and_django_views_modules_open_the_gate() {
-    // `import rest_framework.views`, `django.views` and `rest_framework_simplejwt` must not
-    // be read as the gate through a wrong prefix or a dotted import statement's tail.
+    // Look-alike modules (`rest_framework_simplejwt`, `django.viewsets`, `djangoviews`) do not
+    // open the gate; the import forms of `rest_framework` and `django.views` do (second loop).
     for import in [
         "import rest_framework_simplejwt",
         "from rest_framework_simplejwt.views import TokenObtainPairView",
