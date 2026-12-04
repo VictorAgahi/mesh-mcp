@@ -1433,3 +1433,31 @@ E1 0.027 / 0.027, E2 0.059 / 0.588, E3 0.083 / 0.417, E4 0.0 / 0.176, E5 0.0 / 0
 for E2 2.6 (control 7) and E6 24.5 (bound 30); declared-entry precision E2 9/9, E3 8/8 (run 3: E2 9/25). Pre-registered bar:
 2 of 6 pass (E2, E6); E5 fails (the worker-to-step link run 3 declared was not found; the route query misses in both runs). In-sample; details in
 `scripts/bench/agent-ab/tasks-eda-big/TOOL_CHECK.md`.
+
+## 2026-12-04 out-of-sample check: immich, guide-only blind init (verdict: does not generalise)
+
+A 4th event-driven system none of the constructs was designed on: immich (TypeScript, NestJS + BullMQ, commit 460389c6, one root).
+Ground truth built blind by a separate agent that never ran or read MeshMCP (6 tasks: entry points of a job and of an event,
+downstream of two jobs, publishers into a queue, consumers of an event; 3-24 rows each); query list, scoring and pass bar written
+before any mesh-mcp run on immich (kept outside the repo with the truth, `~/bench-truth-ood/immich/PREREGISTRATION.md`; same bar as
+`TOOL_CHECK.md`). Binary f0d0fae, the run 4 binary. Control (starting config): strict recall 0 on all six. One Sonnet session, guide
+only, no break kind named: coverage 98.3 % after ignores (87.3 % raw), 12 patterns, 4 candidate rows, 0 dispatch rules, 2 entry marks.
+
+| task | rows | control | blind init | location recall (post hoc) |
+| :-- | --: | --: | --: | --: |
+| T1 entry points enqueuing a job | 19 | 0.0 | 0.0 | 0/19 |
+| T2 downstream of a job | 24 | 0.0 | 0.0 | 21/24 |
+| T3 publishers into a queue | 10 | 0.0 | 0.2 | 5/10 |
+| T4 entry points publishing an event | 23 | 0.0 | 0.087 | 1/23 |
+| T5 downstream of a job | 22 | 0.0 | 0.0 | 22/22 |
+| T6 consumers of an event | 3 | 0.0 | 0.0 | 3/3 |
+
+Pre-registered verdict: 0 of 6 pass, does not generalise (n = 1 system, n = 1 session). Post hoc reading, not part of the verdict:
+the location column (an expected row's path:line, +-1, printed anywhere) suggests the downstream tasks are found by PLACE but not
+by NAME (T6's 3 hits are the consumer rows themselves; with 117-150 KB outputs, part of T2's and T5's hits may be coincidental):
+TypeScript decorator consumers (`@OnEvent`, `@OnJob`) bind at the decorator line and print as `consume:<topic>` with a path:line,
+not attached to the decorated method, so the consumer rows never name the handler `Class.method`; the agent's entry marks name
+such handlers only in reverse traces and only for names its globs matched. Even by place the noise bound fails
+(T6: 1,038 result lines for 3 rows; analyze_impact at depth 5 over a 158-topic graph). Entry-point tasks fail outright: no
+route -> service -> enqueue call path was resolved and the agent declared no dispatch. The in-sample gains of run 4 (E2, E6) did
+not show up on this system.
