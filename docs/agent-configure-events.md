@@ -74,16 +74,17 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
      a quote class such as `['"]` goes in a triple-single-quoted string, as above:
      `regex = '''publish\(\s*['"]([^'"]+)['"]'''`. In a double-quoted string every backslash must be
      doubled.
-   - **Scoping by file.** `file_pattern` is not a path glob, and the rule kinds read it differently:
-     - `[[engines.contracts.patterns]]`: each alternative (comma list, one level of braces) loses its
-       leading `*` and `.`, then is tested as a suffix or a substring of the whole absolute path. So
-       `*.ts` becomes `ts` and also selects `/work/projects/api/a.py`, and a `*` inside an alternative
-       is literal (`src/orders/*.ts` selects nothing; `mesh-mcp doctor` and `coverage` say "matches
-       no indexed file"). Scope by directory with a path fragment (`file_pattern = "orders/"`) or a
-       file-name fragment (`billing.service.ts`), and let the regex itself carry the language.
-     - `[[coverage.candidates]]` and `[[coverage.ignore_rule]]`: an alternative that starts with `.`
-       after the `*` (`*.ts`, `*.{ts,tsx}`) is a true suffix; any other (`orders/`) is a substring
-       of the absolute path. Still no `*` inside.
+   - **Scoping by file.** `file_pattern` is not a path glob. Every rule kind
+     (`[[engines.contracts.patterns]]`, `[[coverage.candidates]]`, `[[coverage.ignore_rule]]`, and the
+     "matches no indexed file" warning of `mesh-mcp doctor` and `coverage`) reads it the same way: a
+     comma list or one level of braces gives alternatives, and each alternative loses a leading `*`.
+     - An alternative with a `/` (`orders/`, `src/orders/a.ts`) is a substring of the absolute path.
+     - Any other is a suffix of the file name only: `*.ts` and `.ts` select `a.ts` but neither `a.tsx`
+       nor `/srv/charts/x.py`; a bare name (`worker.ts`) selects a file named so or ending so
+       (`workflow.worker.ts`), and never a directory that merely contains the text (`worker` alone
+       selects nothing in `/w/worker/a.ts`; write `worker/`).
+     - A `*` inside an alternative is literal (`src/orders/*.ts` selects nothing, and the warning says
+       so). Scope by directory with a path fragment (`orders/`), and let the regex carry the language.
      - `[[coverage.ignore]]` takes the exact printed `path` and `line`, no pattern.
      - `[[engines.calls.mark]]` has a real glob, `path`, matched at any depth under the root (`src/*.ts`
        also selects `other/src/a.ts`; `*` stays in one directory, `**` crosses). Step 7.

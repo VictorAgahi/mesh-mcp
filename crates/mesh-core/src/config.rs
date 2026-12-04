@@ -608,9 +608,9 @@ pub fn file_pattern_error(fp: &str) -> Option<&'static str> {
 /// alternative that is empty (`*.ts,`, `*.{ts,}`) is dropped, so it cannot match every file;
 /// only a pattern that is `*` alone selects all. Braces that nest are refused at load
 /// ([`file_pattern_error`]).
-fn file_pattern_alternatives(fp: &str) -> Vec<String> {
+pub fn file_pattern_alternatives(fp: &str) -> Vec<String> {
     const MAX_ALTERNATIVES: usize = 256;
-    // An empty pattern or `*` alone selects every file, as the legacy matcher did.
+    // An empty pattern or `*` alone selects every file.
     let select_all = fp.trim().chars().all(|c| c == '*');
     let mut work: Vec<String> = split_top_level(fp)
         .into_iter()
@@ -644,51 +644,40 @@ fn file_pattern_alternatives(fp: &str) -> Vec<String> {
     out
 }
 
-/// The alternatives of a `file_pattern` as the legacy matcher reads them: also without their
-/// leading `.`, compared by suffix or substring.
-pub fn file_pattern_needles(fp: &str) -> Vec<String> {
-    file_pattern_alternatives(fp)
-        .into_iter()
-        .map(|a| a.trim_start_matches('.').to_string())
-        .collect()
+/// Whether `path` is selected by the already expanded alternative `alt` (see
+/// [`file_pattern_alternatives`]). The one rule for every `file_pattern` consumer (contract
+/// patterns, `[[coverage.candidates]]`, `[[coverage.ignore_rule]]`, the "matches no file" warning):
+/// - an alternative with a `/` is a substring of the whole path (`orders/`, `src/orders/a.ts`);
+/// - any other is a suffix of the FILE NAME only: `*.ts` and `.ts` select `a.ts` but not `a.tsx`
+///   and not `/srv/charts/x.py`; a bare name (`worker.ts`) selects a file named exactly that or
+///   ending with it (`workflow.worker.ts`), never a directory that merely contains the text;
+/// - the empty alternative (pattern `*` or empty) selects every file.
+pub fn alternative_selects(alt: &str, path: &str) -> bool {
+    if alt.contains('/') {
+        return path.contains(alt);
+    }
+    // No `/` in `alt`, so a path suffix of its length lies inside the file name.
+    path.ends_with(alt)
 }
 
-/// Whether `path` matches any alternative of `file_pattern`, the way contract patterns read it:
-/// suffix or substring of the whole path, so `*.ts` also selects `/w/ts-utils/a.py`.
-// shortcut: `*.ts` needles `ts` and over-matches `ts-utils/a.py`, `*.{go,rs}` matches `/Users/`; kept so
-// extraction does not change, fix in a later ticket with a SCHEMA_VERSION bump.
-pub fn file_pattern_matches(file_pattern: &str, path: &str) -> bool {
-    file_pattern_needles(file_pattern)
-        .iter()
-        .any(|n| path.ends_with(n.as_str()) || path.contains(n.as_str()))
-}
-
-/// Whether `path` is selected by `file_pattern` as `[[coverage.candidates]]`, `[[coverage.ignore_rule]]`
-/// and the "matches no file" warning read it: an alternative that starts with `.` (an extension,
-/// `*.tsx`) is a suffix; any other is a substring.
+/// Whether `path` is selected by any alternative of `file_pattern` (see [`alternative_selects`]).
 pub fn file_pattern_selects(file_pattern: &str, path: &str) -> bool {
-    file_pattern_alternatives(file_pattern).iter().any(|a| {
-        if a.starts_with('.') {
-            path.ends_with(a.as_str())
-        } else {
-            path.contains(a.as_str())
-        }
-    })
+    file_pattern_alternatives(file_pattern)
+        .iter()
+        .any(|a| alternative_selects(a, path))
 }
 
 impl CustomPatternConfig {
-    /// The `file_pattern` as the matcher reads it: one needle per alternative (see
-    /// [`file_pattern_needles`]). `None` means every file.
-    pub fn file_needles(&self) -> Option<Vec<String>> {
-        self.file_pattern.as_deref().map(file_pattern_needles)
+    /// The `file_pattern` expanded once, for [`alternative_selects`]. `None` means every file.
+    pub fn file_alternatives(&self) -> Option<Vec<String>> {
+        self.file_pattern.as_deref().map(file_pattern_alternatives)
     }
 
-    /// Whether this pattern is evaluated on `path` (a `file_pattern` match on the
-    /// whole path string, exactly as `CompiledPattern` does).
+    /// Whether this pattern is evaluated on `path` (the same matcher as `CompiledPattern`).
     pub fn applies_to(&self, path: &str) -> bool {
         self.file_pattern
             .as_deref()
-            .is_none_or(|fp| file_pattern_matches(fp, path))
+            .is_none_or(|fp| file_pattern_selects(fp, path))
     }
 
     /// Why this pattern's `topic` is unusable, if it is: blank, or combined with a
@@ -1055,32 +1044,77 @@ mod tests {
 
     #[test]
     fn file_patterns_expand_braces_and_commas() {
-        assert_eq!(file_pattern_needles("*.ts"), vec!["ts"]);
-        assert_eq!(file_pattern_needles("*.{ts,tsx}"), vec!["ts", "tsx"]);
-        assert_eq!(file_pattern_needles("*.ts, *.tsx"), vec!["ts", "tsx"]);
+        let alts = |fp| file_pattern_alternatives(fp);
+        assert_eq!(alts("*.ts"), vec![".ts"]);
+        assert_eq!(alts("*.{ts,tsx}"), vec![".ts", ".tsx"]);
+        assert_eq!(alts("*.ts, *.tsx"), vec![".ts", ".tsx"]);
         assert_eq!(
-            file_pattern_needles("src/{a,b}/*.{ts,js},*.py"),
-            vec!["src/a/*.ts", "src/a/*.js", "src/b/*.ts", "src/b/*.js", "py"]
+            alts("src/{a,b}/*.{ts,js},*.py"),
+            vec![
+                "src/a/*.ts",
+                "src/a/*.js",
+                "src/b/*.ts",
+                "src/b/*.js",
+                ".py"
+            ]
         );
-        assert!(file_pattern_matches("*.{ts,tsx}", "/w/a/button.tsx"));
-        assert!(file_pattern_matches("*.{ts,tsx}", "/w/a/x.ts"));
-        assert!(!file_pattern_matches("*.{kt,swift}", "/w/a/x.ts"));
-        // The legacy matcher reads `ts` as a substring: it selects a Python file in `ts-utils`.
-        assert!(file_pattern_matches("*.ts", "/w/ts-utils/a.py"));
-        // The coverage reading keeps an extension a suffix: `.rs` is not found in `/Users/`.
-        assert!(!file_pattern_selects("*.ts", "/w/ts-utils/a.py"));
-        assert!(!file_pattern_selects(
-            "*.{go,rs}",
-            "/Users/me/workspaces/a.ts"
-        ));
+        assert!(file_pattern_selects("*.{ts,tsx}", "/w/a/button.tsx"));
+        assert!(file_pattern_selects("*.{ts,tsx}", "/w/a/x.ts"));
+        assert!(!file_pattern_selects("*.{kt,swift}", "/w/a/x.ts"));
         assert!(file_pattern_selects(
             "*.{go,rs}",
             "/Users/me/workspaces/a.rs"
         ));
-        assert!(file_pattern_selects("*.{ts,tsx}", "/w/a/button.tsx"));
-        assert!(file_pattern_selects("outbox", "/w/svc/outbox/a.ts"));
-        // Without braces or commas nothing changes.
-        assert!(file_pattern_matches("outbox.ts", "/w/outbox.ts"));
+        assert!(!file_pattern_selects(
+            "*.{go,rs}",
+            "/Users/me/workspaces/a.ts"
+        ));
+    }
+
+    #[test]
+    fn extension_is_a_file_name_suffix_never_a_substring() {
+        for fp in ["*.ts", ".ts"] {
+            assert!(file_pattern_selects(fp, "/w/a.ts"), "{fp}");
+            assert!(file_pattern_selects(fp, "/w/ts/b.ts"), "{fp}");
+            // A directory or a file named with the letters is not an extension match.
+            assert!(!file_pattern_selects(fp, "/srv/charts/x.py"), "{fp}");
+            assert!(!file_pattern_selects(fp, "/w/ts-utils/a.py"), "{fp}");
+            assert!(!file_pattern_selects(fp, "/w/a.tsx"), "{fp}");
+            assert!(!file_pattern_selects(fp, "/w/ts/a.test.js"), "{fp}");
+        }
+        assert!(file_pattern_selects(r"*.ts", r"C:\w\a.ts"));
+        assert!(!file_pattern_selects(r"*.ts", r"C:\charts\x.py"));
+    }
+
+    #[test]
+    fn bare_name_is_a_file_name_equal_or_suffix_and_a_slash_is_a_path_fragment() {
+        assert!(file_pattern_selects("worker.ts", "/w/worker.ts"));
+        assert!(file_pattern_selects("worker.ts", "/w/workflow.worker.ts"));
+        assert!(file_pattern_selects("*Proxy.java", "/w/OrderProxy.java"));
+        // Not the name of the file: a directory called so, or a longer extension.
+        assert!(!file_pattern_selects("worker.ts", "/w/worker.ts/a.py"));
+        assert!(!file_pattern_selects("worker.ts", "/w/worker.tsx"));
+        assert!(!file_pattern_selects("worker", "/w/worker/a.ts"));
+        assert!(file_pattern_selects("orders/", "/w/svc/orders/a.ts"));
+        assert!(file_pattern_selects(
+            "svc/orders/a.ts",
+            "/w/svc/orders/a.ts"
+        ));
+        assert!(!file_pattern_selects("orders/", "/w/svc/order/a.ts"));
+        // Comma lists mix the three forms.
+        assert!(file_pattern_selects("*.py, orders/, worker.ts", "/w/a.py"));
+        assert!(file_pattern_selects(
+            "*.py, orders/, worker.ts",
+            "/w/orders/a.go"
+        ));
+        assert!(file_pattern_selects(
+            "*.py, orders/, worker.ts",
+            "/w/x/worker.ts"
+        ));
+        assert!(!file_pattern_selects(
+            "*.py, orders/, worker.ts",
+            "/w/x/a.go"
+        ));
     }
 
     #[test]
@@ -1088,12 +1122,11 @@ mod tests {
         for fp in ["*.ts,", "*.{ts,}", "*.ts, ", ",*.ts", "*.ts,,"] {
             assert!(file_pattern_selects(fp, "/w/a.ts"), "{fp}");
             assert!(!file_pattern_selects(fp, "/w/a.py"), "{fp}");
-            assert!(!file_pattern_matches(fp, "/w/a.py"), "{fp}");
         }
         // `*` alone is the one pattern that selects everything.
         assert!(file_pattern_selects("*", "/w/a.py"));
-        // An empty pattern keeps the legacy meaning (every file): extraction must not change.
-        assert!(file_pattern_matches("", "/w/a.py"));
+        // An empty pattern selects every file.
+        assert!(file_pattern_selects("", "/w/a.py"));
         assert_eq!(file_pattern_error("*.{ts,tsx}"), None);
         assert_eq!(
             file_pattern_error("*.{a,{b,c}}"),

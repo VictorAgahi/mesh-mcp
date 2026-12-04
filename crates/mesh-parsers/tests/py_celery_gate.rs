@@ -711,3 +711,36 @@ fn documented_limits() {
         names(&["timer"])
     );
 }
+
+// ---- explicit task name is the `name=` keyword argument only (ticket 102) -----------------
+
+#[test]
+fn explicit_name_ignores_decoy_keywords_before_it() {
+    let code = "from celery import Celery\napp = Celery()\n\n@app.task(queue_name=\"q-decoy\", name=\"billing.charge\")\ndef charge():\n    pass\n\n@app.task(bind=True, base=NamedTask, name=\"billing.refund\")\ndef refund(self):\n    pass\n";
+    assert_eq!(
+        consumers(code),
+        names(&["billing.charge", "billing.refund"])
+    );
+}
+
+#[test]
+fn a_name_that_is_not_a_plain_string_keyword_falls_back_to_the_function() {
+    let code = "from celery import Celery\napp = Celery()\n\n@app.task(queue_name=\"q-decoy\")\ndef plain():\n    pass\n\n@app.task(base=NamedTask)\ndef based():\n    pass\n\n@app.task(name=TASK_NAME)\ndef dynamic():\n    pass\n\n@app.task(default_retry_delay=3, rate_limit=\"name='x'\")\ndef limited():\n    pass\n";
+    assert_eq!(
+        consumers(code),
+        names(&["based", "dynamic", "limited", "plain"])
+    );
+}
+
+#[test]
+fn explicit_name_on_a_pending_app_task_reads_the_keyword_too() {
+    let tasks = "from ..celeryconf import app\n\n@app.task(queue_name=\"q-decoy\", name=\"b.v2\")\ndef b():\n    pass\n\n@app.task(queue_name=\"q-decoy\")\ndef c():\n    pass\n";
+    let found = linked(
+        &[
+            ("w/shop/celeryconf.py", CELERY_APP),
+            ("w/shop/mail/tasks.py", tasks),
+        ],
+        "w/shop/mail/tasks.py",
+    );
+    assert_eq!(found, (names(&["b.v2", "c"]), none()));
+}

@@ -395,10 +395,10 @@ impl PythonExtractor {
                     if let Ok(dec_text) = dec_node.utf8_text(source) {
                         if celery.is_task_decorator(dec_node, source) {
                             kind = NodeKind::Queue;
-                            celery_task_name = Self::celery_task_name_override(dec_text)
+                            celery_task_name = Self::celery_task_name_override(dec_node, source)
                                 .or_else(|| Some(func_name.to_string()));
                         } else if let Some(app) = celery.pending_app(dec_node, source) {
-                            let task = Self::celery_task_name_override(dec_text)
+                            let task = Self::celery_task_name_override(dec_node, source)
                                 .unwrap_or_else(|| func_name.to_string());
                             pending_task = Some((app, task));
                         } else if (dec_text.contains("@app.")
@@ -937,18 +937,30 @@ impl PythonExtractor {
         head.ends_with(".task") || head.ends_with(".shared_task")
     }
 
-    fn celery_task_name_override(dec_text: &str) -> Option<String> {
-        let name_idx = dec_text.find("name")?;
-        let rest = &dec_text[name_idx + 4..];
-        let eq_idx = rest.find('=')?;
-        let after_eq = rest[eq_idx + 1..].trim_start();
-        let quote = after_eq.chars().next()?;
-        if quote != '\'' && quote != '"' {
+    /// The explicit task name of a decorator: the value of its `name=` KEYWORD argument when that
+    /// is a plain string literal. `queue_name="q"`, a positional string or a `name` inside another
+    /// argument's value are not it.
+    fn celery_task_name_override(dec_node: Node, source: &[u8]) -> Option<String> {
+        let mut dc = dec_node.walk();
+        let call = dec_node
+            .named_children(&mut dc)
+            .find(|c| c.kind() == "call")?;
+        let args = call.child_by_field_name("arguments")?;
+        let mut cursor = args.walk();
+        let value = args.named_children(&mut cursor).find_map(|arg| {
+            let key = arg.child_by_field_name("name")?;
+            (arg.kind() == "keyword_argument" && key.utf8_text(source) == Ok("name"))
+                .then(|| arg.child_by_field_name("value"))
+                .flatten()
+        })?;
+        if value.kind() != "string" {
             return None;
         }
-        let after_quote = &after_eq[quote.len_utf8()..];
-        let end = after_quote.find(quote)?;
-        Some(after_quote[..end].to_string())
+        let text = value.utf8_text(source).ok()?;
+        let quote = text.chars().next().filter(|q| matches!(q, '\'' | '"'))?;
+        let inner = text.strip_prefix(quote)?.strip_suffix(quote)?;
+        // `""` and a triple-quoted string leave a quote at the start: not a plain name.
+        (!inner.is_empty() && !inner.starts_with(quote)).then(|| inner.to_string())
     }
 
     fn first_arg_value(args: Node, source: &[u8], kw_name: &str, ctx: Ctx) -> Option<String> {
