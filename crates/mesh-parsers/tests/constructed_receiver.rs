@@ -98,8 +98,8 @@ const FILES: &[(&str, &str)] = &[
          \n\
          @shared_task\n\
          def run_before():\n\
-         \x20   d.start_flow()\n\
-         \x20   d = PumpDriver()\n\
+         \x20   e.start_flow()\n\
+         \x20   e = PumpDriver()\n\
          \n\
          \n\
          @shared_task\n\

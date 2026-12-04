@@ -399,9 +399,6 @@ pub fn extract(tree: &Tree, source: &[u8], receivers: &[String], gate: &ArgGate)
     {
         let mut seen = Shadows::default();
         collect_sites(&mut b, root, &mut |node, caller, fact| {
-            if node.kind() == "call" {
-                return None;
-            }
             let built = (node.kind() == "assignment")
                 .then(|| constructed_by(node, source, &ctor_types, &|c| seen.has(caller, c)))
                 .flatten();
