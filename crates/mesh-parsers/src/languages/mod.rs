@@ -38,8 +38,9 @@ pub use ts_config::TsAliasIndex;
 use crate::decapitate::LanguageKind;
 use crate::guard::{AstGuard, ParseOutcome};
 use mesh_core::{
-    Broker, CallFacts, CompactStr, ConfigValues, ContractGraph, ContractNode, ContractsConfig,
-    CustomPatternConfig, FilePath, MemberResolution, MemberTable, NodeKind, PatternKind, RepoId,
+    ArgGate, Broker, CallFacts, CompactStr, ConfigValues, ContractGraph, ContractNode,
+    ContractsConfig, CustomPatternConfig, FilePath, MemberResolution, MemberTable, NodeKind,
+    PatternKind, RepoId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -85,6 +86,10 @@ pub struct ExtractConfig {
     /// Receiver names of `[[engines.calls.dispatch]]` rules (9.0 T93): the only locals and
     /// parameters a Python call extractor records a call on. Empty: extraction is unchanged.
     pub call_receivers: Vec<String>,
+    /// (callee glob, 1-based position) of the argument-form `[[engines.calls.dispatch]]` rules
+    /// (9.0 T95): the only call sites a Python or TypeScript call extractor reads an argument for.
+    /// Empty: extraction is unchanged.
+    pub call_arg_callees: Vec<(String, usize)>,
 }
 
 impl Default for ExtractConfig {
@@ -100,6 +105,7 @@ impl Default for ExtractConfig {
             producer_calls: Vec::new(),
             placeholder_defaults: mesh_core::PlaceholderDefaults::Strip,
             call_receivers: Vec::new(),
+            call_arg_callees: Vec::new(),
         }
     }
 }
@@ -155,6 +161,7 @@ impl ExtractConfig {
                 .collect(),
             placeholder_defaults: contracts.placeholder_defaults,
             call_receivers: Vec::new(),
+            call_arg_callees: Vec::new(),
         }
     }
 
@@ -1832,7 +1839,12 @@ impl PolyglotIndexer {
                             file_path, content, repo_id, tree,
                         ),
                         if with_calls {
-                            py_calls::extract(tree, content.as_bytes(), &cfg.call_receivers)
+                            py_calls::extract(
+                                tree,
+                                content.as_bytes(),
+                                &cfg.call_receivers,
+                                &ArgGate::new(&cfg.call_arg_callees),
+                            )
                         } else {
                             CallFacts::default()
                         },
@@ -1898,9 +1910,12 @@ impl PolyglotIndexer {
                         let calls = if in_test {
                             CallFacts::default()
                         } else {
-                            ts_calls::extract(tree, content.as_bytes(), &|module| {
-                                cfg.ts_aliases.rewrite(file_path, module)
-                            })
+                            ts_calls::extract(
+                                tree,
+                                content.as_bytes(),
+                                &|module| cfg.ts_aliases.rewrite(file_path, module),
+                                &ArgGate::new(&cfg.call_arg_callees),
+                            )
                         };
                         // Calls of the helpers the project declares as producers (9.0 T14b).
                         let declared = if cfg.producer_calls.is_empty() {

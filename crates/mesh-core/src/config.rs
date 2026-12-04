@@ -369,7 +369,13 @@ pub struct MarkRule {
 /// - `caller = "HookRegistry.*"`, `to = "BaseHook+.{caller}"`: each callable matching `caller`
 ///   reaches the same-named method of every (transitive) subclass of `BaseHook`.
 /// - `caller = "fire_*"`, `to = "Handlers.on_*"`: each callable matching `caller` reaches every
-///   method matching `to` (an over-approximation).
+///   method matching `to` (an over-approximation: every caller to every target).
+/// - `callee = "fire_event*"`, `arg = 2`, `to = "Handlers.{arg}"`: the caller of each call site
+///   whose callee matches reaches `Handlers.<m>`, `<m>` being the lowercased last segment of each
+///   dotted identifier in positional argument 2 (`Events.ORDER_PAID` gives `order_paid`; a list
+///   `[A.X, A.Y]` gives one per element). `{arg}` may carry a prefix or suffix
+///   (`Handlers.on_{arg}`). An argument that is not a (list of) dotted identifier(s), and a
+///   keyword argument, give no edge and are counted (`CallStats::dispatch_arg_unresolved`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DispatchRule {
@@ -377,6 +383,12 @@ pub struct DispatchRule {
     pub receiver: Option<String>,
     #[serde(default)]
     pub caller: Option<String>,
+    /// Glob on the callee name of a call site (argument form, with `arg`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callee: Option<String>,
+    /// 1-based position of the positional argument that names the target (with `callee`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arg: Option<usize>,
     pub to: String,
     pub reason: String,
 }

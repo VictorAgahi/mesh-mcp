@@ -179,7 +179,8 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// v49: a contract pattern with a fixed `topic` binds every match to that topic (ticket 92).
 /// v50: Python call sites on a local or a parameter named by an `[[engines.calls.dispatch]]` rule (`CallReceiver::Local`, ticket 93); without a rule the facts are unchanged.
 /// v51: `[[engines.calls.mark]]` entry and sink callables join the calls layer (ticket 94); without a rule the facts and the layer are unchanged.
-const SCHEMA_VERSION: u8 = 51;
+/// v52: `[[engines.calls.dispatch]]` argument form (`callee` + `arg`): Python and TypeScript call sites of a matching callee carry `CallFacts::call_args` and `CallReceiver::ArgOnly` (ticket 95); without such a rule the facts are unchanged.
+const SCHEMA_VERSION: u8 = 52;
 
 /// How long a cache statement waits for another connection's lock (other processes of the
 /// same workspace share the database) before failing with `SQLITE_BUSY`.

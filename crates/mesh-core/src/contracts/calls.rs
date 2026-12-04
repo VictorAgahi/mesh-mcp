@@ -60,6 +60,9 @@
 //! and a file holding `Local` sites keeps its sites when off every path. Each edge is `heuristic`
 //! (`ambiguous` when a receiver rule meets homonym classes), never `exact`, and its metadata is
 //! `declared: <reason> L<line>`, the label `trace_flow` prints.
+//! An argument rule (9.0 T95, `callee` + `arg`) instead reads the argument the extractor recorded at
+//! each call site whose callee matches: the caller of that site reaches `Class.<m>`, `m` named by
+//! the argument (`CallFacts::call_args`), where a table rule links every caller to every target.
 //!
 //! Every walk is iterative with a visited set (cyclic injection, recursive calls).
 //! Callable ids are `CALLABLE_ID_BASE + k` in sorted (path, line, name) order and
@@ -165,6 +168,11 @@ pub enum CallReceiver {
     /// `name` is the receiver of an `[[engines.calls.dispatch]]` rule, and resolved through those
     /// rules (and as a module function when `name` binds a workspace module).
     Local(CompactStr),
+    /// A call whose callee matches an argument-form `[[engines.calls.dispatch]]` rule (`callee`
+    /// and `arg`) and that nothing else resolves (an unknown receiver, a callee defined outside
+    /// the workspace): recorded for its argument in [`CallFacts::call_args`], it resolves to
+    /// nothing by itself.
+    ArgOnly,
 }
 
 /// One call site, inside a callable of the same file.
@@ -192,6 +200,7 @@ impl From<CallFact> for CallFactRepr {
             CallReceiver::Namespace(n) => (4, n),
             CallReceiver::InheritedField(f) => (5, f),
             CallReceiver::Local(n) => (6, n),
+            CallReceiver::ArgOnly => (7, CompactStr::default()),
         };
         Self(c.caller, c.callee, kind, name, c.line)
     }
@@ -209,6 +218,7 @@ impl TryFrom<CallFactRepr> for CallFact {
             4 => CallReceiver::Namespace(r.3),
             5 => CallReceiver::InheritedField(r.3),
             6 => CallReceiver::Local(r.3),
+            7 => CallReceiver::ArgOnly,
             other => return Err(format!("unknown call receiver kind {other}")),
         };
         Ok(Self {
@@ -219,6 +229,15 @@ impl TryFrom<CallFactRepr> for CallFact {
         })
     }
 }
+
+/// What an argument-form dispatch rule reads at one call site: `call_sites[site]`, positional
+/// argument `pos` (1-based). `methods` is the space-joined lowercased last segment of each dotted
+/// identifier the argument is (`Events.ORDER_PAID` gives `order_paid`); empty when the argument is
+/// not a (list of) dotted identifier(s), is missing, is a keyword argument or is too long (the
+/// derive counts it in `CallStats::dispatch_arg_unresolved`). Only the derived names are kept,
+/// never the source text, so a literal argument cannot reach the cache.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallArg(pub u32, pub u8, pub CompactStr);
 
 /// A field of `class` holding a dependency of type `declared_type` (a constructor
 /// parameter property, an `inject(T)` field, a Spring constructor parameter, ...).
@@ -312,6 +331,9 @@ pub struct CallFacts {
     pub callables: Vec<CallableFact>,
     #[serde(default)]
     pub call_sites: Vec<CallFact>,
+    /// Arguments read for argument-form dispatch rules, sorted by site. Empty without such a rule.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub call_args: Vec<CallArg>,
     #[serde(default)]
     pub injections: Vec<InjectionFact>,
     #[serde(default)]
@@ -334,6 +356,7 @@ impl CallFacts {
     pub fn shrink_to_fit(&mut self) {
         self.callables.shrink_to_fit();
         self.call_sites.shrink_to_fit();
+        self.call_args.shrink_to_fit();
         self.injections.shrink_to_fit();
         self.imports.shrink_to_fit();
         self.types.shrink_to_fit();
@@ -347,6 +370,13 @@ impl CallFacts {
     /// Appends `other`, shifting its callable indices.
     pub fn merge(&mut self, other: CallFacts) {
         let offset = self.callables.len() as u32;
+        let site_offset = self.call_sites.len() as u32;
+        self.call_args.extend(
+            other
+                .call_args
+                .into_iter()
+                .map(|a| CallArg(a.0 + site_offset, a.1, a.2)),
+        );
         self.callables.extend(other.callables);
         self.call_sites
             .extend(other.call_sites.into_iter().map(|mut c| {
@@ -414,6 +444,10 @@ pub struct CallStats {
     /// Configured `[[engines.calls.dispatch]]` rules the engine does not read (invalid, or past
     /// `MAX_DISPATCH_RULES`): their declared hops are missing (counted in `IndexHealth`).
     pub dispatch_ignored: usize,
+    /// Call sites of an argument-form rule (`callee` + `arg`) whose argument names no target: not
+    /// a (list of) dotted identifier(s), a keyword argument, missing or too long. Their declared
+    /// hops are missing (counted in `IndexHealth`).
+    pub dispatch_arg_unresolved: usize,
     /// Files off every path kept whole because they hold `Local` call sites of a dispatch rule.
     pub local_files_kept: usize,
     /// `[[engines.calls.mark]]` rules cut at `MAX_MARKED_PER_RULE` (counted in `IndexHealth`).
@@ -576,6 +610,7 @@ impl ContractGraph {
             pruned += usize::from(f.sites_pruned);
             bytes += c.callables.len() * size_of::<CallableFact>()
                 + c.call_sites.len() * size_of::<CallFact>()
+                + c.call_args.len() * size_of::<CallArg>()
                 + c.injections.len() * size_of::<InjectionFact>()
                 + c.imports.len() * size_of::<ImportFact>()
                 + c.types.len() * size_of::<TypeFact>()
@@ -606,10 +641,14 @@ impl ContractGraph {
             // clone, in which case the file gets a slimmed copy and the old one is freed
             // with that snapshot.
             match Arc::get_mut(&mut f.facts) {
-                Some(facts) => facts.call_sites = Vec::new(),
+                Some(facts) => {
+                    facts.call_sites = Vec::new();
+                    facts.call_args = Vec::new();
+                }
                 None => {
                     let mut slim = (*f.facts).clone();
                     slim.call_sites = Vec::new();
+                    slim.call_args = Vec::new();
                     f.facts = Arc::new(slim);
                 }
             }
@@ -617,15 +656,17 @@ impl ContractGraph {
         }
     }
 
-    /// A file holding `Local` call sites while dispatch rules exist keeps them whole: they are the
+    /// A file holding `Local` call sites or read arguments while dispatch rules exist keeps its
+    /// sites whole (a caller of a dispatching helper links to its targets only through them): they are the
     /// only link from a parameter or local receiver (no import) to its dispatch targets, and only a
     /// candidate file's sites are re-extracted. Used by both branches of the derive.
     fn holds_local_sites(&self, f: &FileCallFacts) -> bool {
         !self.dispatch.is_empty()
-            && f.facts
-                .call_sites
-                .iter()
-                .any(|s| matches!(s.receiver, CallReceiver::Local(_)))
+            && (!f.facts.call_args.is_empty()
+                || f.facts
+                    .call_sites
+                    .iter()
+                    .any(|s| matches!(s.receiver, CallReceiver::Local(_))))
     }
 
     /// Whether some file with call facts holds an entry (consumer, route, gRPC
@@ -737,7 +778,7 @@ impl ContractGraph {
         let s = self.derived_calls.stats;
         if tracing::enabled!(target: "mesh::calls", tracing::Level::DEBUG) {
             let mut n = [0usize; 5];
-            let mut by_receiver = [0usize; 7];
+            let mut by_receiver = [0usize; 8];
             for f in self.call_facts.values() {
                 let c = &f.facts;
                 for site in &c.call_sites {
@@ -749,6 +790,7 @@ impl ContractGraph {
                         CallReceiver::Namespace(_) => 4,
                         CallReceiver::InheritedField(_) => 5,
                         CallReceiver::Local(_) => 6,
+                        CallReceiver::ArgOnly => 7,
                     }] += 1;
                 }
                 for (slot, len) in n.iter_mut().zip([
@@ -769,9 +811,9 @@ impl ContractGraph {
             tracing::debug!(
                 target: "mesh::calls",
                 "call sites by receiver: {} this, {} injected field, {} imported symbol, {} same module, \
-                 {} namespace, {} inherited field, {} local",
+                 {} namespace, {} inherited field, {} local, {} argument only",
                 by_receiver[0], by_receiver[1], by_receiver[2], by_receiver[3], by_receiver[4],
-                by_receiver[5], by_receiver[6]
+                by_receiver[5], by_receiver[6], by_receiver[7]
             );
         }
         tracing::debug!(
@@ -1884,6 +1926,8 @@ impl<'g> Deriver<'g> {
                 }
                 "namespace"
             }
+            // Read only by argument-form dispatch rules (`calls/declared.rs`).
+            CallReceiver::ArgOnly => "arg_only",
         };
         (finish(found), via)
     }
@@ -2315,6 +2359,7 @@ impl<'g> Deriver<'g> {
         stats.pairs_capped = self.pairs_capped;
         stats.hops_capped = self.hops_capped.get();
         stats.dispatch_capped = declared.capped;
+        stats.dispatch_arg_unresolved = declared.arg_unresolved;
         stats.mark_capped = marked.capped;
         (
             DerivedCalls {

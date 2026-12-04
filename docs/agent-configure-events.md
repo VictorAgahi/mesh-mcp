@@ -124,7 +124,7 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    receiver has no declared type, so no edge is guessed) and a dynamic dispatch (`getattr(hook,
    name)(event)` over registered hooks). Declare the shape; the engine follows it and every hop it
    creates is printed `[declared: <your reason>]`, never `exact`, and counted in the footer
-   ("N hop(s) through config-declared dispatch"). Three forms, each with a required `reason`:
+   ("N hop(s) through config-declared dispatch"). Four forms, each with a required `reason`:
    ```toml
    # a call `registry.<m>(..)` on a local or parameter named `registry` reaches HookRegistry.<m>
    [[engines.calls.dispatch]]
@@ -139,14 +139,35 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    to = "BaseHook+.{caller}"
    reason = "the registry runs every registered hook by name"
 
+   # the precise form for a helper that picks its target from an argument: at each call site whose
+   # callee matches `callee`, the CALLER of that site reaches `Handlers.<m>`, `<m>` being the
+   # lowercased last segment of each dotted identifier in positional argument `arg` (1-based):
+   # `fire_event(registry, Events.ORDER_PAID, order)` reaches `Handlers.on_order_paid`, and
+   # `fire_event(registry, [Events.ORDER_PAID, Events.ORDER_CLOSED], order)` reaches both
+   [[engines.calls.dispatch]]
+   callee = "fire_event*"
+   arg = 2
+   to = "Handlers.on_{arg}"
+   reason = "fire_event picks the handler from its second argument"
+
    # every callable matching `caller` reaches every method matching `to`
    [[engines.calls.dispatch]]
    caller = "fire_*"
    to = "Handlers.on_*"
    reason = "events table"
    ```
-   The third form is an over-approximation: it links every pair, so use the narrowest globs you can
-   and read the extra hops it adds. A class name is looked up by name among the workspace classes of
+   Prefer the `callee` + `arg` form whenever the code names the target in an argument. The table
+   form over-approximates: it links every callable matching `caller` to every target, so a helper
+   `fire_event(registry, Events.ORDER_PAID, order)` called from 25 places makes all 25 callers look
+   like entries of every event (16 of 25 declared entries of one reverse trace were wrong for that
+   reason alone). Use the table form only when no argument names the target, with the narrowest globs
+   you can, and read the extra hops it adds. The argument form reads Python and TypeScript call
+   sites; `{arg}` may carry a prefix or suffix (`Handlers.on_{arg}`) and `to` must hold it once. The
+   argument must be a dotted identifier (`Events.ORDER_PAID`) or a list or tuple literal of them; a
+   string literal, a call, a bare variable, a keyword argument (`event=Events.X`) or a position after
+   a `*args` spread gives no edge and is counted ("call site(s) of a `callee` + `arg` rule name no
+   target", in `trace_flow` and `mesh-mcp doctor`). The class and method come from your `to`, so the
+   method names must match the lowercased constant (`ORDER_PAID` gives `order_paid`). A class name is looked up by name among the workspace classes of
    the same language. Only a receiver rule marks homonym classes `ambiguous` (all kept); the fan-out
    and table forms match classes by name and keep every class of that name without marking it. The
    fan-out and table forms have no call site, so their hops print without an `at <line>`. A receiver

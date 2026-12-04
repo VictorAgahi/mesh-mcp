@@ -33,13 +33,16 @@ pub use anomalies::{
 pub use asyncapi::{ObservedChannel, ObservedEvents, ASYNCAPI_PACKAGE};
 pub use broker::{qualified_topic_key, split_qualified_topic_key, Broker};
 pub use calls::{
-    CallFact, CallFacts, CallReceiver, CallStats, CallableFact, ImportFact, InjectionFact,
+    CallArg, CallFact, CallFacts, CallReceiver, CallStats, CallableFact, ImportFact, InjectionFact,
     TypeFact, TypeFactKind, CALLABLE_ID_BASE, MAX_DECLARED_EDGES_PER_RULE, MAX_DERIVED_CALL_SITES,
     MAX_MARKED_PER_RULE, MAX_STRUCTURAL_IMPLS, MAX_STRUCTURAL_PAIRS, MAX_TYPE_HOPS,
 };
 pub use channels::{Channel, ChannelSite};
 pub use delta::ReconcileMode;
-pub use dispatch::{check_dispatch_rule, dispatch_receivers};
+pub use dispatch::{
+    arg_method_names, check_dispatch_rule, dispatch_arg_callees, dispatch_receivers, ArgGate,
+    MAX_ARG_TEXT_BYTES,
+};
 pub use event_diff::{EventChannel, EventHop, EventHops, EventSite, HopEnd};
 pub use flow::{
     FlowBounds, FlowDirection, FlowEnd, FlowEntry, FlowHop, FlowLimit, FlowNext, FlowOutcome,
@@ -58,6 +61,8 @@ pub use payload::{
 
 #[cfg(test)]
 mod anomalies_tests;
+#[cfg(test)]
+mod calls_dispatch_arg_tests;
 #[cfg(test)]
 mod calls_dispatch_tests;
 #[cfg(test)]
