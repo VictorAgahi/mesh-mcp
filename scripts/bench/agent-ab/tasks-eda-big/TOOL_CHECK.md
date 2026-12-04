@@ -129,3 +129,39 @@ the search (see the deviation above); the agents never saw tasks, expected rows 
 Remaining gaps named by the agent: a method passed as a value (`call_event(manager.x, ...)`, ~242 saleor sites), `cls.x` /
 `super()` dispatch, a callback table (`callbacks.onMessage`), `ofType(handler.event)` registries, an unmarked leaf is pruned
 even when a dispatch targets it, display names shared by several classes (`Command`).
+
+## Run 4 (2026-12-04): guide-only blind init after T95-T97, binary f0d0fae
+
+Binary f0d0fae = p9/base after T95 (`[[engines.calls.dispatch]]` callee + arg form: the target is read from an argument at each
+call site), T96 (`trace_flow` reverse prints a deduplicated "places" view by default when the hops need more than one page) and
+T97 (a declared dispatch target that publishes nothing is kept as a leaf; guide: `+`, what cannot be declared; unread-file
+wording). These designs were written after run 3's results: in-sample, post hoc for the noise bound.
+- Control (starting config) with f0d0fae: E1-E6 strict recall and noise identical to the d669d27 control (no-rule invariance).
+- Run 4: ONE Sonnet session from the STARTING config (not run 2's or run 3's), knowing only `mesh-mcp agent-guide`. Brief = run 2's
+  brief plus "carry out all 8 steps of the guide; at most half the budget on steps 2-5 (coverage)" (run 2 spent all of it on
+  coverage); it names no break kind, identifier, file or task (archived with the config in `~/bench-results/eda/tool-check-f0d0fae/
+  inputs/`). Blindness: none of its 80 tool calls names a path under ~/bench-truth*, ~/bench-results, tasks-eda-big, another
+  workspace or a MeshMCP checkout (checked on the tool inputs). It wrote 30 patterns, 24 ignore rules, 4 candidate rows,
+  2 dispatch rules (1 callee + arg, 1 fan-out), 5 entry marks; 11 trace_flow calls; coverage 96.4 % after ignores, 44.1 % raw.
+  n = 1.
+
+| task | control strict | run 3 strict | run 4 strict | lines per mention (ctrl / run 3 / run 4) | declared-entry precision run 3 / run 4 | run 4 verdict |
+| :-- | --: | --: | --: | :-- | :-- | :-- |
+| E1 | 0.027 | 0.027 | 0.027 (1/37) | 27 / 93 / 39 | - / - | fail |
+| E2 | 0.059 | 0.588 | **0.588** (10/17) | 7 / 23.1 / **2.6** | 9/25 / **9/9** | **PASS** |
+| E3 | 0.083 | 0.333 | 0.417 (10/24) | 8 / 6.8 / 4.4 | 6/6 / 8/8 | fail (recall) |
+| E4 | 0.0 | 0.118 | 0.176 (3/17) | 15 / 89.3 / 6.2 | - / - | fail |
+| E5 | 0.0 | 0.667 | 0.0 (0/15) | - / 14.1 / n/a (0 strict hits) | - / - | fail |
+| E6 | 0.0 | 0.923 | **0.923** (24/26) | - / 67.1 / **24.5** | - / - | **PASS** |
+
+Verdict against the pre-registered bar: 2 of 6 pass (E2, E6), from a guide-only blind run (run 3: 1 of 6 with a hinted brief and
+two sessions). E2's recall no longer rests on over-approximation: every declared entry printed is an expected row (the agent
+declared `call_event(manager.x, ...)` with the argument form). E6 passes the noise bound because the reverse trace now prints each
+place once (13 pages, 100 KB, against 41 pages, 224 KB; same 24 names). E5 drops back to 0 (its 15 strict rows are 4 workers and 11 step use cases): from the queues the chains now stop after 2 hops, at the consumer sites, where run 3's hinted session had declared the processor-to-use-case link (a `_this` alias) and reached 13- and 11-hop chains; run 4 did not find that link. The route query `POST /v1/events/trigger` matches no entry in run 3 and run 4 alike (the controller declares `events` + `/trigger` under URI versioning, `v` + default version 1, which the tool does not model), so it does not explain the drop. E1 is unchanged (the queried name resolves to a Celery topic of the same name). In-sample: these three systems
+informed every construct; the out-of-sample check is the 4th system (immich; its truth and pass bar live outside the repo, in
+`~/bench-truth-ood/immich/` with `PREREGISTRATION.md`, written before any mesh-mcp run on it).
+Tool-side limit behind E2 (10/17) and E3 (10/24): every E2/E3 answer notes that 50 call sites of the argument rule name no target
+in that argument (a variable or an expression, not a dotted constant), so their declared hops are missing.
+Gaps the agent reported: a Celery task name differing from its function name (`@app.task(name=...)`), `cls.m()` dispatch,
+topics held in a field or a variable, `ofType(handler.event)`, rules cannot be scoped by directory (`file_pattern` is a file-name
+glob), and guide gaps (ignore rules also drop bound candidates; masked text in ignore regexes; TOML quoting of `['"]`).
