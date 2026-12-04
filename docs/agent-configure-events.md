@@ -202,7 +202,14 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    resolved entry-to-publish path: it only looks among the callables the engine kept (the ones
    on such a path) and then among exact declaration names. If the method starts a chain, declare it
    as an entry first (`[[engines.calls.mark]]`, step 7), re-index, and trace again; if it is still
-   not found, no resolved path leads from it to a publish, and the cut is a step 6 problem. Do not
+   not found, no resolved path leads from it to a publish, and the cut is a step 6 problem.
+   If `trace_flow` on a route answers `Entry: no match` and the page names up to three routes that
+   match once the first segment of yours is removed, the service likely adds a global prefix
+   (`setGlobalPrefix('api')`) or a NestJS URI version (`enableVersioning({ type: VersioningType.URI
+   })`, `/v1/...`) that the source never states. Set `http_prefix = "/v1"` (or `/api/v1`) under
+   `[workspace]`, or one per root in `[workspace.http_prefixes]`: the route is then matched with or
+   without the prefix, and printed as declared. MeshMCP does not detect these from source; the
+   hint is shown only while the root has no prefix configured. Do not
    stop at a number you have not re-measured after your last edit.
 6. **Connect the chains.** Sites bound is not a chain connected: run `trace_flow` from
    a known entry (a route, a handler, a job) and read where the chain stops. The usual cuts are a
