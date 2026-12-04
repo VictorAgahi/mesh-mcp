@@ -1183,6 +1183,13 @@ EventEmitter2 / CQRS, Spring application events) are topics like any other, keye
 or the event class name. A handler is found among the callables of resolved entry -> publish
 paths, then by exact declaration name.
 
+A route entry is matched like `analyze_impact` matches a route target: the configured `http_prefix`
+(or the `[workspace.http_prefixes]` override of the route's root) is accepted with or without in the
+query. With no prefix configured for the root, a `VERB /path` that matches nothing but matches once
+its first segment is removed (`POST /v1/events/trigger` against a route declared `/events/trigger`)
+ends its "Entry: no match" page with a hint naming up to three such routes and `http_prefix`. The
+hint is never a match and is not shown when the root has a prefix.
+
 > **Negative constraints:** DO NOT USE for the flat list of every producer and consumer of an
 > event or for a gRPC impact (use `analyze_impact`), for "who calls this gRPC method" (use
 > `analyze_grpc`) or for imports (use `find_dependents`). It does NOT follow HTTP client calls across

@@ -1,6 +1,6 @@
 use crate::protocol::RequestMeta;
 use crate::tools::{McpTool, ToolError, ToolOutput};
-use mesh_core::routes::{find_routes, RouteQuery, RouteRank};
+use mesh_core::routes::{find_routes, missing_prefix_hint, RouteQuery, RouteRank};
 use mesh_core::{AppState, CompactStr, FlowBounds, FlowDirection, FlowEntry};
 use mesh_parsers::{MarkdownFormatter, TraceView};
 use schemars::JsonSchema;
@@ -188,6 +188,7 @@ impl McpTool for TraceFlowTool {
             EntryKind::Auto if route.is_some() => EntryKind::Route,
             k => k,
         };
+        let mut prefix_hint = None;
         let entry = match kind {
             EntryKind::Route => {
                 let Some(route) = route else {
@@ -207,6 +208,15 @@ impl McpTool for TraceFlowTool {
                     &state.allowed_roots,
                     RouteRank::Value,
                 );
+                if hits.is_empty() {
+                    prefix_hint = missing_prefix_hint(
+                        graph,
+                        &route,
+                        &state.http_prefixes,
+                        include_tests,
+                        &state.allowed_roots,
+                    );
+                }
                 FlowEntry::Route(hits.iter().map(|h| h.node.id).collect())
             }
             EntryKind::Handler => FlowEntry::Handler(target),
@@ -273,6 +283,9 @@ impl McpTool for TraceFlowTool {
             text.push_str(note);
         }
         text.push_str(unbound.unwrap_or_default());
+        if let Some(hint) = prefix_hint {
+            text.push_str(&format!("\n*{hint}*\n"));
+        }
         let text = if clash_note.is_some() {
             crate::tools::analyze_impact::with_literal_clash_note(text, graph, target)
         } else {

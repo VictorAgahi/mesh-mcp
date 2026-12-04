@@ -231,7 +231,7 @@ http_prefix = "/api/v1"
 ```
 
 `smart_search`, `analyze_impact` and `visualize_mesh` then display `PATCH /api/v1/events/:id/state`
-and accept the route with or without the prefix. It is optional; MeshMCP does not try to detect
+and accept the route with or without the prefix; `trace_flow` accepts it with or without too (it prints the route as declared). A NestJS URI version (`/v1`) is set the same way. It is optional; MeshMCP does not try to detect
 `setGlobalPrefix`.
 
 When roots do not share one prefix (a shared npm-packages root next to the API gateway), give

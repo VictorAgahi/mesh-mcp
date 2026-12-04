@@ -510,6 +510,53 @@ pub fn find_routes<'g>(
     (hits, hidden_tests)
 }
 
+/// The hint for a route query that matched nothing: with one leading segment removed (a URI
+/// version such as `/v1`, or a global prefix) it names routes whose root has no `http_prefix`.
+/// A hint only, never a match; empty when the query has one segment or nothing fits.
+pub fn missing_prefix_hint(
+    graph: &ContractGraph,
+    query: &RouteQuery,
+    prefixes: &HttpPrefixes,
+    include_tests: bool,
+    roots: &[PathBuf],
+) -> Option<String> {
+    if query.segs.len() < 2 {
+        return None;
+    }
+    let shorter = RouteQuery {
+        segs: query.segs[1..].to_vec(),
+        ..query.clone()
+    };
+    let (hits, _) = find_routes(
+        graph,
+        &shorter,
+        prefixes,
+        None,
+        include_tests,
+        roots,
+        RouteRank::Value,
+    );
+    let mut labels: Vec<String> = hits
+        .iter()
+        .filter(|h| prefixes.text(h.node.repo_id).is_none())
+        .filter_map(|h| display_route(h.node, None))
+        .collect();
+    labels.sort();
+    labels.dedup();
+    labels.truncate(3);
+    if labels.is_empty() {
+        return None;
+    }
+    let named = labels
+        .iter()
+        .map(|l| format!("`{l}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!(
+        "{named} exists without that leading segment; if the service adds a global prefix or URI version, set `http_prefix` (or `[workspace.http_prefixes]` for one root). This is a hint, not a match."
+    ))
+}
+
 /// The routes nearest to `query` when nothing matched: those sharing the most
 /// leading segments (same prefix), then those with the same verb. At most `max`.
 pub fn nearest_routes<'g>(
