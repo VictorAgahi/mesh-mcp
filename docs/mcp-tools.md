@@ -509,7 +509,7 @@ When a no-producer or no-consumer note fires, the result points to a `[[engines.
 Non-literal publish call sites are not recorded by the indexer, so the notes above list no dynamic
 emitters. Since 9.0 the first page of an event answer ends with a separate section instead, computed by the same
 broker-agnostic scan as `mesh-mcp coverage` (by the first event query of a snapshot, kept in that snapshot; files edited
-since the index read them are left out and counted: "K files changed since the last index were not scanned"): "Message-like calls the graph
+since the index read them are left out and counted: "K files changed since the last index were not scanned"; files the index never read, rejected by its size or line-length guard or new since, have their own line: "K files the index did not read (...) were not scanned"): "Message-like calls the graph
 did not bind (N in the files of this answer, M in the workspace; coverage X %)", then up to 10 `path:line  text` lines taken from the
 files the answer shows, and up to 5 more from other files whose text holds the queried name (word boundaries, `_`, `-`, `.` and case
 ignored, at least 4 characters), then the reminder that these calls may publish or consume events the answer does not show. Secrets are

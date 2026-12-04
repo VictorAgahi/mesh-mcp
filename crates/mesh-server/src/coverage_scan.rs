@@ -459,6 +459,9 @@ pub(crate) struct ScanTally {
     pub(crate) not_scanned: usize,
     /// Edited since the index read them: their lines no longer match the graph's.
     pub(crate) changed: usize,
+    /// Absent from the index's files (a guard rejected them, or they are newer than the index):
+    /// not "changed", the index never held them.
+    pub(crate) unread: usize,
     /// Candidate lines only a noise row matched (lifecycle names, rxjs), per root index: dropped,
     /// and said so in every report.
     pub(crate) noise_by_root: BTreeMap<usize, usize>,
@@ -470,6 +473,7 @@ pub(crate) enum Scanned {
     Generated,
     Capped,
     Changed,
+    Unread,
     /// The candidates of one file of root `root`, and the lines the noise rows dropped from it.
     Found {
         root: usize,
@@ -504,8 +508,12 @@ pub(crate) fn scan_one(
     match std::fs::metadata(file) {
         Ok(meta) if meta.len() <= AstGuard::MAX_FILE_SIZE_BYTES => {
             // A file edited since the index read it would report shifted lines as unbound.
-            if indexed.is_some_and(|i| i.get(file) != Some(&DifferentialVfs::stat_of(&meta))) {
-                return Scanned::Changed;
+            match indexed.map(|i| i.get(file)) {
+                Some(None) => return Scanned::Unread,
+                Some(Some(st)) if st != &DifferentialVfs::stat_of(&meta) => {
+                    return Scanned::Changed
+                }
+                _ => {}
             }
         }
         _ => return Scanned::Capped,
@@ -573,6 +581,7 @@ pub(crate) fn scan_files_with(
             Scanned::Generated => tally.generated_files += 1,
             Scanned::Capped => tally.not_scanned += 1,
             Scanned::Changed => tally.changed += 1,
+            Scanned::Unread => tally.unread += 1,
             Scanned::Found {
                 root,
                 candidates,
@@ -856,6 +865,8 @@ pub struct WorkspaceScan {
     pub(crate) bound: Vec<bool>,
     /// Files edited since the index read them, left out: their lines no longer match the graph.
     pub(crate) changed_files: usize,
+    /// Files the index never read (size or line-length guard, or newer than the index), left out.
+    pub(crate) unread_files: usize,
     /// Candidate lines the noise rows dropped (lifecycle names, rxjs), over every root.
     pub(crate) noise_dropped: usize,
 }
@@ -897,6 +908,7 @@ pub fn scan_workspace(
         candidates,
         bound,
         changed_files: tally.changed,
+        unread_files: tally.unread,
         noise_dropped: tally.noise_by_root.values().sum(),
     }
 }
@@ -918,9 +930,10 @@ pub fn cached_scan(state: &AppState, snapshot: &MeshSnapshot) -> Arc<WorkspaceSc
         );
         tracing::info!(
             target: "mesh::coverage",
-            "unbound message-like call scan: {} candidates, {} changed files left out, in {:?}",
+            "unbound message-like call scan: {} candidates, {} changed and {} unread files left out, in {:?}",
             scan.candidates.len(),
             scan.changed_files,
+            scan.unread_files,
             started.elapsed()
         );
         scan
@@ -1045,9 +1058,21 @@ pub(crate) fn shown_line(line: &str) -> String {
     format!("{head}...")
 }
 
-/// What an answer says about the files the scan left out because they changed after the index.
-fn changed_note(changed: usize) -> String {
-    format!("\n*{changed} files changed since the last index were not scanned.*\n")
+/// What an answer says about the files the scan left out: `changed` differ in stat from what the
+/// index read, `unread` are absent from the index (a size or line-length guard, or created since).
+fn changed_note(changed: usize, unread: usize) -> String {
+    let mut out = String::new();
+    if changed > 0 {
+        out.push_str(&format!(
+            "\n*{changed} files changed since the last index were not scanned.*\n"
+        ));
+    }
+    if unread > 0 {
+        out.push_str(&format!(
+            "\n*{unread} files the index did not read (size or line-length guard, or new since the last index) were not scanned.*\n"
+        ));
+    }
+    out
 }
 
 /// The "message-like calls the graph did not bind" section of an event answer, or `None` when
@@ -1062,11 +1087,7 @@ pub(crate) fn unbound_section(
     name: &str,
     max_bytes: usize,
 ) -> Option<String> {
-    let changed = if scan.changed_files > 0 {
-        changed_note(scan.changed_files)
-    } else {
-        String::new()
-    };
+    let changed = changed_note(scan.changed_files, scan.unread_files);
     let (mut ignored, _) =
         resolve_ignores_with(&scan.candidates, &coverage_config.ignore, shown_line);
     resolve_rules(&scan.candidates, &mut ignored, &coverage_config.ignore_rule);
@@ -1255,6 +1276,7 @@ mod section_tests {
             candidates,
             bound: vec![false; n],
             changed_files: 0,
+            unread_files: 0,
             noise_dropped: 0,
         }
     }
@@ -1470,5 +1492,61 @@ mod section_tests {
             "{text}"
         );
         assert!(!text.contains("rests on them"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod unread_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_the_index_never_read_is_not_counted_as_changed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dunce::canonicalize(dir.path()).expect("canonical");
+        let mut files = Vec::new();
+        for name in ["same.ts", "moved.ts", "never.ts"] {
+            std::fs::write(root.join(name), "export const x = 1;\n").expect("write");
+            files.push((0, root.join(name)));
+        }
+        let stat =
+            |n: &str| DifferentialVfs::stat_of(&std::fs::metadata(root.join(n)).expect("metadata"));
+        let indexed: IndexedStats = HashMap::from([
+            (root.join("same.ts"), stat("same.ts")),
+            (root.join("moved.ts"), (0, 0)),
+        ]);
+        let scan = |indexed: Option<&IndexedStats>| {
+            scan_files_with(
+                &files,
+                std::slice::from_ref(&root),
+                &root,
+                shown_line,
+                indexed,
+                &[],
+            )
+            .1
+        };
+        let tally = scan(Some(&indexed));
+        assert_eq!((tally.changed, tally.unread), (1, 1));
+        // Without index stats (the CLI) nothing is left out.
+        let tally = scan(None);
+        assert_eq!((tally.changed, tally.unread), (0, 0));
+    }
+
+    #[test]
+    fn the_two_notes_say_what_each_count_is() {
+        assert_eq!(changed_note(0, 0), "");
+        assert_eq!(
+            changed_note(2, 0),
+            "\n*2 files changed since the last index were not scanned.*\n"
+        );
+        assert_eq!(
+            changed_note(0, 3),
+            "\n*3 files the index did not read (size or line-length guard, or new since the last index) were not scanned.*\n"
+        );
+        let both = changed_note(1, 1);
+        assert!(
+            both.contains("1 files changed since")
+                && both.contains("1 files the index did not read")
+        );
     }
 }
