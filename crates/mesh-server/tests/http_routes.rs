@@ -680,3 +680,32 @@ async fn trace_flow_route_query_has_no_django_hint_without_view_entries() {
     assert!(text.contains("Entry: no match"), "{text}");
     assert!(!text.contains("Django"), "{text}");
 }
+
+#[tokio::test]
+async fn the_django_hint_ignores_view_entries_of_test_files_unless_tests_are_included() {
+    let guard = tempfile::tempdir().expect("tempdir");
+    let dir = dunce::canonicalize(guard.path()).expect("canonical");
+    let tests = dir.join("shop").join("tests");
+    std::fs::create_dir_all(&tests).expect("mkdir");
+    std::fs::write(
+        tests.join("test_views.py"),
+        "from rest_framework.views import APIView\n\n\nclass FakeTrayView(APIView):\n    def post(self, request):\n        pass\n",
+    )
+    .expect("write");
+    let config =
+        Config::load_from_str("[workspace]\nname = \"tmp\"\nroots = [\"shop\"]\n").expect("config");
+    let state = build_state(config, &dir, None);
+    let text = flow_text(&state, "POST /trays").await;
+    assert!(text.contains("Entry: no match"), "{text}");
+    assert!(!text.contains("Django"), "{text}");
+    let with_tests = call(
+        &state,
+        "trace_flow",
+        json!({"target": "POST /trays", "include_tests": true}),
+    )
+    .await;
+    assert!(
+        with_tests.contains("trace the view by name (`Class.method`, or the function name for an `@api_view` function)"),
+        "{with_tests}"
+    );
+}

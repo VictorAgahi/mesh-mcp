@@ -218,7 +218,8 @@ impl McpTool for TraceFlowTool {
                         include_tests,
                         &state.allowed_roots,
                     );
-                    if let Some(hint) = django_view_hint(graph) {
+                    if let Some(hint) = django_view_hint(graph, include_tests, &state.allowed_roots)
+                    {
                         prefix_hint = Some(match prefix_hint {
                             Some(p) => format!("{p} {hint}"),
                             None => hint.to_string(),
