@@ -451,7 +451,7 @@ pub fn extract(tree: &Tree, source: &[u8], receivers: &[String], gate: &ArgGate)
                             } else {
                                 // `x = Cls(..)` bound once in this callable.
                                 match ctor_binds.get(&(caller, CompactStr::new(name))) {
-                                    Some((1, Some(t))) => {
+                                    Some((_, Some(t))) => {
                                         Some((callee, CallReceiver::ConstructedLocal(t.clone())))
                                     }
                                     _ => None,

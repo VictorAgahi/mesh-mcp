@@ -111,7 +111,7 @@ fn only_the_direct_and_the_once_bound_forms_resolve() {
             to("run_pump", EdgeConfidence::Exact),
             to("run_pump_local", EdgeConfidence::Heuristic),
         ],
-        "run_pump_rebound, run_pump_qualified and run_unknown must give no edge"
+        "run_pump_rebound, run_pump_late_bound, run_pump_qualified and run_unknown must give no edge"
     );
 }
 
@@ -129,7 +129,12 @@ fn a_task_reaches_the_publish_through_a_constructed_instance() {
         local.contains("at F1:14 [constructed, heuristic]"),
         "{local}"
     );
-    for no_edge in ["run_pump_rebound", "run_pump_qualified", "run_unknown"] {
+    for no_edge in [
+        "run_pump_rebound",
+        "run_pump_late_bound",
+        "run_pump_qualified",
+        "run_unknown",
+    ] {
         let out = trace(&g, no_edge);
         assert!(!out.contains("produce `flow_started`"), "{no_edge}: {out}");
     }
