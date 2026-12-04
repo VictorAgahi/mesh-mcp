@@ -601,10 +601,14 @@ impl PythonExtractor {
                         for r in py_signals::receivers(*dec, source) {
                             tags.consumers.push((consumers.len(), Broker::InProc));
                             consumers.push((nodes.len(), CompactStr::new(&r.topic)));
-                            receiver_sig.push(match r.sender {
-                                Some(s) => format!("{} sender={s}", r.topic),
-                                None => r.topic,
-                            });
+                            // The signature is source text the credential gate does not rewrite:
+                            // a credential-shaped signal name stays out of it (the topic is refused).
+                            if !literal_is_credential(&r.topic) {
+                                receiver_sig.push(match r.sender {
+                                    Some(s) => format!("{} sender={s}", r.topic),
+                                    None => r.topic,
+                                });
+                            }
                         }
                     }
                 }

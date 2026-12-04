@@ -338,3 +338,57 @@ fn only_the_django_call_shapes_are_signal_sites() {
     assert_eq!(producers, vec!["hub".to_string()]);
     assert_eq!(fi.calls.entry_refs.len(), 0);
 }
+
+#[test]
+fn a_credential_shaped_signal_name_reaches_no_topic_node_or_signature() {
+    // Built at runtime: never a key-shaped literal in the source.
+    let canary = ["bearer_", "9f8e7d6c5b4a"].concat();
+    let code = format!(
+        "from django.dispatch import receiver\n\
+         \n\
+         \n\
+         @receiver({canary})\n\
+         def audit(sender, **kw):\n\
+         \x20   pass\n\
+         \n\
+         \n\
+         def move(b, h):\n\
+         \x20   {canary}.send(sender=b)\n\
+         \x20   {canary}.connect(h)\n"
+    );
+    let fi = PolyglotIndexer::extract(Path::new("/w/nursery/leak.py"), &code, 0);
+    assert!(fi.producers.is_empty(), "{:?}", fi.producers);
+    assert!(fi.consumers.is_empty(), "{:?}", fi.consumers);
+    assert!(
+        fi.credential_topics_refused >= 3,
+        "{}",
+        fi.credential_topics_refused
+    );
+    for n in &fi.nodes {
+        assert!(!n.name.contains(&canary), "{}", n.name);
+        let sig = n.signature.as_deref().unwrap_or_default();
+        assert!(!sig.contains(&canary), "{sig}");
+    }
+}
+
+#[test]
+fn an_in_process_handler_is_never_guessed_to_publish_on_kafka() {
+    let code = "from django.dispatch import receiver\n\
+                from django.db.models.signals import post_save\n\
+                from kafka import KafkaProducer\n\
+                \n\
+                producer = KafkaProducer()\n\
+                \n\
+                \n\
+                @receiver(post_save)\n\
+                def audit_bed(sender, **kw):\n\
+                \x20   pass\n\
+                \n\
+                \n\
+                def announce(x):\n\
+                \x20   producer.send('crate.shipped', x)\n";
+    let g = index(&[("/w/nursery/mixed.py", code)]);
+    let out = trace(&g, FlowEntry::Topic("post_save"), FlowDirection::Forward);
+    assert!(out.contains("1 entry site(s)"), "{out}");
+    assert!(!out.contains("crate.shipped"), "{out}");
+}
