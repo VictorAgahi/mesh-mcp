@@ -206,7 +206,7 @@ impl MarkdownFormatter {
         let forward = trace.direction == FlowDirection::Forward;
         let dir = if forward { "forward" } else { "reverse" };
         let total = trace.hops.len();
-        let target = Self::clamp_chars(&trace.target.replace('`', "'"), Self::NOTE_NAME_CHARS);
+        let target = Self::flow_target(trace, prefixes);
         // A page past the first says only where it is: bounds, notes and legend are on page 1.
         let later = offset > 0 && !trace.entries.is_empty();
         let mut out = format!("## Flow trace for `{target}` ({dir})\n");
@@ -749,6 +749,22 @@ impl MarkdownFormatter {
             }
         }
         out.join(", ")
+    }
+
+    /// The target as the page names it: the route of a route entry as the steps print it (with its
+    /// root's prefix) when every entry site spells it the same, else the target as asked.
+    pub(super) fn flow_target(trace: &FlowTrace, prefixes: &HttpPrefixes) -> String {
+        let shown: BTreeSet<String> = trace
+            .entries
+            .iter()
+            .filter(|_| trace.entry_kind == "route")
+            .filter_map(|n| mesh_core::routes::display_route(n, prefixes.text(n.repo_id)))
+            .collect();
+        let text = match shown.iter().next() {
+            Some(route) if shown.len() == 1 => route.clone(),
+            _ => trace.target.to_string(),
+        };
+        Self::clamp_chars(&text.replace('`', "'"), Self::NOTE_NAME_CHARS)
     }
 
     /// The sequences of a trace (not the hops of a same-file block): hops whose steps, confidences,

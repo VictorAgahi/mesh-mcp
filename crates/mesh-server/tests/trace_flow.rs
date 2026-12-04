@@ -1155,12 +1155,20 @@ async fn trace_flow_prints_routes_with_the_global_prefix() {
     // The forward trace of the route, asked with or without the prefix, prints the same step.
     for target in ["POST /items", "POST /api/items"] {
         let text = items_flow(&state, json!({ "target": target })).await;
-        // The entry line echoes the target as asked; the step is the prefixed route.
+        // The header, the entry line and the step all spell the route the same way.
+        assert!(
+            text.contains("## Flow trace for `POST /api/items` (forward)"),
+            "{target}\n{text}"
+        );
+        assert!(
+            text.contains("*Entry: route `POST /api/items`, 2 entry site(s)"),
+            "{target}\n{text}"
+        );
         assert!(
             text.contains("route `POST /api/items` at"),
             "{target}\n{text}"
         );
-        assert!(!text.contains("route `POST /items` at"), "{target}\n{text}");
+        assert!(!text.contains("`POST /items`"), "{target}\n{text}");
     }
     // Same spelling as `analyze_impact` for the same node.
     let impact = call(&state, "analyze_impact", json!({ "target": "POST /items" })).await;
@@ -1188,6 +1196,14 @@ async fn trace_flow_prints_routes_with_the_per_root_prefix() {
         assert!(!text.contains("route `POST /items`"), "{view}\n{text}");
         assert!(!text.contains(" = S"), "{view}\n{text}");
     }
+    // Entry sites that spell the route differently: the header keeps the target as asked.
+    let text = items_flow(&state, json!({ "target": "POST /items", "view": "places" })).await;
+    assert!(
+        text.contains("## Flow trace for `POST /items` (forward)"),
+        "{text}"
+    );
+    assert!(text.contains("route `POST /api/v1/items` at"), "{text}");
+    assert!(text.contains("route `POST /pkg/items` at"), "{text}");
     // An empty per-root prefix switches the workspace one off for that root.
     let (_dir, state) =
         prefixed_items("http_prefix = \"/pkg\"\n[workspace.http_prefixes]\n\"alpha\" = \"\"\n");

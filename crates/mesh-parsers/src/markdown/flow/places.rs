@@ -295,7 +295,7 @@ impl MarkdownFormatter {
         let forward = trace.direction == FlowDirection::Forward;
         let dir = if forward { "forward" } else { "reverse" };
         let total = trace.hops.len();
-        let target = Self::clamp_chars(&trace.target.replace('`', "'"), Self::NOTE_NAME_CHARS);
+        let target = Self::flow_target(trace, prefixes);
         let places = Self::flow_places(trace);
         let n = places.len();
         let later = offset > 0;
