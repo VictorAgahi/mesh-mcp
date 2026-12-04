@@ -224,3 +224,31 @@ ripen.delay(0)
         ]
     );
 }
+
+/// The owner of a publish inside a `basic_consume` callback is the function around it, never the
+/// consumed queue's node.
+#[test]
+fn the_owner_of_a_publish_in_a_consume_callback_is_the_function() {
+    let code = "import pika
+
+channel = pika.BlockingConnection(pika.ConnectionParameters(\"localhost\")).channel()
+
+
+def start():
+    channel.basic_consume(
+        queue=\"bales.in\",
+        on_message_callback=lambda ch, m, p, body: channel.basic_publish(
+            exchange=\"\", routing_key=\"bales.out\", body=body
+        ),
+    )
+";
+    let mut g = mesh_core::ContractGraph::new();
+    extract("/w/relay.py", code).apply(&mut g);
+    g.reconcile_edges();
+    let owners: Vec<(bool, String)> = g
+        .event_sites_in(&[Path::new("/w/relay.py")])
+        .into_iter()
+        .map(|s| (s.producer, s.owner.to_string()))
+        .collect();
+    assert!(owners.contains(&(true, "start".to_string())), "{owners:?}");
+}

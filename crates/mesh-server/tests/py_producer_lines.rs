@@ -163,3 +163,82 @@ def sort_crates(n):
         "{weigh:?}"
     );
 }
+
+/// A topic node named after a CONSUMED topic around a publish (a decorator pattern, a
+/// `basic_consume` call) is no publisher: `via` names the real function or class, as before.
+#[tokio::test]
+async fn a_consumed_topic_node_around_a_publish_is_never_the_publisher() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"dependencies":{"@nestjs/microservices":"10.0.0","@nestjs/common":"10.0.0","@nestjs/event-emitter":"2.0.0"}}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/greet.listener.ts"),
+        "import { Injectable } from '@nestjs/common';
+import { OnEvent, EventEmitter2 } from '@nestjs/event-emitter';
+
+@Injectable()
+export class GreetListener {
+  constructor(private readonly events: EventEmitter2) {}
+
+  @OnEvent('guest.arrived')
+  handleArrived(payload: any) {
+    this.events.emit('greeting.queued', payload);
+  }
+}
+",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/crates.controller.ts"),
+        "import { Controller, Inject } from '@nestjs/common';
+import { EventPattern, ClientKafka } from '@nestjs/microservices';
+
+@Controller()
+export class CratesController {
+  constructor(@Inject('K') private readonly client: ClientKafka) {}
+
+  @EventPattern('crate.opened')
+  async onOpened(data: any) {
+    this.client.emit('crate.billed', data);
+  }
+}
+",
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("svc")).unwrap();
+    std::fs::write(
+        root.join("svc/relay.py"),
+        "import pika
+
+channel = pika.BlockingConnection(pika.ConnectionParameters(\"localhost\")).channel()
+
+
+def start():
+    channel.basic_consume(
+        queue=\"bales.in\",
+        on_message_callback=lambda ch, m, p, body: channel.basic_publish(
+            exchange=\"\", routing_key=\"bales.out\", body=body
+        ),
+    )
+",
+    )
+    .unwrap();
+    let state = state_for(&root);
+    for (target, via) in [
+        ("greeting.queued", "handleArrived"),
+        ("crate.billed", "CratesController"),
+        ("bales.out", "start"),
+    ] {
+        let rows = producer_rows(&text(&state, "analyze_impact", json!({"target": target})).await);
+        assert_eq!(rows.len(), 1, "{target}: {rows:?}");
+        assert!(
+            rows[0].ends_with(&format!("| `{via}` |")),
+            "{target}: {rows:?}"
+        );
+    }
+}
