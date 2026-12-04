@@ -1,6 +1,7 @@
 use super::py_brokers::{self, Claim};
 use super::py_calls::bind_locals;
 use super::py_celery::CeleryGate;
+use super::py_views::DjangoViews;
 use mesh_core::member_consts::{
     constant_is_a_name, literal_is_credential, member_is_credential_named,
 };
@@ -236,6 +237,7 @@ impl PythonExtractor {
         let mut module_idx: Option<usize> = None;
         let brokers = py_brokers::scan(tree, content);
         let celery = CeleryGate::scan(tree, source_bytes);
+        let django = DjangoViews::scan(tree, source_bytes);
         let mut tags = BrokerTags::default();
         Self::visit_node(
             root,
@@ -253,6 +255,7 @@ impl PythonExtractor {
             &mut module_idx,
             &brokers,
             &celery,
+            &django,
             &mut tags,
             &mut relations.celery.sites,
             &Scope {
@@ -307,6 +310,7 @@ impl PythonExtractor {
         module_idx: &mut Option<usize>,
         brokers: &py_brokers::Scan,
         celery: &CeleryGate,
+        django: &DjangoViews,
         tags: &mut BrokerTags,
         waiting: &mut Vec<CelerySite>,
         locals: &Scope,
@@ -390,8 +394,10 @@ impl PythonExtractor {
                 let mut celery_task_name: Option<String> = None;
                 let mut pending_task = None;
                 let mut route: Option<(String, String)> = None;
+                let mut decorators: Vec<Node> = Vec::new();
                 // Check decorators (supporting multiple stacked decorators, e.g. @app.get + @login_required)
-                let mut check_decorator = |dec_node: Node| {
+                let mut check_decorator = |dec_node: Node<'t>| {
+                    decorators.push(dec_node);
                     if let Ok(dec_text) = dec_node.utf8_text(source) {
                         if celery.is_task_decorator(dec_node, source) {
                             kind = NodeKind::Queue;
@@ -437,6 +443,21 @@ impl PythonExtractor {
                     prev_opt = prev.prev_sibling();
                 }
 
+                // A Django / DRF view entry (py_views): only a def no other rule claimed.
+                let mut node_name = func_name.to_string();
+                let mut view_sig = None;
+                if kind == NodeKind::ServiceClass {
+                    if let Some((name, verbs)) = django.entry(node, source, func_name, &decorators)
+                    {
+                        kind = NodeKind::HttpEndpoint;
+                        view_sig = Some(format!(
+                            "{}{verbs} {name}",
+                            mesh_core::routes::DJANGO_VIEW_SIGNATURE
+                        ));
+                        node_name = name;
+                    }
+                }
+
                 let idx = nodes.len();
                 if let Some(task_name) = celery_task_name {
                     consumers.push((idx, CompactStr::new(task_name)));
@@ -463,14 +484,16 @@ impl PythonExtractor {
 
                 nodes.push(ContractNode {
                     id: 0,
-                    name: CompactStr::new(func_name),
+                    name: CompactStr::new(node_name),
                     kind,
                     file_path: file_path.clone(),
                     line_start: node.start_position().row + 1,
                     line_end: node.end_position().row + 1,
                     package: package_name.clone(),
                     repo_id,
-                    signature: Some(CompactStr::new(route_sig.unwrap_or(first_line))),
+                    signature: Some(CompactStr::new(
+                        route_sig.or(view_sig).unwrap_or(first_line),
+                    )),
                     docstring: None,
                 });
                 child_enclosing = Some(idx);
@@ -543,6 +566,7 @@ impl PythonExtractor {
                 module_idx,
                 brokers,
                 celery,
+                django,
                 tags,
                 waiting,
                 child_locals,

@@ -20,6 +20,7 @@ pub mod proto;
 mod py_brokers;
 mod py_calls;
 mod py_celery;
+mod py_views;
 pub mod python;
 pub mod ruby;
 pub mod rust_lang;

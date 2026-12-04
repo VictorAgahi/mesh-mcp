@@ -1,0 +1,187 @@
+//! 9.0 T104a: Django and DRF view methods are request entries. Hand-written Python with invented
+//! names; the entries carry `django-view VERB Name` (the path lives in `urls.py`, not read).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use mesh_core::{ContractGraph, FlowBounds, FlowDirection, FlowEntry, NodeKind};
+use mesh_parsers::{MarkdownFormatter, PolyglotIndexer};
+use std::path::{Path, PathBuf};
+
+const TASKS: &str = "\
+from celery import shared_task
+
+
+@shared_task
+def sow_seed(tray):
+    pass
+";
+
+const VIEWS: &str = "\
+from typing import Any
+from rest_framework import decorators
+from rest_framework.decorators import action, api_view
+from rest_framework.generics import GenericAPIView
+from rest_framework.viewsets import ModelViewSet
+from greenhouse.tasks import sow_seed
+
+
+class TrayViewSet(ModelViewSet[Tray]):
+    def create(self, request):
+        sow_seed.delay(request.data)
+
+    def get_queryset(self):
+        return []
+
+    @action(detail=True, methods=[\"post\"])
+    def water(self, request, pk=None):
+        pass
+
+    @decorators.action(detail=False)
+    def census(self, request):
+        pass
+
+    def perform_destroy(self, instance):
+        pass
+
+
+class BaseHarvestView(GenericAPIView[Any]):
+    pass
+
+
+class HarvestView(BaseHarvestView):
+    def post(self, request):
+        self.helper()
+
+    def list(self, request):
+        pass
+
+    def helper(self):
+        sow_seed.delay(1)
+
+
+@api_view([\"PUT\", \"PATCH\"])
+def prune_row(request):
+    pass
+
+
+@api_view
+def count_rows(request):
+    pass
+
+
+def plain_helper(request):
+    pass
+";
+
+const NO_IMPORT: &str = "\
+from pots.base import GenericView, GenericViewSet
+
+
+class PotView(GenericView):
+    def get(self, request):
+        pass
+
+
+class PotViewSet(GenericViewSet):
+    def create(self, request):
+        pass
+";
+
+fn index() -> ContractGraph {
+    let mut g = ContractGraph::new();
+    for (p, text) in [
+        ("/w/greenhouse/tasks.py", TASKS),
+        ("/w/greenhouse/views.py", VIEWS),
+        ("/w/pots/views.py", NO_IMPORT),
+    ] {
+        let fi = PolyglotIndexer::extract(Path::new(p), text, 0);
+        assert!(!fi.parse_failed, "{p} must parse");
+        fi.apply(&mut g);
+    }
+    g.reconcile_edges();
+    g
+}
+
+fn entries(g: &ContractGraph) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = g
+        .all_nodes()
+        .filter(|n| n.kind == NodeKind::HttpEndpoint)
+        .map(|n| {
+            (
+                n.name.to_string(),
+                n.signature.as_deref().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+fn trace(g: &ContractGraph, entry: FlowEntry, direction: FlowDirection) -> String {
+    let t = g.trace_flow(entry, direction, FlowBounds::default(), &|_| false);
+    MarkdownFormatter::format_flow_trace(&t, &[PathBuf::from("/w")], &Default::default(), 0, 0)
+}
+
+fn sig(name: &str, verbs: &str) -> (String, String) {
+    (name.to_string(), format!("django-view {verbs} {name}"))
+}
+
+#[test]
+fn the_view_methods_and_api_view_functions_are_the_only_entries() {
+    // Literal expectation: the decoys (`get_queryset`, `helper`, `list` on a plain APIView,
+    // `count_rows` bare is GET, `plain_helper`, the unimported `PotView`) are absent.
+    assert_eq!(
+        entries(&index()),
+        vec![
+            sig("HarvestView.post", "POST"),
+            sig("TrayViewSet.census", "GET"),
+            sig("TrayViewSet.create", "POST"),
+            sig("TrayViewSet.perform_destroy", "DELETE"),
+            sig("TrayViewSet.water", "POST"),
+            sig("count_rows", "GET"),
+            sig("prune_row", "PATCH,PUT"),
+        ]
+    );
+}
+
+#[test]
+fn a_view_entry_walks_to_its_produce_and_a_reverse_trace_starts_there() {
+    let g = index();
+    let fwd = trace(
+        &g,
+        FlowEntry::Handler("TrayViewSet.create"),
+        FlowDirection::Forward,
+    );
+    assert!(fwd.contains("produce `sow_seed`"), "{fwd}");
+    let rev = trace(&g, FlowEntry::Topic("sow_seed"), FlowDirection::Reverse);
+    // Entry through in-file inheritance (`HarvestView` -> `BaseHarvestView` -> `GenericAPIView`):
+    // the chain starts at its `post`, which reaches the publish through `self.helper()`.
+    assert!(rev.contains("called by `HarvestView.post`"), "{rev}");
+    assert!(rev.contains("route `HarvestView.post` at"), "{rev}");
+    assert!(rev.contains("-> Chain starts here."), "{rev}");
+    // `helper` is a plain method, not an entry. A publish written inside the entry itself has
+    // no route step yet (it is its own entry node until producers sit at the call line).
+    assert!(!rev.contains("route `HarvestView.helper`"), "{rev}");
+}
+
+#[test]
+fn a_file_without_the_import_has_no_entry() {
+    let g = index();
+    assert!(
+        g.all_nodes()
+            .filter(|n| n.file_path.ends_with("pots/views.py"))
+            .all(|n| n.kind != NodeKind::HttpEndpoint),
+        "{:?}",
+        entries(&g)
+    );
+}
+
+#[test]
+fn a_view_entry_is_never_a_route_match() {
+    // The signature does not start with a verb, so no `VERB /path` query can reach it.
+    for n in index()
+        .all_nodes()
+        .filter(|n| n.kind == NodeKind::HttpEndpoint)
+    {
+        assert!(mesh_core::routes::node_route(n).is_none(), "{}", n.name);
+    }
+}
