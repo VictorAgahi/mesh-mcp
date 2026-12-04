@@ -1,0 +1,1 @@
+- feat(calls): Python `Cls(..).m()` and `x = Cls(..); x.m()` (x bound once) resolve to `Cls.m` for a from-imported or same-file class; the local form is `heuristic`, `mod.Cls()` and a rebound name give no edge (SCHEMA_VERSION 55).

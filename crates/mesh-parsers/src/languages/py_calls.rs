@@ -379,13 +379,40 @@ pub fn extract(tree: &Tree, source: &[u8], receivers: &[String], gate: &ArgGate)
         .map(|c| c.name.clone())
         .collect();
 
+    // Classes a call `Cls(..)` may construct: a from-imported name (not stdlib) or a class of the
+    // file, capitalised. `mod.Cls()` is not read.
+    let ctor_types: HashSet<CompactStr> = b
+        .facts
+        .imports
+        .iter()
+        .filter(|i| i.exported != "*" && i.local.starts_with(char::is_uppercase) && !stdlib(i))
+        .map(|i| i.local.clone())
+        .chain(b.facts.types.iter().map(|t| t.name.clone()))
+        .filter(|n| n.starts_with(char::is_uppercase))
+        .collect();
     let mut shadows = Shadows::default();
+    // Per (caller, name): bindings seen so far and the class of the first, when it is `name = Cls(..)`.
+    // shortcut: a second binding after the call in document order is not seen, upgrade with Shadows.
+    let mut ctor_binds: HashMap<(u32, CompactStr), (u32, Option<CompactStr>)> = HashMap::new();
     collect_sites_with_args(
         &mut b,
         root,
         &mut |node, caller, fact| {
             if node.kind() != "call" {
-                bind_locals(node, source, &mut |name| shadows.bind(caller, name));
+                let built = (node.kind() == "assignment")
+                    .then(|| constructed_by(node, source, &ctor_types))
+                    .flatten();
+                bind_locals(node, source, &mut |name| {
+                    shadows.bind(caller, name);
+                    let e = ctor_binds
+                        .entry((caller, CompactStr::new(name)))
+                        .or_default();
+                    e.0 += 1;
+                    e.1 = built
+                        .as_ref()
+                        .filter(|(n, _)| e.0 == 1 && *n == name)
+                        .map(|(_, t)| t.clone());
+                });
                 return None;
             }
             let function = node.child_by_field_name("function")?;
@@ -422,8 +449,24 @@ pub fn extract(tree: &Tree, source: &[u8], receivers: &[String], gate: &ArgGate)
                                 // A local, parameter or from-imported object a dispatch rule names.
                                 Some((callee, CallReceiver::Local(CompactStr::new(name))))
                             } else {
-                                None
+                                // `x = Cls(..)` bound once in this callable.
+                                match ctor_binds.get(&(caller, CompactStr::new(name))) {
+                                    Some((1, Some(t))) => {
+                                        Some((callee, CallReceiver::ConstructedLocal(t.clone())))
+                                    }
+                                    _ => None,
+                                }
                             }
+                        }
+                        // `Cls(..).m()`.
+                        "call" => {
+                            let ctor = object.child_by_field_name("function")?;
+                            let t = text(ctor, source).filter(|t| {
+                                ctor.kind() == "identifier"
+                                    && ctor_types.contains(*t)
+                                    && !shadows.has(caller, t)
+                            })?;
+                            Some((callee, CallReceiver::Constructed(CompactStr::new(t))))
                         }
                         "attribute" => {
                             let base = object.child_by_field_name("object")?;
@@ -476,6 +519,26 @@ pub fn extract(tree: &Tree, source: &[u8], receivers: &[String], gate: &ArgGate)
     prune_unused(&mut b);
     b.facts.shrink_to_fit();
     b.facts
+}
+
+/// `name = Cls(..)` (also `name: T = Cls(..)`): the bound name and the constructed class, when `Cls`
+/// is one of `ctor_types`.
+fn constructed_by(
+    assign: Node,
+    source: &[u8],
+    ctor_types: &HashSet<CompactStr>,
+) -> Option<(String, CompactStr)> {
+    let left = assign
+        .child_by_field_name("left")
+        .filter(|l| l.kind() == "identifier")?;
+    let call = assign
+        .child_by_field_name("right")
+        .filter(|r| r.kind() == "call")?;
+    let ctor = call
+        .child_by_field_name("function")
+        .filter(|f| f.kind() == "identifier")?;
+    let ty = text(ctor, source).filter(|t| ctor_types.contains(*t))?;
+    Some((text(left, source)?.to_string(), CompactStr::new(ty)))
 }
 
 /// Calls `bind` with each name `node` binds locally: a parameter, an assignment or loop
