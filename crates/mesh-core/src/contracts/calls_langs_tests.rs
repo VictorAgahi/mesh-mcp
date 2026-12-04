@@ -654,6 +654,8 @@ fn call_facts_round_trip_through_compact_json() {
             site(1, "z", CallReceiver::ImportedSymbol, 3),
             site(1, "w", CallReceiver::SameModule, 4),
             site(1, "q", CallReceiver::Namespace("ns".into()), 5),
+            site(1, "c", CallReceiver::Constructed("Dep".into()), 6),
+            site(1, "l", CallReceiver::ConstructedLocal("Dep".into()), 7),
         ],
         injections: vec![inject("A", "dep", "Dep")],
         imports: vec![import("Dep", "pkg.dep")],
@@ -666,8 +668,10 @@ fn call_facts_round_trip_through_compact_json() {
     // Arrays, not field-name maps: the cache holds every file's record at once.
     assert!(json.contains(r#"[0,"y",1,"dep",2]"#), "{json}");
     assert!(json.contains(r#"["m","A",1,2]"#), "{json}");
+    assert!(json.contains(r#"[1,"c",8,"Dep",6]"#), "{json}");
+    assert!(json.contains(r#"[1,"l",9,"Dep",7]"#), "{json}");
     // A record of an unknown kind is an error, never a silent receiver.
-    assert!(serde_json::from_str::<CallFacts>(r#"{"call_sites":[[0,"x",9,"",1]]}"#).is_err());
+    assert!(serde_json::from_str::<CallFacts>(r#"{"call_sites":[[0,"x",10,"",1]]}"#).is_err());
 }
 
 // ---------------------------------------------------------------- hop and pair caps

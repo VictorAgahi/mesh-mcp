@@ -221,6 +221,7 @@ pub(super) fn prune_unused(b: &mut Builder) {
         .chain(b.facts.call_sites.iter().filter_map(|s| match &s.receiver {
             CallReceiver::Namespace(ns) => Some(ns.as_str()),
             CallReceiver::ImportedSymbol => Some(s.callee.as_str()),
+            CallReceiver::Constructed(t) | CallReceiver::ConstructedLocal(t) => Some(t.as_str()),
             _ => None,
         }))
         .collect();

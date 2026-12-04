@@ -27,6 +27,9 @@ Python records `CallReceiver::Local(name)` (`py_calls.rs`) only for a name that 
 ## Declared dispatch arguments (T95)
 Python and TypeScript read positional arguments only for call sites whose callee matches a `callee` rule (`ExtractConfig::call_arg_callees`, an `ArgGate`; `call_support::read_call_args`). A matching callee nothing else resolves is recorded as `CallReceiver::ArgOnly`. Only the method names derived by `mesh_core::arg_method_names` are stored (`CallFacts::call_args`), and a site is kept per distinct argument. A keyword or a spread at or before the position makes it unreadable (empty text). With no rule, extraction and the cache JSON are unchanged. Java, Go and C# record nothing.
 
+## Constructed receivers (T104b)
+Python records `CallReceiver::Constructed(Cls)` for `Cls(..).m()` and `CallReceiver::ConstructedLocal(Cls)` for `x.m()` where `x = Cls(..)` is the only binding of `x` in the whole callable (`py_calls.rs`: `bind_locals` plus imports, nested `def`/`class`, `global`/`nonlocal` and `match` captures; a binding after the call or a comprehension target cancels it, and a site shared by several variables goes if any is rebound). `Cls` is a capitalised from-imported (non-stdlib) name or a class of the file, and not shadowed in the caller; `mod.Cls()` is not read. The resolver (`calls.rs`, rule `constructed`) looks `Cls` up as a type and takes `find_method(Cls, m)`: its own or an inherited method, never a subclass override (no `dispatch`); the local form is capped at `heuristic`. `prune_unused` keeps the class import.
+
 ## Traps seen here
 - Decorator-only matches (`@task`) need an import or scope gate; a same-name local shadows the client.
 - Dynamic or placeholder topics go to the unresolved class: null name, never a guess.
