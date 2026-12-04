@@ -656,8 +656,8 @@ pub fn alternative_selects(alt: &str, path: &str) -> bool {
     if alt.contains('/') {
         return path.contains(alt);
     }
-    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    name.ends_with(alt)
+    // No `/` in `alt`, so a path suffix of its length lies inside the file name.
+    path.ends_with(alt)
 }
 
 /// Whether `path` is selected by any alternative of `file_pattern` (see [`alternative_selects`]).
