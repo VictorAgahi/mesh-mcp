@@ -157,14 +157,16 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    reason = "events table"
    ```
    **The `+` in `to`.** `BaseHook+.{caller}` means every transitive subclass of `BaseHook` (the base
-   itself excluded); `BaseHook.on_*` (no `+`) means only the class literally
-   named. Forget it and the trace shows the declared hop reaching the base method only, while the
-   subclass methods are never reached. Worked
-   example: `caller = "HookRegistry.*"` with `to = "BaseHook+.{caller}"` links `HookRegistry.order_closed`
-   to `MailHook.order_closed` and `SmsHook.order_closed` (a subclass of a subclass included), and
-   `to = "BaseHook.order_closed"` links it to `BaseHook.order_closed` alone. The `+` is read only in
-   the `caller` form (the fan-out); the receiver and argument forms reach the class they name, not its
-   subclasses, so when the receiver holds a base class add a fan-out rule behind it, as above.
+   itself excluded). It is read only in the `to` of a `caller` rule (the fan-out): with
+   `caller = "HookRegistry.*"` it links `HookRegistry.order_closed` to `MailHook.order_closed` and
+   `SmsHook.order_closed` (a subclass of a subclass included), the same method name in each. In a
+   receiver or argument rule a `+` makes the rule invalid (`mesh-mcp doctor` says it is not read).
+   Forget it, writing `to = "BaseHook.{caller}"`, and the rule compiles as the table form, which looks
+   for a method literally named `caller`: zero edges, and `doctor` lists the rule as matched nothing.
+   Naming a method instead (`to = "BaseHook.order_closed"`) is also the table form and reaches that
+   one class only: the hop lands on the base method, never on the subclass methods. The receiver and
+   argument forms reach the class they name, not its subclasses: when the receiver holds a base
+   class, add a fan-out rule behind it, as above.
    Prefer the `callee` + `arg` form whenever the code names the target in an argument. The table
    form over-approximates: it links every callable matching `caller` to every target, so a helper
    `fire_event(registry, Events.ORDER_PAID, order)` called from 25 places makes all 25 callers look
@@ -179,7 +181,9 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    a `*args` spread gives no edge and is counted ("call site(s) of a `callee` + `arg` rule name no
    target", in `trace_flow` and `mesh-mcp doctor`). The class and method come from your `to`, so the
    method names must match the lowercased constant (`ORDER_PAID` gives `order_paid`). A class name is looked up by name among the workspace classes of
-   the same language. Only a receiver rule marks homonym classes `ambiguous` (all kept); the fan-out
+   the same language. A method passed as a value is the same form: with `callee = "run_hook"`,
+   `arg = 1` and `to = "HookRegistry.{arg}"`, the call `run_hook(registry.on_paid, x)` makes its caller
+   reach `HookRegistry.on_paid` (the last segment of the dotted argument, lowercased). Only a receiver rule marks homonym classes `ambiguous` (all kept); the fan-out
    and table forms match classes by name and keep every class of that name without marking it. The
    fan-out and table forms have no call site, so their hops print without an `at <line>`. A receiver
    rule also reads a name imported out of a module (`from app.hooks import registry`), not only a
@@ -188,17 +192,23 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    missing") and in `mesh-mcp doctor`. Re-run
    `trace_flow` after each rule and keep the rule only if the new hops are real (read them).
    `mesh-mcp doctor` lists the rules, the ones it cannot read and the ones that matched nothing.
-   A callable a declared hop reaches is kept even when it publishes nothing: it shows as a leaf
+   A callable a declared hop reaches is kept even when it publishes nothing, as long as an entry
+   reaches the caller of that hop: it shows in forward traces as a leaf
    `[declared sink: <your reason>, publishes nothing statically resolved]` (the hop is the project's
-   claim, and "publishes nothing statically resolved" is not "does nothing"). Give it your own name
-   with a `sink` mark (step 7) when a label of the reason is not enough; the mark's label wins.
+   claim, and "publishes nothing statically resolved" is not "does nothing"). A rule whose callers no
+   entry reaches adds nothing to a trace. Give the leaf your own name with a `sink` mark (step 7) when
+   the reason is not enough; the mark's label wins. A leaf takes a `fan_out` slot like any callee: a
+   broad table rule with more targets than `fan_out` can push a publishing target out of a trace
+   (the trace says its fan-out bound was hit), so keep table globs narrow. A target that is also
+   marked `role = "entry"` and publishes nothing is not shown as a leaf (known limit).
    **What you cannot declare (yet).** Each of these has no form today; the symptom is what you will
    see, and what to do is the same every time: do not spend the budget on a rule that cannot match,
    say it in a comment above the rule you did write (or in `mesh-coverage.md`) and grep for the
    targets by hand.
-   - A method passed as a value (`run_hook(registry.on_paid, x)`, `bus.on("paid", self.handle)`): the
-     chain stops at the helper that receives it, with no hop to `on_paid`; the argument form reads
-     only a dotted identifier (or a list of them) given to its `callee`.
+   - A method passed as a value when the class is NOT fixed (`bus.on("paid", self.handle)` where
+     `self` is any of several classes), or whose name is camelCase (`registry.onPaid`: the argument
+     form lowercases the name, so `to` would look for `onpaid`): the chain stops at the helper that
+     receives it. With a fixed class and a snake_case name it IS expressible, see the argument form.
    - `cls.m()` and `super().m()` dispatch: the receiver is not a name a rule can state, so the hop
      from the caller to the subclass override is missing.
    - A callback table filled at runtime (`handlers.onMessage = ...; handlers[kind](msg)`): the
