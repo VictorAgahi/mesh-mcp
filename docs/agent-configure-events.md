@@ -85,8 +85,8 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
        after the `*` (`*.ts`, `*.{ts,tsx}`) is a true suffix; any other (`orders/`) is a substring
        of the absolute path. Still no `*` inside.
      - `[[coverage.ignore]]` takes the exact printed `path` and `line`, no pattern.
-     - `[[engines.calls.mark]]` has a real glob, `path`, relative to the root (`*` stays in one
-       directory, `**` crosses). Step 7.
+     - `[[engines.calls.mark]]` has a real glob, `path`, matched at any depth under the root (`src/*.ts`
+       also selects `other/src/a.ts`; `*` stays in one directory, `**` crosses). Step 7.
      - `[[engines.calls.dispatch]]` and `producer_calls` have no path selector: narrow them by the
        names they match (callee, receiver, class).
    - a queue reached through a handle, where the call site carries no name
@@ -219,7 +219,8 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    creates is printed `[declared: <your reason>]`, never `exact`, and counted in the footer
    ("N hop(s) through config-declared dispatch"). Four forms, each with a required `reason`.
    **Which forms work in which language.** The calls layer has facts for Python, TypeScript and
-   JavaScript, Java and Go files only, and not for test files or generated files. A C#, Rust, PHP
+   JavaScript, Java and Go files only, never for test files (nor for generated files in Python, Java
+   and Go). A C#, Rust, PHP
    or other file has none: a dispatch or mark rule matches nothing there (`mesh-mcp doctor` says
    so), nothing in this step can connect it, and `mesh-coverage.md` must say that chain is not
    expressible. A rule only links classes and callables of the same language.
@@ -227,7 +228,7 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    | form | Python | TypeScript, JavaScript | Java, Go |
    |---|---|---|---|
    | receiver (`receiver` + `to`) | yes | NO | NO |
-   | fan-out (`caller` + `Base+.{caller}`) | yes | yes | yes (heritage: Java `extends` / `implements`; Go embedded types and interface method sets) |
+   | fan-out (`caller` + `Base+.{caller}`) | yes | yes | yes (heritage: Java `extends` / `implements`; Go embedded types, and interface method sets only for an interface used as a struct field's type, at most 64 implementers) |
    | table (`caller` + `to`) | yes | yes | yes |
    | argument (`callee` + `arg`) | yes | yes | NO |
    | marks (step 7) | yes | yes | yes |
@@ -369,7 +370,7 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    role = "sink"
    label = "step"
    reason = "a workflow step is the effect, it publishes nothing"
-   path = "jobs/steps/**"        # glob on the path relative to its root; `*` stays in one directory, `**` crosses; comma lists and one level of braces
+   path = "jobs/steps/**"        # glob on the path, matched at any depth under the root; `*` stays in one directory, `**` crosses; comma lists and one level of braces
    method = "execute"
    ```
    `extends` also finds the subclasses of a base that lives OUTSIDE the workspace (a framework's
