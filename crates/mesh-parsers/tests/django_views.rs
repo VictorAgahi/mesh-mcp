@@ -43,11 +43,11 @@ class TrayViewSet(ModelViewSet[Tray]):
         pass
 
 
-class BaseHarvestView(GenericAPIView[Any]):
+class HarvestBase(GenericAPIView[Any]):
     pass
 
 
-class HarvestView(BaseHarvestView):
+class HarvestHandler(HarvestBase):
     def post(self, request):
         self.helper()
 
@@ -132,7 +132,7 @@ fn the_view_methods_and_api_view_functions_are_the_only_entries() {
     assert_eq!(
         entries(&index()),
         vec![
-            sig("HarvestView.post", "POST"),
+            sig("HarvestHandler.post", "POST"),
             sig("TrayViewSet.census", "GET"),
             sig("TrayViewSet.create", "POST"),
             sig("TrayViewSet.perform_destroy", "DELETE"),
@@ -153,14 +153,14 @@ fn a_view_entry_walks_to_its_produce_and_a_reverse_trace_starts_there() {
     );
     assert!(fwd.contains("produce `sow_seed`"), "{fwd}");
     let rev = trace(&g, FlowEntry::Topic("sow_seed"), FlowDirection::Reverse);
-    // Entry through in-file inheritance (`HarvestView` -> `BaseHarvestView` -> `GenericAPIView`):
+    // Entry through in-file inheritance (`HarvestHandler` -> `HarvestBase` -> `GenericAPIView`):
     // the chain starts at its `post`, which reaches the publish through `self.helper()`.
-    assert!(rev.contains("called by `HarvestView.post`"), "{rev}");
-    assert!(rev.contains("route `HarvestView.post` at"), "{rev}");
+    assert!(rev.contains("called by `HarvestHandler.post`"), "{rev}");
+    assert!(rev.contains("route `HarvestHandler.post` at"), "{rev}");
     assert!(rev.contains("-> Chain starts here."), "{rev}");
     // `helper` is a plain method, not an entry. A publish written inside the entry itself has
     // no route step yet (it is its own entry node until producers sit at the call line).
-    assert!(!rev.contains("route `HarvestView.helper`"), "{rev}");
+    assert!(!rev.contains("route `HarvestHandler.helper`"), "{rev}");
 }
 
 #[test]
