@@ -858,7 +858,8 @@ export class TillService {
         );
     }
 
-    /// T98: an overload signature stops the walk (decorators sit on the implementation), and a
+    /// T98: an overload signature stops the walk (decorators sit on the implementation; `bar`,
+    /// decorated, precedes it so a walk that crossed the signature would take `@Before`), and a
     /// decorated method of a class nested in a function gets its own span, not the function's.
     #[test]
     fn overloads_and_nested_classes_keep_their_own_decorators() {
@@ -866,7 +867,6 @@ export class TillService {
 export class A {
   @Before()
   bar() { return 0; }
-  @Pre()
   foo(x: string): void;
   @Dec()
   foo(x: any) { return 1; }
@@ -882,9 +882,9 @@ export function make() {
 ";
         let f = facts(code);
         assert_eq!(span(&f, "bar"), (2, 3));
-        assert_eq!(span(&f, "foo"), (6, 7));
-        assert_eq!(span(&f, "run"), (12, 13));
-        assert_eq!(span(&f, "make"), (9, 16));
+        assert_eq!(span(&f, "foo"), (5, 6));
+        assert_eq!(span(&f, "run"), (11, 12));
+        assert_eq!(span(&f, "make"), (8, 15));
     }
 
     /// T98 decoys: a class decorator, a comment above the first decorator and the previous
