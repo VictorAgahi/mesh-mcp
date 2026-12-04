@@ -263,7 +263,7 @@ fn a_caller_file_holding_arguments_removed_then_re_added_gives_the_full_layer() 
     let mut live = build_with(&r, &events());
     live.patch_files([Path::new(events()[0].path)]);
     live.reconcile_delta();
-    assert!(live.call_facts.get(&path(events()[0].path)).is_none());
+    assert!(!live.call_facts.contains_key(&path(events()[0].path)));
     let mut without = events();
     without.remove(0);
     assert_eq!(lines(&live), lines(&build_with(&r, &without)));
