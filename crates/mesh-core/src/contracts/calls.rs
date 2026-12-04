@@ -177,6 +177,12 @@ pub enum CallReceiver {
     /// the workspace): recorded for its argument in [`CallFacts::call_args`], it resolves to
     /// nothing by itself.
     ArgOnly,
+    /// `Cls(..).m()` (Python): the receiver is a fresh instance of the class `Cls`, a from-imported
+    /// or same-file class name; the callee is `m`, resolved on `Cls` like an injected field's type.
+    Constructed(CompactStr),
+    /// `x = Cls(..)` then `x.m()` with `x` bound once in the caller: [`Self::Constructed`] reached
+    /// through a local, never better than `heuristic` (a binding after the call is not seen).
+    ConstructedLocal(CompactStr),
 }
 
 /// One call site, inside a callable of the same file.
@@ -205,6 +211,8 @@ impl From<CallFact> for CallFactRepr {
             CallReceiver::InheritedField(f) => (5, f),
             CallReceiver::Local(n) => (6, n),
             CallReceiver::ArgOnly => (7, CompactStr::default()),
+            CallReceiver::Constructed(t) => (8, t),
+            CallReceiver::ConstructedLocal(t) => (9, t),
         };
         Self(c.caller, c.callee, kind, name, c.line)
     }
@@ -223,6 +231,8 @@ impl TryFrom<CallFactRepr> for CallFact {
             5 => CallReceiver::InheritedField(r.3),
             6 => CallReceiver::Local(r.3),
             7 => CallReceiver::ArgOnly,
+            8 => CallReceiver::Constructed(r.3),
+            9 => CallReceiver::ConstructedLocal(r.3),
             other => return Err(format!("unknown call receiver kind {other}")),
         };
         Ok(Self {
@@ -806,7 +816,7 @@ impl ContractGraph {
         let s = self.derived_calls.stats;
         if tracing::enabled!(target: "mesh::calls", tracing::Level::DEBUG) {
             let mut n = [0usize; 5];
-            let mut by_receiver = [0usize; 8];
+            let mut by_receiver = [0usize; 10];
             for f in self.call_facts.values() {
                 let c = &f.facts;
                 for site in &c.call_sites {
@@ -819,6 +829,8 @@ impl ContractGraph {
                         CallReceiver::InheritedField(_) => 5,
                         CallReceiver::Local(_) => 6,
                         CallReceiver::ArgOnly => 7,
+                        CallReceiver::Constructed(_) => 8,
+                        CallReceiver::ConstructedLocal(_) => 9,
                     }] += 1;
                 }
                 for (slot, len) in n.iter_mut().zip([
@@ -1953,6 +1965,23 @@ impl<'g> Deriver<'g> {
                     }
                 }
                 "namespace"
+            }
+            // The injected-field arm without the field lookup: the type is named at the call.
+            CallReceiver::Constructed(t) | CallReceiver::ConstructedLocal(t) => {
+                let local = matches!(site.receiver, CallReceiver::ConstructedLocal(_));
+                // `Cls(..)` builds exactly `Cls`: its own method or an inherited one, never a
+                // subclass override (`dispatch` would fan out from an abstract base).
+                for (ty, c) in self.resolve_type(file, t.as_str()) {
+                    if let Some(target) = self.find_method(ty, callee) {
+                        let c = if local && c == EdgeConfidence::Exact {
+                            EdgeConfidence::Heuristic
+                        } else {
+                            c
+                        };
+                        keep_strongest(&mut found, target, c);
+                    }
+                }
+                "constructed"
             }
             // Read only by argument-form dispatch rules (`calls/declared.rs`).
             CallReceiver::ArgOnly => "arg_only",
