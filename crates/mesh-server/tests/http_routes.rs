@@ -623,3 +623,26 @@ async fn trace_flow_gives_no_hint_when_a_prefix_is_configured() {
     assert!(text.contains("Entry: no match"), "{text}");
     assert!(!text.contains("exists"), "{text}");
 }
+
+#[tokio::test]
+async fn trace_flow_hint_lists_the_exact_route_first_and_counts_the_rest() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = dunce::canonicalize(dir.path()).expect("canonical");
+    let src = base.join("svc").join("src");
+    std::fs::create_dir_all(&src).expect("mkdir");
+    // Declared in file order a, b, c, d: only d is the exact route, a to c are wildcards.
+    for (file, route) in [("a", ":x"), ("b", ":y"), ("c", ":z"), ("d", "create")] {
+        std::fs::write(
+            src.join(format!("{file}.controller.ts")),
+            post_controller(&format!("C{file}"), "orders", route),
+        )
+        .expect("write");
+    }
+    let config =
+        Config::load_from_str("[workspace]\nname = \"tmp\"\nroots = [\"svc\"]\n").expect("config");
+    let state = build_state(config, &base, None);
+    let text = flow_text(&state, "POST /v1/orders/create").await;
+    assert!(text.contains("Entry: no match"), "{text}");
+    assert!(text.contains("`POST /orders/create`"), "{text}");
+    assert!(text.contains("and 1 more exists without"), "{text}");
+}

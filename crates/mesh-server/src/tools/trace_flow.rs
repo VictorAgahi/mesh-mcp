@@ -231,7 +231,7 @@ impl McpTool for TraceFlowTool {
         let offset = args.offset.unwrap_or(0) as usize;
         // What is appended after the page counts in its budget.
         let health = &snapshot.health;
-        let gaps: Vec<String> = [
+        let mut gaps: Vec<String> = [
             health.credential_gap_note(),
             health.site_cap_gap_note(),
             health.dispatch_gap_note(),
@@ -241,6 +241,8 @@ impl McpTool for TraceFlowTool {
         .flatten()
         .map(|note| format!("\n*{note}.*\n"))
         .collect();
+        // Counted with the gap notes, so the page budget includes it.
+        gaps.extend(prefix_hint.map(|hint| format!("\n*{hint}*\n")));
         let clash_note = if kind == EntryKind::Topic || kind == EntryKind::Auto {
             crate::tools::analyze_impact::literal_clash_note(graph, target)
         } else {
@@ -283,9 +285,6 @@ impl McpTool for TraceFlowTool {
             text.push_str(note);
         }
         text.push_str(unbound.unwrap_or_default());
-        if let Some(hint) = prefix_hint {
-            text.push_str(&format!("\n*{hint}*\n"));
-        }
         let text = if clash_note.is_some() {
             crate::tools::analyze_impact::with_literal_clash_note(text, graph, target)
         } else {
