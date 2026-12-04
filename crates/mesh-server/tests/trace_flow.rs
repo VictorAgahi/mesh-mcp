@@ -1661,6 +1661,11 @@ export class TillService {
     await this.writer.record(e);
   }
 
+  @OnSignal({ name: 'TillSettled' })
+  onTillSettled(e: unknown) {
+    return e;
+  }
+
   @OnSignal({ name: 'TillPinged' })
   ping = async (e: unknown) => {
     await this.writer.record(e);
@@ -1753,4 +1758,36 @@ async fn a_decorator_line_consumer_is_attached_to_its_handler() {
     let text = common::plain(&call(&state, "trace_flow", json!({ "target": "KioskBooted" })).await);
     assert!(text.contains("consume `KioskBooted`"), "{text}");
     assert!(!text.contains("in `Kiosk.run`"), "{text}");
+}
+
+/// 98b: the consumer row of `analyze_impact` names its handler, also when the handler reaches no
+/// publish (so it is not a kept callable), and stays `—` for a class-level decorator.
+#[tokio::test]
+async fn analyze_impact_names_the_handler_of_a_decorator_consumer() {
+    let (_dir, state) = signal_workspace(&[
+        ("signals.ts", SIGNALS),
+        ("till.service.ts", TILL),
+        ("ledger.writer.ts", LEDGER),
+    ]);
+    for (topic, handler) in [
+        ("TillOpened", "TillService.onTillOpened"),
+        ("TillSettled", "TillService.onTillSettled"),
+    ] {
+        let text = common::plain(&call(&state, "analyze_impact", json!({ "target": topic })).await);
+        let row = text
+            .lines()
+            .find(|l| l.contains("| consumer |"))
+            .unwrap_or_else(|| panic!("{topic}: no consumer row\n{text}"));
+        assert!(
+            row.contains(&format!("`{handler}`")),
+            "{topic}: {row}\n{text}"
+        );
+    }
+    let text =
+        common::plain(&call(&state, "analyze_impact", json!({ "target": "KioskBooted" })).await);
+    let row = text
+        .lines()
+        .find(|l| l.contains("| consumer |"))
+        .unwrap_or_else(|| panic!("no consumer row\n{text}"));
+    assert!(!row.contains("Kiosk.run"), "{row}");
 }

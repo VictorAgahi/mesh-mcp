@@ -589,6 +589,22 @@ impl ContractGraph {
             .min_by_key(|c| (c.line_end - c.line_start, c.line_start, c.id))
     }
 
+    /// `Owner.name` of the smallest callable the stored facts of `node`'s file place around
+    /// its line: names a handler that reaches no publish and so was not materialized.
+    pub fn fact_callable_name(&self, node: &ContractNode) -> Option<CompactStr> {
+        let line = u32::try_from(node.line_start).ok()?;
+        let facts = &self.call_facts.get(&node.file_path)?.facts;
+        let c = facts
+            .callables
+            .iter()
+            .filter(|c| c.line_start <= line && line <= c.line_end)
+            .min_by_key(|c| (c.line_end - c.line_start, c.line_start))?;
+        Some(match &c.owner {
+            Some(o) => CompactStr::new(format!("{o}.{}", c.name)),
+            None => c.name.clone(),
+        })
+    }
+
     /// Every materialized callable `node` (an entry or producer site) is anchored
     /// on: its [`Self::enclosing_callable`], then the methods of the struct a Go
     /// constructor builds when the site lies in that constructor. Sorted by id.

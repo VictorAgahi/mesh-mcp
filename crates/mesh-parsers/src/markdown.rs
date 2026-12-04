@@ -922,7 +922,10 @@ impl MarkdownFormatter {
                     crate::flow_graph::shown_topic_text(&graph.topic_display(k))
                 )),
                 (None, Some(v)) => Self::code_cell(&v.name),
-                (None, None) => "—".to_string(),
+                (None, None) => match &row.handler {
+                    Some(h) => Self::code_cell(h),
+                    None => "—".to_string(),
+                },
             };
             // The hub's spelling as written goes through the topic gate (a token-shaped name is masked).
             let shown_name = crate::flow_graph::shown_label(&graph.hub_display(row.node));
@@ -1310,6 +1313,7 @@ mod tests {
                     broker: None,
                     channel_named: false,
                     via_key: None,
+                    handler: None,
                 })
                 .collect(),
         }
