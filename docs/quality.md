@@ -1471,17 +1471,20 @@ signal and of a scheduled job, enqueue sites of a job, consumers of a signal), q
 One Sonnet session, guide only: coverage 100 % after ignores but 9.7 % raw (475 of 526 candidates ignored, 465 of them Angular
 front-end plumbing), 17 patterns, 3 dispatch rules, 4 entry marks.
 
-| task | rows | control | blind init | location recall init (post hoc) |
+| task | rows | control strict recall | blind init strict recall | location recall ctrl / init (post hoc) |
 | :-- | --: | --: | --: | --: |
-| T1 entry points enqueuing `consume_file` | 11 | 0.0 | 0.0 | 2/11 |
-| T2 downstream of the signal `document_consumption_finished` | 18 | 0.0 | 0.444 | 7/18 |
-| T3 enqueue sites ending as `consume_file` | 16 | 0.438 | 0.625 (noise 14.4 > 2 x 5.7) | 14/16 |
-| T4 consumers of `document_updated` | 3 | 0.0 | 0.0 | 0/3 |
-| T5 downstream of the scheduled `process_mail_accounts` | 30 | 0.0 | 0.0 | 0/30 |
-| T6 entry points of `bulk_update_documents` | 5 | 0.0 | 0.0 | 1/5 |
+| T1 entry points enqueuing `consume_file` | 11 | 0.0 | 0.0 | 2/11 / 2/11 |
+| T2 downstream of the signal `document_consumption_finished` | 18 | 0.0 | 0.444 | 0/18 / 7/18 |
+| T3 enqueue sites ending as `consume_file` | 16 | 0.438 | 0.625 (noise 14.4 > 2 x 5.7) | 2/16 / 14/16 |
+| T4 consumers of `document_updated` | 3 | 0.0 | 0.0 | 0/3 / 0/3 |
+| T5 downstream of the scheduled `process_mail_accounts` | 30 | 0.0 | 0.0 | 0/30 / 0/30 |
+| T6 entry points of `bulk_update_documents` | 5 | 0.0 | 0.0 | 1/5 / 1/5 |
 
 Pre-registered verdict: 0 of 6 pass (T3 reaches recall 0.625 but exceeds the noise bound), does not generalise (n = 1 system,
-n = 1 session). Post hoc reading, not part of the verdict: Django/DRF routes are not route entries (entry tasks need hand-written
-marks), Django signal receivers registered with `signal.connect(handler)` or `@receiver(...)` are not consumers, and the
-downstream walk from the scheduled mail job stops after one hop. The built-in Celery producers bind on the enclosing `def` line,
+n = 1 session). Post hoc reading, not part of the verdict (location hits in 3-36 KB outputs may include coincidences; no declared entry is
+printed in an entry task, so declared-entry precision is moot): Django/DRF routes are not route entries (entry tasks need
+hand-written marks); a signal receiver registered with `signal.connect(handler)` binds (through the agent's pattern) on the
+`.connect(...)` line, not on the handler's definition, so the walk ends there and the handlers' effects are unreachable, and
+`@receiver(...)` receivers are not consumers at all; the walk from the scheduled mail job stops at the job itself (its
+`Handler().method(...)` call is not resolved). The built-in Celery producers bind on the enclosing `def` line,
 so `mesh-mcp coverage` counts few of them as bound before any config.
