@@ -375,6 +375,13 @@ impl CallFacts {
     pub fn merge(&mut self, other: CallFacts) {
         let offset = self.callables.len() as u32;
         let site_offset = self.call_sites.len() as u32;
+        debug_assert!(
+            other
+                .call_args
+                .iter()
+                .all(|a| (a.0 as usize) < other.call_sites.len()),
+            "a call_args index must name a call site of the same file"
+        );
         self.call_args.extend(
             other
                 .call_args

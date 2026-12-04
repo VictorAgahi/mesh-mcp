@@ -208,9 +208,18 @@ fn a_caller_file_off_every_path_keeps_its_sites_a_plain_one_is_pruned() {
     let pruned = |p: &str| g.call_facts.get(&path(p)).map(|f| f.sites_pruned);
     assert_eq!(pruned("/w/app/jobs.py"), Some(false));
     assert_eq!(pruned("/w/app/plain.py"), Some(true));
-    // The pruned file lost its arguments with its sites.
-    let kept = |p: &str| g.call_facts.get(&path(p)).map(|f| f.facts.call_args.len());
-    assert_eq!(kept("/w/app/jobs.py"), Some(1));
+    // The kept file keeps its arguments with its sites.
+    let kept =
+        |g: &ContractGraph, p: &str| g.call_facts.get(&path(p)).map(|f| f.facts.call_args.len());
+    assert_eq!(kept(&g, "/w/app/jobs.py"), Some(1));
+    // Without a rule nothing keeps the file: pruned, its stale arguments go with its sites.
+    let g = build_with(&[], &files);
+    assert_eq!(pruned_in(&g, "/w/app/jobs.py"), Some(true));
+    assert_eq!(kept(&g, "/w/app/jobs.py"), Some(0));
+}
+
+fn pruned_in(g: &ContractGraph, p: &str) -> Option<bool> {
+    g.call_facts.get(&path(p)).map(|f| f.sites_pruned)
 }
 
 #[test]
@@ -242,6 +251,24 @@ fn a_delta_reload_gives_the_layer_of_a_full_build() {
     let original = events();
     live.patch_files([Path::new(original[1].path)]);
     refold(&mut live, &original[1]);
+    live.reconcile_delta();
+    assert_eq!(lines(&live), lines(&full));
+}
+
+#[test]
+fn a_caller_file_holding_arguments_removed_then_re_added_gives_the_full_layer() {
+    let r = rules();
+    let full = build_with(&r, &events());
+    assert!(!lines(&full).is_empty());
+    let mut live = build_with(&r, &events());
+    live.patch_files([Path::new(events()[0].path)]);
+    live.reconcile_delta();
+    assert!(live.call_facts.get(&path(events()[0].path)).is_none());
+    let mut without = events();
+    without.remove(0);
+    assert_eq!(lines(&live), lines(&build_with(&r, &without)));
+    assert_ne!(lines(&live), lines(&full));
+    refold(&mut live, &events()[0]);
     live.reconcile_delta();
     assert_eq!(lines(&live), lines(&full));
 }
