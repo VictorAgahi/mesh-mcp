@@ -65,3 +65,29 @@ Pass criterion, written before the code of the tickets it judges (patterns `topi
 - Pass: strict recall >= 0.5 on E4 and E6, >= 0.5 on the graphql+task rows of E1-E3 once entry marking exists (before it,
   the ceiling is the task rows: 6/37, 4/17, 4/24), and > 0 on E5; lines per mention at most 2x the control's (or <= 30 where the
   control has none); the share of rows reached only through config-declared edges is reported.
+
+## Amendment 2026-12-04 (post hoc, in-sample): follow pages; noise without the T89 section
+
+Made AFTER seeing run 2's misses, so it is post hoc. Two changes to `tool_check.py`:
+1. Every call follows the tool's own "More hops: repeat the same call with `offset: N`" hint, as an agent would, up to 20 pages.
+   All 16 missing E6 rows of run 2 were BOUND in the graph (producers in asset/stock-movement/tax-rate/product(-variant)
+   services, consumers in the search plugin); they were on pages 2+ of `trace_flow`, which the check never read.
+2. "Result lines per mention" leaves out the "Message-like calls the graph did not bind" blocks (T89 answer text, not results):
+   with them the control's E1 figure had drifted from 27 to 52.
+The control was re-run with the same binary under the amendment. No task, query list (`CALLS`/`ALT`) or expected row changed.
+
+Run 2, binary 63f9669 (p9/base after T90, T92 `topic`, T93 dispatch, guide leak fix), blind init agent from the starting config,
+results in `~/bench-results/eda/tool-check-63f9669-paged/`:
+
+| task | control strict | init2 strict | init2 lines per mention | pre-registered verdict |
+| :-- | --: | --: | --: | :-- |
+| E1 | 0.027 | 0.027 | 36 | fail (task-row ceiling 6/37 until entry marking) |
+| E2 | 0.059 | 0.059 | 7 | fail |
+| E3 | 0.083 | 0.083 | 11 | fail |
+| E4 | 0.0 | 0.0 | 21 | fail (the agent wrote no dispatch rule) |
+| E5 | 0.0 | 0.0 | 6 | fail |
+| E6 | 0.0 | **0.923** (24/26) | 67.1 | recall passes; noise FAILS the <= 30 bound (41 pages, 1,610 result lines, 224 KB read) |
+
+Reading: the config language now lets a blind agent bind vendure's EventBus chain end to end, but reaching the answer costs
+41 pages of trace_flow. Saleor and novu did not move: the agent spent its budget on coverage (13 runs, 694 ignores) and wrote no
+dispatch rule; saleor's mutations are not entries (T94). In-sample result: these systems informed the constructs.

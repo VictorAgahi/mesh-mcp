@@ -238,6 +238,28 @@ class ToolCheckEcho(unittest.TestCase):
         s = tool_check.score("E4", "*Entry: handler `order_fully_paid`, 2 entry site(s).*\n")
         self.assertEqual((s["mentioned"], s["strict_mentioned"], s["strict_expected"]), (1, 0, 17))
 
+    def test_pages_are_followed_until_no_hint(self):
+        import tool_check
+
+        class Fake:
+            def __init__(self):
+                self.calls = []
+
+            def call(self, name, args):
+                self.calls.append(args.get("offset", 0))
+                off = args.get("offset", 0)
+                return "page %d" % off + ("\n*More hops: repeat the same call with `offset: %d` for the next page.*" % (off + 5) if off < 10 else "")
+
+        f = Fake()
+        pages = tool_check.call_all_pages(f, "trace_flow", {"target": "x"})
+        self.assertEqual(f.calls, [0, 5, 10])
+        self.assertEqual(len(pages), 3)
+
+    def test_the_unbound_section_is_not_counted_as_result_lines(self):
+        import tool_check
+        out = "| 1 | INTERNAL | consumer | `trigger-handler` | `novu` |\nMessage-like calls the graph did not bind (2 in the files of this answer):\n- a.ts:1  x.publish(y);\n- a.ts:9  x.publish(z);\n\n"
+        self.assertEqual(tool_check.score("E5", out)["result_lines"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
