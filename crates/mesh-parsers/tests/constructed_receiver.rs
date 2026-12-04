@@ -352,7 +352,7 @@ fn only_a_capitalised_non_stdlib_class_is_constructed() {
 /// it was before `ConstructedLocal` existed); a sibling variable bound once keeps its class.
 #[test]
 fn a_rebound_local_keeps_its_declared_argument_and_a_sibling_keeps_its_class() {
-    let code = "from orchard.bus import Bus, Events, fire\n\n\ndef run():\n    d = Bus()\n    d.fire(1, Events.A)\n    x = Bus()\n    x.fire(2, Events.B)\n    fire(3, Events.C)\n    d = None\n";
+    let code = "from orchard.bus import Bus, Events, fire\n\n\ndef run():\n    d = Bus()\n    d.fire(1, Events.A)\n    x = Bus()\n    x.fire(2, Events.B)\n    fire(3, Events.C)\n    d = Bus()\n";
     let cfg = ExtractConfig {
         call_arg_callees: vec![("fire".to_string(), 2)],
         ..ExtractConfig::default()
