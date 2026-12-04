@@ -621,6 +621,10 @@ fn a_declared_target_that_publishes_nothing_is_kept_as_a_labelled_leaf() {
     let g = build_with(&both_rules(), &hooks());
     assert!(hops_from_handle(&g).iter().all(|(_, m)| m.is_none()));
     assert_eq!(hops_from_handle(&g).len(), 2);
+    assert!(g
+        .callable_nodes()
+        .iter()
+        .all(|c| g.call_mark(c.id).is_none()));
 }
 
 #[test]
