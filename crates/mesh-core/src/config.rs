@@ -1121,6 +1121,28 @@ mod tests {
         assert!(Config::load_from_str(&pattern).is_err());
     }
 
+    /// The agent guide prints the default exclude list (the key replaces it): what it prints is what
+    /// the code defaults to, so the guide cannot drift.
+    #[test]
+    fn the_guides_default_exclude_list_is_the_one_in_the_code() {
+        // The strings of the first `exclude_patterns = [ ... ]` block of a doc.
+        let printed = |doc: &str| -> Vec<String> {
+            let block = &doc[doc.find("exclude_patterns = [").expect("a block")..];
+            let block = &block[..block.find(']').expect("a closing bracket")];
+            block
+                .split('"')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_string)
+                .collect()
+        };
+        let events = include_str!("../../../docs/agent-configure-events.md");
+        assert_eq!(printed(events), default_exclude_patterns());
+        // The setup guide prints the default list followed by the operator's own entries.
+        let setup = printed(include_str!("../../../docs/agent-setup.md"));
+        assert!(default_exclude_patterns().iter().all(|p| setup.contains(p)));
+    }
+
     #[test]
     fn an_explicit_exclude_list_is_checked_for_the_secret_defaults() {
         let list = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
