@@ -403,7 +403,7 @@ async fn a_trace_flow_page_with_the_section_stays_within_the_page_budget() {
     let text = call(
         &state,
         "trace_flow",
-        json!({ "target": "order.created", "entry_kind": "topic", "direction": "reverse", "fan_out": 50 }),
+        json!({ "target": "order.created", "entry_kind": "topic", "direction": "reverse", "fan_out": 50, "view": "hops" }),
     )
     .await;
     assert!(text.contains("More hops"), "{text}");
@@ -413,7 +413,7 @@ async fn a_trace_flow_page_with_the_section_stays_within_the_page_budget() {
     let later = call(
         &state,
         "trace_flow",
-        json!({ "target": "order.created", "entry_kind": "topic", "direction": "reverse", "fan_out": 50, "offset": 5 }),
+        json!({ "target": "order.created", "entry_kind": "topic", "direction": "reverse", "fan_out": 50, "view": "hops", "offset": 5 }),
     )
     .await;
     assert!(later.contains("Hop"), "{later}");

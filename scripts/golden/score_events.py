@@ -869,7 +869,9 @@ def _trace_flow_args(chain, include_tests):
     # _filter_args, so this stays valid when the schema grows or shrinks.
     return {"target": chain["entry"]["value"], "event_depth": CHAIN_DEPTH,
             "entry_kind": chain["entry"].get("kind", "topic"),
-            "direction": chain.get("direction", "forward"), "include_tests": include_tests}
+            "direction": chain.get("direction", "forward"), "include_tests": include_tests,
+            # The chain steps are read from the hops, whatever the default view of a long reverse trace.
+            "view": "hops"}
 
 
 TOOL_ADAPTERS = {"analyze_impact": _impact_args, "trace_flow": _trace_flow_args}
