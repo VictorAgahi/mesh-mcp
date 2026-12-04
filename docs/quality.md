@@ -1461,3 +1461,30 @@ such handlers only in reverse traces and only for names its globs matched. Even 
 (T6: 1,038 result lines for 3 rows; analyze_impact at depth 5 over a 158-topic graph). Entry-point tasks fail outright: no
 route -> service -> enqueue call path was resolved and the agent declared no dispatch. The in-sample gains of run 4 (E2, E6) did
 not show up on this system.
+
+## 2026-12-04 second out-of-sample check: paperless-ngx, after T98-T103 (verdict: does not generalise)
+
+A 5th system none of the constructs was designed on: paperless-ngx (Python, Celery + Django signals, commit 1d0211b1, one root).
+Same protocol as immich: truth built blind by a separate agent (6 tasks, 83 rows: entry points of a job (x2), downstream of a
+signal and of a scheduled job, enqueue sites of a job, consumers of a signal), query list and pass bar written before any run
+(`~/bench-truth-ood5/paperless-ngx/PREREGISTRATION.md`, outside the repo with the truth). Binary 82484a0 (p9/base after T95-T103).
+One Sonnet session, guide only: coverage 100 % after ignores but 9.7 % raw (475 of 526 candidates ignored, 465 of them Angular
+front-end plumbing), 17 patterns, 3 dispatch rules, 4 entry marks.
+
+| task | rows | control strict recall | blind init strict recall | location recall ctrl / init (post hoc) |
+| :-- | --: | --: | --: | --: |
+| T1 entry points enqueuing `consume_file` | 11 | 0.0 | 0.0 | 2/11 / 2/11 |
+| T2 downstream of the signal `document_consumption_finished` | 18 | 0.0 | 0.444 | 0/18 / 7/18 |
+| T3 enqueue sites ending as `consume_file` | 16 | 0.438 | 0.625 (noise 14.4 > 2 x 5.7) | 2/16 / 14/16 |
+| T4 consumers of `document_updated` | 3 | 0.0 | 0.0 | 0/3 / 0/3 |
+| T5 downstream of the scheduled `process_mail_accounts` | 30 | 0.0 | 0.0 | 0/30 / 0/30 |
+| T6 entry points of `bulk_update_documents` | 5 | 0.0 | 0.0 | 1/5 / 1/5 |
+
+Pre-registered verdict: 0 of 6 pass (T3 reaches recall 0.625 but exceeds the noise bound), does not generalise (n = 1 system,
+n = 1 session). Post hoc reading, not part of the verdict (location hits in 3-36 KB outputs may include coincidences; no declared entry is
+printed in an entry task, so declared-entry precision is moot): Django/DRF routes are not route entries (entry tasks need
+hand-written marks); a signal receiver registered with `signal.connect(handler)` binds (through the agent's pattern) on the
+`.connect(...)` line, not on the handler's definition, so the walk ends there and the handlers' effects are unreachable, and
+`@receiver(...)` receivers are not consumers at all; the walk from the scheduled mail job stops at the job itself (its
+`Handler().method(...)` call is not resolved). The built-in Celery producers bind on the enclosing `def` line,
+so `mesh-mcp coverage` counts few of them as bound before any config.
