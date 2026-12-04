@@ -524,3 +524,56 @@ async fn a_declared_dispatch_place_is_labelled_and_counted() {
         assert!(!out.contains(banned), "says {banned}\n{out}");
     }
 }
+
+/// 9.0 T97: a declared dispatch target that publishes nothing is a labelled leaf, in the hop view
+/// and in the places view, and the label does not claim it does nothing.
+#[tokio::test]
+async fn a_declared_target_that_publishes_nothing_is_a_labelled_leaf_in_both_views() {
+    let files = [
+        (
+            "app/api.py",
+            "from fastapi import FastAPI\nfrom app.hooks.registry import get_registry\n\napp = FastAPI()\n\n\n\
+             @app.post(\"/orders/close\")\ndef handle(event):\n    registry = get_registry()\n    registry.order_closed(event)\n",
+        ),
+        (
+            "app/hooks/registry.py",
+            "class HookRegistry:\n    def order_closed(self, e):\n        for h in self.hooks:\n            getattr(h, \"order_closed\")(e)\n\n\ndef get_registry():\n    return HookRegistry()\n",
+        ),
+        ("app/hooks/base.py", "class BaseHook:\n    def order_closed(self, e):\n        pass\n"),
+        (
+            "app/hooks/mail.py",
+            "from app.hooks.base import BaseHook\n\n\nclass MailHook(BaseHook):\n    def order_closed(self, e):\n        return e\n",
+        ),
+    ];
+    let config = "[workspace]\nname = \"tmp\"\nroots = [\".\"]\n\
+         [[engines.calls.dispatch]]\nreceiver = \"registry\"\nto = \"HookRegistry.{callee}\"\n\
+         reason = \"handlers reach the hook registry through a local\"\n\
+         [[engines.calls.dispatch]]\ncaller = \"HookRegistry.*\"\nto = \"BaseHook+.{caller}\"\n\
+         reason = \"the registry runs every registered hook by name\"\n";
+    let (_dir, state) = workspace_state(&files, config);
+    let label = "[declared sink: the registry runs every registered hook by name, publishes nothing statically resolved]";
+    for view in ["hops", "places"] {
+        let out = call(
+            &state,
+            "trace_flow",
+            json!({"target": "handle", "view": view}),
+        )
+        .await;
+        let line = out
+            .lines()
+            .find(|l| l.contains("MailHook.order_closed"))
+            .unwrap_or_else(|| panic!("{view}: no declared leaf\n{out}"));
+        assert!(line.contains(label), "{view}: {line}\n{out}");
+        assert!(!line.contains("exact"), "{view}: {line}");
+        // The intermediate registry step is an ordinary declared hop, not a leaf.
+        assert!(
+            !out.lines()
+                .any(|l| l.contains("HookRegistry.order_closed") && l.contains("declared sink")),
+            "{view}\n{out}"
+        );
+    }
+    // Control: without the rules the same code declares and keeps nothing.
+    let (_dir, state) = workspace_state(&files, "[workspace]\nname = \"tmp\"\nroots = [\".\"]\n");
+    let out = call(&state, "trace_flow", json!({"target": "handle"})).await;
+    assert!(!out.contains("MailHook.order_closed"), "{out}");
+}

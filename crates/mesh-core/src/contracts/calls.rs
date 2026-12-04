@@ -2273,14 +2273,16 @@ impl<'g> Deriver<'g> {
         }
         // A declared dispatch target is kept as a path leaf, as if a `sink` mark selected it
         // (T97): the hop the project wrote must not vanish because the target publishes nothing.
+        // Only a declared edge whose caller an entry reaches counts (an edge from an unreached
+        // caller says nothing about this target); its rule, the first in configured order, labels it.
+        let fwd = reach(entries, &out_edges);
         let mut declared_target: BTreeMap<usize, usize> = BTreeMap::new();
         for e in &declared.edges {
-            if candidate[self.callable(e.caller).0] && candidate[self.callable(e.target).0] {
+            if fwd.contains(&e.caller) && candidate[self.callable(e.target).0] {
                 declared_target.entry(e.target).or_insert(e.rule);
             }
         }
         producers.extend(declared_target.keys().copied());
-        let fwd = reach(entries, &out_edges);
         let bwd = reach(producers, &in_edges);
         let kept: BTreeSet<usize> = fwd.intersection(&bwd).copied().collect();
         // Only a target with nothing kept past it is a leaf: one that goes on to a publish is

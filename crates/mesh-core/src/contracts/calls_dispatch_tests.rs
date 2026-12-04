@@ -689,3 +689,52 @@ fn a_delta_reload_keeps_the_declared_leaves_of_a_full_build() {
     live.reconcile_delta();
     assert_eq!(live.canonical_lines(), full.canonical_lines());
 }
+
+#[test]
+fn a_target_reached_by_an_ordinary_call_is_not_labelled_by_a_rule_from_an_unreached_caller() {
+    // `handle` (an entry) calls `Api.on_audit` through `self`; a table rule from `fire_x`, which
+    // no entry reaches, also targets it. The declared edge says nothing about this trace.
+    let api = |fire: bool| {
+        let mut sites = vec![site(0, "on_audit", CallReceiver::This, 5)];
+        if fire {
+            sites.push(site(0, "fire_x", CallReceiver::SameModule, 6));
+        }
+        spec(
+            "/w/app/api.py",
+            CallFacts {
+                callables: vec![
+                    callable(Some("Api"), "handle", 3, 7),
+                    callable(Some("Api"), "on_audit", 8, 9),
+                    callable(None, "fire_x", 11, 12),
+                ],
+                call_sites: sites,
+                types: vec![class("Api", TypeFactKind::Class, &[])],
+                ..CallFacts::default()
+            },
+            vec![(3, "orders")],
+            vec![],
+        )
+    };
+    let table = [rule(
+        None,
+        Some("fire_x"),
+        "Api.on_audit",
+        "an unreached table rule",
+    )];
+    let g = build_with(&table, &[api(false)]);
+    assert!(g
+        .callable_nodes()
+        .iter()
+        .all(|c| g.call_mark(c.id).is_none()));
+    assert!(hops_from_handle(&g).is_empty());
+    // Control: once an entry reaches `fire_x` the same rule labels the leaf.
+    let g = build_with(&table, &[api(true)]);
+    assert_eq!(
+        g.callable_nodes()
+            .iter()
+            .filter(|c| g.call_mark(c.id).is_some())
+            .map(|c| c.name.to_string())
+            .collect::<Vec<_>>(),
+        vec!["Api.on_audit"]
+    );
+}

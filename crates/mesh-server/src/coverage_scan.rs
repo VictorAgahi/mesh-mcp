@@ -459,7 +459,7 @@ pub(crate) struct ScanTally {
     pub(crate) not_scanned: usize,
     /// Edited since the index read them: their lines no longer match the graph's.
     pub(crate) changed: usize,
-    /// Absent from the index's files (a guard rejected them, or they are newer than the index):
+    /// Absent from the index's files (a line-length or binary guard rejected them, or they are newer than the index):
     /// not "changed", the index never held them.
     pub(crate) unread: usize,
     /// Candidate lines only a noise row matched (lifecycle names, rxjs), per root index: dropped,
@@ -865,7 +865,7 @@ pub struct WorkspaceScan {
     pub(crate) bound: Vec<bool>,
     /// Files edited since the index read them, left out: their lines no longer match the graph.
     pub(crate) changed_files: usize,
-    /// Files the index never read (size or line-length guard, or newer than the index), left out.
+    /// Files the index never read (line-length or binary guard, or newer than the index), left out.
     pub(crate) unread_files: usize,
     /// Candidate lines the noise rows dropped (lifecycle names, rxjs), over every root.
     pub(crate) noise_dropped: usize,
@@ -1059,7 +1059,7 @@ pub(crate) fn shown_line(line: &str) -> String {
 }
 
 /// What an answer says about the files the scan left out: `changed` differ in stat from what the
-/// index read, `unread` are absent from the index (a size or line-length guard, or created since).
+/// index read, `unread` are absent from the index (a line-length or binary guard, or created since).
 fn changed_note(changed: usize, unread: usize) -> String {
     let mut out = String::new();
     if changed > 0 {
@@ -1069,7 +1069,7 @@ fn changed_note(changed: usize, unread: usize) -> String {
     }
     if unread > 0 {
         out.push_str(&format!(
-            "\n*{unread} files the index did not read (size or line-length guard, or new since the last index) were not scanned.*\n"
+            "\n*{unread} files the index did not read (line-length or binary guard, or new since the last index) were not scanned.*\n"
         ));
     }
     out
@@ -1504,8 +1504,13 @@ mod unread_tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dunce::canonicalize(dir.path()).expect("canonical");
         let mut files = Vec::new();
-        for name in ["same.ts", "moved.ts", "never.ts"] {
-            std::fs::write(root.join(name), "export const x = 1;\n").expect("write");
+        for name in ["same.ts", "moved.ts", "never.ts", "long.ts"] {
+            let text = if name == "long.ts" {
+                format!("const s = '{}';\n", "a".repeat(2000))
+            } else {
+                "export const x = 1;\n".to_string()
+            };
+            std::fs::write(root.join(name), text).expect("write");
             files.push((0, root.join(name)));
         }
         let stat =
@@ -1526,7 +1531,9 @@ mod unread_tests {
             .1
         };
         let tally = scan(Some(&indexed));
-        assert_eq!((tally.changed, tally.unread), (1, 1));
+        assert_eq!((tally.changed, tally.unread), (1, 2));
+        // `never.ts` and the long-line file the index could not read are unread; neither is changed or over the cap.
+        assert_eq!((tally.changed, tally.unread, tally.not_scanned), (1, 2, 0));
         // Without index stats (the CLI) nothing is left out.
         let tally = scan(None);
         assert_eq!((tally.changed, tally.unread), (0, 0));
@@ -1541,7 +1548,7 @@ mod unread_tests {
         );
         assert_eq!(
             changed_note(0, 3),
-            "\n*3 files the index did not read (size or line-length guard, or new since the last index) were not scanned.*\n"
+            "\n*3 files the index did not read (line-length or binary guard, or new since the last index) were not scanned.*\n"
         );
         let both = changed_note(1, 1);
         assert!(
