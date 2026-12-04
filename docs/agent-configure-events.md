@@ -217,7 +217,7 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
    (`setGlobalPrefix('api')`) or a NestJS URI version (`enableVersioning({ type: VersioningType.URI
    })`, `/v1/...`) that the source never states. Set `http_prefix = "/v1"` (or `/api/v1`) under
    `[workspace]`, or one per root in `[workspace.http_prefixes]`: the route is then matched with or
-   without the prefix, and printed as declared. MeshMCP does not detect these from source; the
+   without the prefix, and printed with it. MeshMCP does not detect these from source; the
    hint is shown only while the root has no prefix configured. Do not
    stop at a number you have not re-measured after your last edit.
 6. **Connect the chains.** Sites bound is not a chain connected: run `trace_flow` from

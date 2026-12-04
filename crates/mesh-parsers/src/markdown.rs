@@ -1821,7 +1821,13 @@ mod tests {
         let mut pages = 0;
         loop {
             // 766 B: the longest tail `trace_flow` appends (two gap notes and the clash note).
-            let page = MarkdownFormatter::format_flow_trace(&trace, &roots, offset, 766);
+            let page = MarkdownFormatter::format_flow_trace(
+                &trace,
+                &roots,
+                &Default::default(),
+                offset,
+                766,
+            );
             assert!(page.len() + 766 <= 5000, "{}", page.len());
             seen.extend(
                 page.lines()
@@ -1849,7 +1855,8 @@ mod tests {
         let expected: Vec<String> = trace.hops.iter().map(|h| h.id.clone()).collect();
         assert_eq!(seen, expected, "every hop exactly once, in order");
         // Past the end: a clear note, no hop.
-        let past = MarkdownFormatter::format_flow_trace(&trace, &roots, 10_000, 0);
+        let past =
+            MarkdownFormatter::format_flow_trace(&trace, &roots, &Default::default(), 10_000, 0);
         assert!(past.contains("No hops at `offset: 10000`"), "{past}");
     }
 
@@ -1870,7 +1877,7 @@ mod tests {
         );
         assert_eq!(trace.hops.len(), MAX_FLOW_HOPS);
         let roots = vec![PathBuf::from("/w")];
-        let page = MarkdownFormatter::format_flow_trace(&trace, &roots, 0, 0);
+        let page = MarkdownFormatter::format_flow_trace(&trace, &roots, &Default::default(), 0, 0);
         assert!(page.contains("**Hop limit reached**"), "{page}");
         assert!(page.contains("Hops: 2000;"), "{page}");
     }
@@ -1899,7 +1906,7 @@ mod tests {
             FlowBounds::default(),
             &|_| false,
         );
-        let page = MarkdownFormatter::format_flow_trace(&trace, &[], 0, 0);
+        let page = MarkdownFormatter::format_flow_trace(&trace, &[], &Default::default(), 0, 0);
         assert!(page.contains("*Entry: no match."), "{page}");
         assert!(!page.contains("0 entry site(s)"), "{page}");
     }

@@ -103,7 +103,7 @@ fn trace(g: &ContractGraph) -> String {
         FlowBounds::default(),
         &|_| false,
     );
-    MarkdownFormatter::format_flow_trace(&t, &[PathBuf::from("/w")], 0, 0)
+    MarkdownFormatter::format_flow_trace(&t, &[PathBuf::from("/w")], &Default::default(), 0, 0)
 }
 
 #[test]
@@ -274,7 +274,14 @@ fn a_place_reached_by_a_resolved_and_a_declared_hop_keeps_the_declared_label() {
     resolved.id = "0".to_string();
     t.hops.insert(0, resolved);
     let roots = [PathBuf::from("/w")];
-    let text = MarkdownFormatter::format_flow_view(&t, &roots, 0, (0, 0), TraceView::Places);
+    let text = MarkdownFormatter::format_flow_view(
+        &t,
+        &roots,
+        &Default::default(),
+        0,
+        (0, 0),
+        TraceView::Places,
+    );
     let line = text
         .lines()
         .find(|l| l.starts_with("- `HookRegistry.order_closed`"))
@@ -308,7 +315,14 @@ fn a_places_view_of_a_trace_with_no_hop_says_so() {
     );
     t.hops.clear();
     let roots = [PathBuf::from("/w")];
-    let text = MarkdownFormatter::format_flow_view(&t, &roots, 0, (0, 0), TraceView::Places);
+    let text = MarkdownFormatter::format_flow_view(
+        &t,
+        &roots,
+        &Default::default(),
+        0,
+        (0, 0),
+        TraceView::Places,
+    );
     assert!(text.contains("*No places: the trace has no hop"), "{text}");
     assert!(!text.contains("offset below"), "{text}");
 }

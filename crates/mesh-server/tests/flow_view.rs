@@ -69,10 +69,19 @@ fn temp_workspace(files: &[(&str, &str)]) -> (tempfile::TempDir, Arc<AppState>) 
 
 /// `extra` is appended under `[engines.contracts]`.
 fn temp_workspace_with(files: &[(&str, &str)], extra: &str) -> (tempfile::TempDir, Arc<AppState>) {
+    temp_workspace_in(files, "", extra)
+}
+
+/// `workspace` is appended under `[workspace]` (ex: `http_prefix`), `extra` under `[engines.contracts]`.
+fn temp_workspace_in(
+    files: &[(&str, &str)],
+    workspace: &str,
+    extra: &str,
+) -> (tempfile::TempDir, Arc<AppState>) {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         dir.path().join("mesh-mcp.toml"),
-        format!("[workspace]\nname = \"t\"\nversion = \"1.0.0\"\nroots = [\".\"]\n\n[engines.contracts]\nenabled = true\n{extra}"),
+        format!("[workspace]\nname = \"t\"\nversion = \"1.0.0\"\nroots = [\".\"]\n{workspace}\n[engines.contracts]\nenabled = true\n{extra}"),
     )
     .expect("config");
     for (name, body) in files {
@@ -1468,4 +1477,26 @@ async fn a_declared_sink_is_drawn_with_its_mark() {
         );
         assert!(!text.contains("no publish found"), "{text}");
     }
+}
+
+/// The entry node and the table show the route with the configured `http_prefix`, like `analyze_impact`.
+#[tokio::test]
+async fn the_entry_route_is_shown_with_the_configured_prefix() {
+    let ctrl = "import { Controller, Post } from '@nestjs/common';\nimport { ClientKafka } from '@nestjs/microservices';\n\n@Controller('parcels')\nexport class ParcelController {\n  constructor(private readonly client: ClientKafka) {}\n\n  @Post('send')\n  send(dto: { id: string }) {\n    this.client.emit('parcel.sent', dto);\n  }\n}\n";
+    let files = [("src/parcel.controller.ts", ctrl)];
+    let (_dir, state) = temp_workspace_in(&files, "http_prefix = \"/api\"\n", "");
+    let text = call(&state, json!({ "event": "parcel.sent" })).await;
+    assert!(
+        text.contains("| entry | `POST /api/parcels/send` |"),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#"POST /api/parcels/send<br/>src/parcel.controller.ts:9"#),
+        "{text}"
+    );
+    // Negative control: without a prefix the route is the declared one.
+    let (_dir, state) = temp_workspace_in(&files, "", "");
+    let text = call(&state, json!({ "event": "parcel.sent" })).await;
+    assert!(text.contains("| entry | `POST /parcels/send` |"), "{text}");
+    assert!(!text.contains("/api"), "{text}");
 }

@@ -16,6 +16,7 @@
 mod places;
 
 use super::MarkdownFormatter;
+use mesh_core::routes::HttpPrefixes;
 use mesh_core::{
     ContractNode, EdgeConfidence, FlowDirection, FlowEnd, FlowHop, FlowLimit, FlowNext,
     FlowOutcome, FlowSite, FlowStep, FlowStepKind, FlowTrace, RepoId,
@@ -50,6 +51,8 @@ struct FlowGroups {
 /// Every file a trace names, numbered `F1..` in order of first use.
 struct FlowFiles<'a> {
     roots: &'a [PathBuf],
+    /// The HTTP prefix of each root: a route step is printed with it, like `analyze_impact`.
+    prefixes: &'a HttpPrefixes,
     /// Table line of each file, by tag number.
     lines: RefCell<Vec<String>>,
     index: RefCell<HashMap<(RepoId, PathBuf), usize>>,
@@ -60,9 +63,10 @@ struct FlowFiles<'a> {
 }
 
 impl<'a> FlowFiles<'a> {
-    fn new(roots: &'a [PathBuf]) -> Self {
+    fn new(roots: &'a [PathBuf], prefixes: &'a HttpPrefixes) -> Self {
         Self {
             roots,
+            prefixes,
             lines: RefCell::default(),
             index: RefCell::default(),
             used: RefCell::default(),
@@ -70,10 +74,10 @@ impl<'a> FlowFiles<'a> {
         }
     }
 
-    fn blank() -> FlowFiles<'static> {
+    fn blank(prefixes: &'a HttpPrefixes) -> Self {
         FlowFiles {
             blank: true,
-            ..FlowFiles::new(&[])
+            ..FlowFiles::new(&[], prefixes)
         }
     }
 
@@ -155,10 +159,11 @@ impl MarkdownFormatter {
     pub fn format_flow_trace(
         trace: &FlowTrace,
         roots: &[PathBuf],
+        prefixes: &HttpPrefixes,
         offset: usize,
         tail: usize,
     ) -> String {
-        Self::flow_hops_page(trace, roots, offset, tail).0
+        Self::flow_hops_page(trace, roots, prefixes, offset, tail).0
     }
 
     /// [`Self::format_flow_trace`] or the places view, as `view` says. `offset` counts hops in the
@@ -167,6 +172,7 @@ impl MarkdownFormatter {
     pub fn format_flow_view(
         trace: &FlowTrace,
         roots: &[PathBuf],
+        prefixes: &HttpPrefixes,
         offset: usize,
         (tail, fit_tail): (usize, usize),
         view: TraceView,
@@ -177,13 +183,14 @@ impl MarkdownFormatter {
             TraceView::Auto => {
                 trace.direction == FlowDirection::Reverse
                     && !trace.entries.is_empty()
-                    && Self::flow_hops_page(trace, roots, 0, fit_tail).1 < trace.hops.len()
+                    && Self::flow_hops_page(trace, roots, prefixes, 0, fit_tail).1
+                        < trace.hops.len()
             }
         };
         if places {
-            Self::flow_places_page(trace, roots, offset, tail)
+            Self::flow_places_page(trace, roots, prefixes, offset, tail)
         } else {
-            Self::format_flow_trace(trace, roots, offset, tail)
+            Self::format_flow_trace(trace, roots, prefixes, offset, tail)
         }
     }
 
@@ -192,13 +199,14 @@ impl MarkdownFormatter {
     fn flow_hops_page(
         trace: &FlowTrace,
         roots: &[PathBuf],
+        prefixes: &HttpPrefixes,
         offset: usize,
         tail: usize,
     ) -> (String, usize) {
         let forward = trace.direction == FlowDirection::Forward;
         let dir = if forward { "forward" } else { "reverse" };
         let total = trace.hops.len();
-        let target = Self::clamp_chars(&trace.target.replace('`', "'"), Self::NOTE_NAME_CHARS);
+        let target = Self::flow_target(trace, prefixes);
         // A page past the first says only where it is: bounds, notes and legend are on page 1.
         let later = offset > 0 && !trace.entries.is_empty();
         let mut out = format!("## Flow trace for `{target}` ({dir})\n");
@@ -212,12 +220,12 @@ impl MarkdownFormatter {
             ));
             return (out, total);
         }
-        let files = FlowFiles::new(roots);
+        let files = FlowFiles::new(roots, prefixes);
         // Numbers every file in trace order, so a tag is the same on every page.
         Self::flow_register(trace, &files);
         files.take_used();
         let groups = Self::flow_groups(trace);
-        let seqs = Self::flow_seqs(trace, &groups);
+        let seqs = Self::flow_seqs(trace, &groups, prefixes);
         let has_groups = !groups.members.is_empty();
         let has_copies = seqs.count.iter().any(|&n| n > 1);
         if later {
@@ -585,13 +593,14 @@ impl MarkdownFormatter {
                 };
                 let label = match kind {
                     FlowStepKind::Consume | FlowStepKind::Produce => topic,
-                    // shortcut: the route is shown without the root's configured
-                    // HTTP prefix (`[http] prefixes`); pass it in when a user asks.
                     FlowStepKind::Route => format!(
                         " {}",
                         Self::flow_name(
-                            &mesh_core::routes::display_route(step.node, None)
-                                .unwrap_or_else(|| step.node.name.to_string())
+                            &mesh_core::routes::display_route(
+                                step.node,
+                                files.prefixes.text(step.node.repo_id),
+                            )
+                            .unwrap_or_else(|| step.node.name.to_string())
                         )
                     ),
                     _ => format!(" {}", Self::flow_name(&step.node.name)),
@@ -742,10 +751,30 @@ impl MarkdownFormatter {
         out.join(", ")
     }
 
+    /// The target as the page names it: the route of a route entry as the steps print it when a
+    /// prefix applies to every entry site and they all spell it the same; else the target as asked
+    /// (also when `fan_out` cut entries, whose spelling is unknown).
+    pub(super) fn flow_target(trace: &FlowTrace, prefixes: &HttpPrefixes) -> String {
+        let mut shown = BTreeSet::new();
+        let mut prefixed = 0;
+        if trace.entry_kind == "route" && trace.entries_more == 0 {
+            for n in &trace.entries {
+                let with = mesh_core::routes::display_route(n, prefixes.text(n.repo_id));
+                prefixed += usize::from(with != mesh_core::routes::display_route(n, None));
+                shown.extend(with);
+            }
+        }
+        let text = match shown.iter().next() {
+            Some(route) if shown.len() == 1 && prefixed == trace.entries.len() => route.clone(),
+            _ => trace.target.to_string(),
+        };
+        Self::clamp_chars(&text.replace('`', "'"), Self::NOTE_NAME_CHARS)
+    }
+
     /// The sequences of a trace (not the hops of a same-file block): hops whose steps, confidences,
     /// end and same-file flag are the same, whatever their places and what follows them.
-    fn flow_seqs(trace: &FlowTrace, groups: &FlowGroups) -> FlowSeqs {
-        let blank = FlowFiles::blank();
+    fn flow_seqs(trace: &FlowTrace, groups: &FlowGroups, prefixes: &HttpPrefixes) -> FlowSeqs {
+        let blank = FlowFiles::blank(prefixes);
         let forward = trace.direction == FlowDirection::Forward;
         let mut keys: HashMap<String, usize> = HashMap::new();
         let mut count: Vec<usize> = Vec::new();

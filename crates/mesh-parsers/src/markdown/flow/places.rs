@@ -6,6 +6,7 @@
 //! the hops: nothing is walked again, and the bounds and notes of the hop view are kept.
 
 use super::{FlowFiles, MarkdownFormatter, FLOW_PAGE_BYTES};
+use mesh_core::routes::HttpPrefixes;
 use mesh_core::{
     EdgeConfidence, FlowDirection, FlowEnd, FlowOutcome, FlowStep, FlowStepKind, FlowTrace,
     MarkRole,
@@ -284,16 +285,17 @@ impl MarkdownFormatter {
     pub(super) fn flow_places_page(
         trace: &FlowTrace,
         roots: &[PathBuf],
+        prefixes: &HttpPrefixes,
         offset: usize,
         tail: usize,
     ) -> String {
         if trace.entries.is_empty() {
-            return Self::flow_hops_page(trace, roots, offset, tail).0;
+            return Self::flow_hops_page(trace, roots, prefixes, offset, tail).0;
         }
         let forward = trace.direction == FlowDirection::Forward;
         let dir = if forward { "forward" } else { "reverse" };
         let total = trace.hops.len();
-        let target = Self::clamp_chars(&trace.target.replace('`', "'"), Self::NOTE_NAME_CHARS);
+        let target = Self::flow_target(trace, prefixes);
         let places = Self::flow_places(trace);
         let n = places.len();
         let later = offset > 0;
@@ -309,7 +311,7 @@ impl MarkdownFormatter {
             out.push_str(&Self::flow_entry_line(trace, &target));
             out.push_str("*Places are `F<n>:<line>`, the files under `Files`. A place's confidence is the weakest of its occurrences (exact / heuristic / ambiguous); a chain is as strong as its weakest hop, which only the hops show. `already traced`: the topic was first reached at another hop.*\n");
         }
-        let files = FlowFiles::new(roots);
+        let files = FlowFiles::new(roots, prefixes);
         Self::flow_register(trace, &files);
         files.take_used();
         let notes = if offset == 0 {

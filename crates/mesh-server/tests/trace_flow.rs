@@ -462,10 +462,18 @@ async fn bounds_have_maxima_are_clamped_and_fail_cleanly() {
 /// `subscribe('queue', ['key', ...], handler)` consumer pattern, the shape of a project that talks to
 /// its broker through its own wrapper.
 fn rooted_workspace(roots: &[(&str, &[(&str, &str)])]) -> (tempfile::TempDir, Arc<AppState>) {
+    rooted_workspace_with(roots, "")
+}
+
+/// [`rooted_workspace`] with extra `[workspace]` keys (ex: `http_prefix`) written after `roots`.
+fn rooted_workspace_with(
+    roots: &[(&str, &[(&str, &str)])],
+    workspace: &str,
+) -> (tempfile::TempDir, Arc<AppState>) {
     let dir = tempfile::tempdir().expect("tempdir");
     let names: Vec<String> = roots.iter().map(|(r, _)| format!("\"{r}\"")).collect();
     let mut config = format!(
-        "[workspace]\nname = \"t\"\nversion = \"1.0.0\"\nroots = [{}]\n\n[engines.contracts]\nenabled = true\n",
+        "[workspace]\nname = \"t\"\nversion = \"1.0.0\"\nroots = [{}]\n{workspace}\n[engines.contracts]\nenabled = true\n",
         names.join(", ")
     );
     config.push_str(
@@ -1117,6 +1125,136 @@ async fn hops_that_differ_only_by_route_are_not_copies() {
     assert!(text.contains("route `POST /orders`"), "{text}");
     assert!(text.contains("route `POST /users`"), "{text}");
     assert!(!text.contains(" = S"), "{text}");
+}
+
+/// Two roots with the same `POST /items` controller, both publishing `audit.created`.
+fn prefixed_items(workspace: &str) -> (tempfile::TempDir, Arc<AppState>) {
+    let ctrl = "import { Controller, Post } from '@nestjs/common';\n@Controller('items')\nclass C {\n  @Post()\n  create() {\n    publish('audit.created', 1);\n  }\n}\n";
+    rooted_workspace_with(
+        &[
+            ("alpha", &[("ctrl.ts", ctrl)]),
+            ("beta", &[("ctrl.ts", ctrl)]),
+        ],
+        workspace,
+    )
+}
+
+async fn items_flow(state: &Arc<AppState>, args: Value) -> String {
+    common::plain(&call(state, "trace_flow", args).await)
+}
+
+/// The route of every hop is printed with the root's `http_prefix`, as `analyze_impact` prints it.
+#[tokio::test]
+async fn trace_flow_prints_routes_with_the_global_prefix() {
+    let (_dir, state) = prefixed_items("http_prefix = \"/api\"\n");
+    let rev = json!({ "target": "audit.created", "direction": "reverse", "view": "hops" });
+    let text = items_flow(&state, rev).await;
+    // Both roots read the same prefix, so their hops are one sequence.
+    assert!(text.contains("route `POST /api/items`"), "{text}");
+    assert!(!text.contains("route `POST /items`"), "{text}");
+    // The forward trace of the route, asked with or without the prefix, prints the same step.
+    for target in ["POST /items", "POST /api/items"] {
+        let text = items_flow(&state, json!({ "target": target })).await;
+        // The header, the entry line and the step all spell the route the same way.
+        assert!(
+            text.contains("## Flow trace for `POST /api/items` (forward)"),
+            "{target}\n{text}"
+        );
+        assert!(
+            text.contains("*Entry: route `POST /api/items`, 2 entry site(s)"),
+            "{target}\n{text}"
+        );
+        assert!(
+            text.contains("route `POST /api/items` at"),
+            "{target}\n{text}"
+        );
+        assert!(!text.contains("`POST /items`"), "{target}\n{text}");
+    }
+    // Same spelling as `analyze_impact` for the same node.
+    let impact = call(&state, "analyze_impact", json!({ "target": "POST /items" })).await;
+    assert!(impact.contains("POST /api/items"), "{impact}");
+}
+
+/// A per-root prefix applies to the routes of that root only, in the hops and in the places view.
+#[tokio::test]
+async fn trace_flow_prints_routes_with_the_per_root_prefix() {
+    let (_dir, state) = prefixed_items(
+        "http_prefix = \"/pkg\"\n[workspace.http_prefixes]\n\"alpha\" = \"/api/v1\"\n",
+    );
+    for view in ["hops", "places"] {
+        let text = items_flow(
+            &state,
+            json!({ "target": "audit.created", "direction": "reverse", "view": view }),
+        )
+        .await;
+        // Same class, method and topic in both roots: only the prefix tells the two apart.
+        assert!(
+            text.contains("route `POST /api/v1/items`"),
+            "{view}\n{text}"
+        );
+        assert!(text.contains("route `POST /pkg/items`"), "{view}\n{text}");
+        assert!(!text.contains("route `POST /items`"), "{view}\n{text}");
+        assert!(!text.contains(" = S"), "{view}\n{text}");
+    }
+    // Entry sites that spell the route differently: the header keeps the target as asked.
+    let text = items_flow(&state, json!({ "target": "POST /items", "view": "places" })).await;
+    assert!(
+        text.contains("## Flow trace for `POST /items` (forward)"),
+        "{text}"
+    );
+    assert!(text.contains("route `POST /api/v1/items` at"), "{text}");
+    assert!(text.contains("route `POST /pkg/items` at"), "{text}");
+    // An empty per-root prefix switches the workspace one off for that root.
+    let (_dir, state) =
+        prefixed_items("http_prefix = \"/pkg\"\n[workspace.http_prefixes]\n\"alpha\" = \"\"\n");
+    let args = json!({ "target": "audit.created", "direction": "reverse", "view": "places" });
+    let text = items_flow(&state, args).await;
+    assert!(text.contains("route `POST /items`"), "{text}");
+    assert!(text.contains("route `POST /pkg/items`"), "{text}");
+}
+
+/// No prefix applies: the header keeps the target as asked, even when the step spells the route
+/// differently (a value-matched `GET /orders/42` against the declared `GET /orders/:id`).
+#[tokio::test]
+async fn trace_flow_header_keeps_the_typed_target_when_no_prefix_applies() {
+    let ctrl = "import { Controller, Get } from '@nestjs/common';\n@Controller('orders')\nclass C {\n  @Get(':id')\n  show() {\n    publish('audit.read', 1);\n  }\n}\n";
+    let (_dir, state) = rooted_workspace(&[("alpha", &[("ctrl.ts", ctrl)])]);
+    for target in ["GET /orders/42", "get /orders/:id"] {
+        let text = items_flow(&state, json!({ "target": target })).await;
+        assert!(
+            text.contains(&format!("## Flow trace for `{target}` (forward)")),
+            "{target}\n{text}"
+        );
+        assert!(
+            text.contains("route `GET /orders/:id` at"),
+            "{target}\n{text}"
+        );
+    }
+}
+
+/// A `fan_out` that cuts entry sites leaves their spelling unknown: the header keeps the target.
+#[tokio::test]
+async fn trace_flow_header_keeps_the_typed_target_when_fan_out_cut_entries() {
+    let (_dir, state) = prefixed_items("http_prefix = \"/api\"\n");
+    let args = json!({ "target": "POST /items", "fan_out": 1 });
+    let text = items_flow(&state, args).await;
+    assert!(text.contains("+1 more not followed, fan_out"), "{text}");
+    assert!(
+        text.contains("## Flow trace for `POST /items` (forward)"),
+        "{text}"
+    );
+}
+
+/// Negative control: no prefix configured, the route is printed as declared.
+#[tokio::test]
+async fn trace_flow_without_a_prefix_prints_the_declared_route() {
+    let (_dir, state) = prefixed_items("");
+    for view in ["hops", "places"] {
+        let args = json!({ "target": "audit.created", "direction": "reverse", "view": view });
+        let text = items_flow(&state, args).await;
+        assert!(text.contains("route `POST /items`"), "{view}\n{text}");
+        assert!(!text.contains("/api"), "{view}\n{text}");
+    }
 }
 
 #[test]
