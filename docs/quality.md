@@ -1424,3 +1424,12 @@ Run 3 against the pre-registered bar: 1 of 6 passes (E5); E2 and E6 reach recall
 per mention 23 and 67), and only 9 of E2's 25 declared entry points are expected rows (table dispatch over-approximates); E1, E3,
 E4 fail. Event coverage (`mesh-mcp coverage`) was 95.9 % after ignores, 45.1 % raw, in both runs. The three
 systems informed the design of the constructs, so this is an in-sample result, not a generalisation claim.
+
+## 2026-12-04 blind agent init, run 4 (guide only), after T95-T97 (in-sample)
+
+Binary f0d0fae (T95 argument-keyed dispatch, T96 reverse "places" view by default past one page, T97 declared leaves and guide
+gaps). One Sonnet session from the starting config, guide only, no break kind named; n = 1. Strict recall (control / run 4):
+E1 0.027 / 0.027, E2 0.059 / 0.588, E3 0.083 / 0.417, E4 0.0 / 0.176, E5 0.0 / 0.0, E6 0.0 / 0.923. Result lines per mention
+for E2 2.6 (control 7) and E6 24.5 (bound 30); declared-entry precision E2 9/9, E3 8/8 (run 3: E2 9/25). Pre-registered bar:
+2 of 6 pass (E2, E6); E5 fails (global route prefix not modelled; worker-to-step link not declared). In-sample; details in
+`scripts/bench/agent-ab/tasks-eda-big/TOOL_CHECK.md`.

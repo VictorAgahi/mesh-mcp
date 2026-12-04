@@ -1,0 +1,1 @@
+- docs(quality): run 4 guide-only blind init after T95-T97: 2 of 6 tasks pass the pre-registered bar (E2, E6), declared-entry precision E2 9/9 (was 9/25).
