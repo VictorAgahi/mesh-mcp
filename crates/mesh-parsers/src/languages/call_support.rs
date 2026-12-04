@@ -12,6 +12,12 @@ use tree_sitter::Node;
 /// A call site: the callee name and how it is reached.
 pub(super) type Site = (CompactStr, CallReceiver);
 
+/// The arguments read at a call site: (position, method names), see [`read_call_args`].
+pub(super) type ReadArgs = Vec<(u8, CompactStr)>;
+
+/// Dedup key of a call site: (caller, callee, receiver, arguments read).
+pub(super) type SiteKey = (u32, CompactStr, CallReceiver, ReadArgs);
+
 /// Walks `root` in document order. For every node inside a recorded callable,
 /// `classify(node, caller, callable)` returns the call site the node is (the callee
 /// name and how it is reached) or `None`; it may also keep its own per-callable state
@@ -33,9 +39,9 @@ pub(super) fn collect_sites_with_args<'t>(
     b: &mut Builder,
     root: Node<'t>,
     classify: &mut dyn FnMut(Node<'t>, u32, &CallableFact) -> Option<Site>,
-    args: &mut dyn FnMut(Node<'t>, &str) -> Vec<(u8, CompactStr)>,
+    args: &mut dyn FnMut(Node<'t>, &str) -> ReadArgs,
 ) {
-    let mut seen: HashSet<(u32, CompactStr, CallReceiver, Vec<(u8, CompactStr)>)> = HashSet::new();
+    let mut seen: HashSet<SiteKey> = HashSet::new();
     let mut call_args: Vec<CallArg> = Vec::new();
     let mut sites: Vec<CallFact> = Vec::new();
     let mut capped = false;
@@ -129,7 +135,7 @@ pub(super) fn read_call_args(
     source: &[u8],
     callee: &str,
     unreliable: &[&str],
-) -> Vec<(u8, CompactStr)> {
+) -> ReadArgs {
     gate.positions(callee)
         .into_iter()
         .map(|pos| {

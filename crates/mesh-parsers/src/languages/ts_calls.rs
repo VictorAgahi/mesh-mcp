@@ -13,7 +13,7 @@
 //! Every walk is iterative (`TreeCursor`), every list is capped per file and a hit
 //! cap sets `CallFacts::capped` (counted in `IndexHealth`).
 
-use super::call_support::read_call_args;
+use super::call_support::{read_call_args, SiteKey};
 use mesh_core::{
     ArgGate, CallArg, CallFact, CallFacts, CallReceiver, CallableFact, CompactStr, ImportFact,
     InjectionFact, TypeFact, TypeFactKind,
@@ -591,8 +591,7 @@ impl Builder {
             .filter(|c| c.owner.is_none())
             .map(|c| c.name.as_str())
             .collect();
-        let mut seen: HashSet<(u32, CompactStr, CallReceiver, Vec<(u8, CompactStr)>)> =
-            HashSet::new();
+        let mut seen: HashSet<SiteKey> = HashSet::new();
         let mut call_args: Vec<CallArg> = Vec::new();
         let mut sites: Vec<CallFact> = Vec::new();
         let mut capped = false;

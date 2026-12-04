@@ -60,6 +60,9 @@
 //! and a file holding `Local` sites keeps its sites when off every path. Each edge is `heuristic`
 //! (`ambiguous` when a receiver rule meets homonym classes), never `exact`, and its metadata is
 //! `declared: <reason> L<line>`, the label `trace_flow` prints.
+//! An argument rule (9.0 T95, `callee` + `arg`) instead reads the argument the extractor recorded at
+//! each call site whose callee matches: the caller of that site reaches `Class.<m>`, `m` named by
+//! the argument (`CallFacts::call_args`), where a table rule links every caller to every target.
 //!
 //! Every walk is iterative with a visited set (cyclic injection, recursive calls).
 //! Callable ids are `CALLABLE_ID_BASE + k` in sorted (path, line, name) order and
@@ -166,9 +169,9 @@ pub enum CallReceiver {
     /// rules (and as a module function when `name` binds a workspace module).
     Local(CompactStr),
     /// A call whose callee matches an argument-form `[[engines.calls.dispatch]]` rule (`callee`
-    /// + `arg`) and that nothing else resolves (an unknown receiver, a callee defined outside
-    /// the workspace): recorded for its argument in [`CallFacts::call_args`], it resolves to nothing
-    /// by itself.
+    /// and `arg`) and that nothing else resolves (an unknown receiver, a callee defined outside
+    /// the workspace): recorded for its argument in [`CallFacts::call_args`], it resolves to
+    /// nothing by itself.
     ArgOnly,
 }
 

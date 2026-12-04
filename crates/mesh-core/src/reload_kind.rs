@@ -278,6 +278,29 @@ mod tests {
     }
 
     #[test]
+    fn a_change_to_an_argument_dispatch_rule_is_a_full_reload() {
+        let rule = |callee: &str, arg: u32| {
+            format!(
+                "{BASE}[[engines.calls.dispatch]]\ncallee = \"{callee}\"\narg = {arg}\n\
+                 to = \"Registry.{{arg}}\"\nreason = \"r\"\n"
+            )
+        };
+        assert_eq!(
+            plan(&rule("fire_*", 2), &rule("fire_*", 2)).kind,
+            ReloadKind::DisplayOnly
+        );
+        assert_eq!(
+            plan(&rule("fire_*", 2), &rule("fire_*", 3)).kind,
+            ReloadKind::Full
+        );
+        assert_eq!(
+            plan(&rule("fire_*", 2), &rule("emit_*", 2)).kind,
+            ReloadKind::Full
+        );
+        assert_eq!(plan(BASE, &rule("fire_*", 2)).kind, ReloadKind::Full);
+    }
+
+    #[test]
     fn display_and_policy_keys_never_reindex() {
         for new in [
             BASE.replace("/api", "/api/v2"),

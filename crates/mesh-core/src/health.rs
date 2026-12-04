@@ -172,6 +172,11 @@ pub struct IndexHealth {
     /// past the 64 rule limit): their declared calls are missing. Set after every reconcile.
     #[serde(default)]
     pub call_dispatch_ignored: usize,
+    /// Call sites of an argument-form `[[engines.calls.dispatch]]` rule whose argument names no
+    /// target (a variable, a string, a call, a keyword argument): their declared hops are missing.
+    /// Set after every reconcile.
+    #[serde(default)]
+    pub call_dispatch_arg_unresolved: usize,
     /// `[[engines.calls.mark]]` rules cut at their callable cap by the last derive: some declared
     /// entries or sinks are missing. Set after every reconcile.
     #[serde(default)]
@@ -380,6 +385,7 @@ impl IndexHealth {
         self.call_files_missing_sites = stats.missing_sites;
         self.call_dispatch_capped = stats.dispatch_capped;
         self.call_dispatch_ignored = stats.dispatch_ignored;
+        self.call_dispatch_arg_unresolved = stats.dispatch_arg_unresolved;
         self.call_mark_capped = stats.mark_capped;
         self.call_mark_ignored = stats.mark_ignored;
     }
@@ -470,6 +476,12 @@ impl IndexHealth {
                 "{} `[[engines.calls.dispatch]]` rule(s) are not read (invalid, or past the {} rule limit; see `mesh-mcp doctor`): their declared hops are missing",
                 self.call_dispatch_ignored,
                 crate::config::MAX_DISPATCH_RULES
+            ));
+        }
+        if self.call_dispatch_arg_unresolved > 0 {
+            parts.push(format!(
+                "{} call site(s) of a `callee` + `arg` dispatch rule name no target in that argument (not a dotted identifier or a list of them, or a keyword argument): their declared hops are missing",
+                self.call_dispatch_arg_unresolved
             ));
         }
         (!parts.is_empty()).then(|| parts.join("; "))
@@ -647,6 +659,7 @@ impl IndexHealth {
             || self.call_files_missing_sites > 0
             || self.call_dispatch_capped > 0
             || self.call_dispatch_ignored > 0
+            || self.call_dispatch_arg_unresolved > 0
             || self.call_mark_capped > 0
             || self.call_mark_ignored > 0
     }
@@ -885,6 +898,15 @@ impl IndexHealth {
                  see `mesh-mcp doctor`): their declared calls are missing",
                 self.call_dispatch_ignored,
                 crate::config::MAX_DISPATCH_RULES
+            );
+        }
+        if self.call_dispatch_arg_unresolved > 0 {
+            let _ = writeln!(
+                out,
+                "    {} call site(s) of a `callee` + `arg` dispatch rule name no target in that argument \
+                 (not a dotted identifier or a list of them, or a keyword argument): their declared calls \
+                 are missing",
+                self.call_dispatch_arg_unresolved
             );
         }
         if self.call_mark_capped > 0 {
@@ -1178,6 +1200,13 @@ mod tests {
             h.dispatch_gap_note().as_deref(),
             Some("3 `[[engines.calls.dispatch]]` rule(s) are not read (invalid, or past the 64 rule limit; see `mesh-mcp doctor`): their declared hops are missing")
         );
+        h.call_dispatch_ignored = 0;
+        h.call_dispatch_arg_unresolved = 4;
+        assert_eq!(
+            h.dispatch_gap_note().as_deref(),
+            Some("4 call site(s) of a `callee` + `arg` dispatch rule name no target in that argument (not a dotted identifier or a list of them, or a keyword argument): their declared hops are missing")
+        );
+        assert!(h.calls_truncated());
     }
 
     #[test]
