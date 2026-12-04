@@ -70,6 +70,15 @@ async fn analyze_impact_names_the_publishing_function_for_each_call() {
         rows[1].contains("`tasks.py:15` | exact | `queue_harvest` |"),
         "{out}"
     );
+    // A producer call-site node is no topic declaration: only the task's own node is a topic row.
+    let topics: Vec<&str> = out.lines().filter(|l| l.contains("| topic |")).collect();
+    assert!(topics.iter().any(|l| l.contains("`tasks.py:4`")), "{out}");
+    assert!(
+        topics
+            .iter()
+            .all(|l| !l.contains("`tasks.py:13`") && !l.contains("`tasks.py:15`")),
+        "{out}"
+    );
     // The consumer stays on the task function.
     assert!(
         out.lines()
