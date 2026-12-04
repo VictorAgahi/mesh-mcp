@@ -33,9 +33,10 @@ pub use anomalies::{
 pub use asyncapi::{ObservedChannel, ObservedEvents, ASYNCAPI_PACKAGE};
 pub use broker::{qualified_topic_key, split_qualified_topic_key, Broker};
 pub use calls::{
-    CallArg, CallFact, CallFacts, CallReceiver, CallStats, CallableFact, ImportFact, InjectionFact,
-    TypeFact, TypeFactKind, CALLABLE_ID_BASE, MAX_DECLARED_EDGES_PER_RULE, MAX_DERIVED_CALL_SITES,
-    MAX_MARKED_PER_RULE, MAX_STRUCTURAL_IMPLS, MAX_STRUCTURAL_PAIRS, MAX_TYPE_HOPS,
+    CallArg, CallFact, CallFacts, CallReceiver, CallStats, CallableFact, EntryRef, ImportFact,
+    InjectionFact, TypeFact, TypeFactKind, CALLABLE_ID_BASE, MAX_DECLARED_EDGES_PER_RULE,
+    MAX_DERIVED_CALL_SITES, MAX_MARKED_PER_RULE, MAX_STRUCTURAL_IMPLS, MAX_STRUCTURAL_PAIRS,
+    MAX_TYPE_HOPS,
 };
 pub use channels::{Channel, ChannelSite};
 pub use delta::ReconcileMode;

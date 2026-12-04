@@ -1382,8 +1382,13 @@ impl ContractGraph {
                 let via = (role == ImpactRole::Producer)
                     .then(|| self.enclosing_declaration(node))
                     .flatten();
+                // A site anchored by reference (`signal.connect(handler)`) is handled by the
+                // function the reference resolved to, never by the one that registers it.
                 let handler = (role == ImpactRole::Consumer)
                     .then(|| {
+                        if self.is_ref_anchored(node) {
+                            return self.site_callables(node).first().map(|c| c.name.clone());
+                        }
                         self.enclosing_callable(node)
                             .map(|c| c.name.clone())
                             .or_else(|| self.fact_callable_name(node))

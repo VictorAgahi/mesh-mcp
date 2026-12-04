@@ -253,6 +253,19 @@ impl TryFrom<CallFactRepr> for CallFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallArg(pub u32, pub u8, pub CompactStr);
 
+/// A call site that is no call of its callable but the registration of an entry on a function it
+/// names: `signal.connect(handler)` (Django). `line` is the line of the entry site node the
+/// registration produces (the `connect` token); `receiver` and `callee` say what `handler` is, and
+/// resolve like a call site's. [`CallReceiver::ArgOnly`] marks a handler nothing could name (a
+/// lambda, a method reference): the site is still anchored by reference, on nothing, never on the
+/// function that registers it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryRef {
+    pub line: u32,
+    pub callee: CompactStr,
+    pub receiver: CallReceiver,
+}
+
 /// A field of `class` holding a dependency of type `declared_type` (a constructor
 /// parameter property, an `inject(T)` field, a Spring constructor parameter, ...).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -348,6 +361,10 @@ pub struct CallFacts {
     /// Arguments read for argument-form dispatch rules, sorted by site. Empty without such a rule.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub call_args: Vec<CallArg>,
+    /// Entry sites anchored on a function they name instead of the one that contains them
+    /// (Django `signal.connect(handler)`), by line. Empty for every other language and shape.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_refs: Vec<EntryRef>,
     #[serde(default)]
     pub injections: Vec<InjectionFact>,
     #[serde(default)]
@@ -371,6 +388,7 @@ impl CallFacts {
         self.callables.shrink_to_fit();
         self.call_sites.shrink_to_fit();
         self.call_args.shrink_to_fit();
+        self.entry_refs.shrink_to_fit();
         self.injections.shrink_to_fit();
         self.imports.shrink_to_fit();
         self.types.shrink_to_fit();
@@ -398,6 +416,7 @@ impl CallFacts {
                 .into_iter()
                 .map(|a| CallArg(a.0 + site_offset, a.1, a.2)),
         );
+        self.entry_refs.extend(other.entry_refs);
         self.callables.extend(other.callables);
         self.call_sites
             .extend(other.call_sites.into_iter().map(|mut c| {
@@ -490,6 +509,10 @@ pub(super) struct DerivedCalls {
     /// Entry / producer site -> the materialized callables it is anchored on besides
     /// its enclosing one (Go: the methods of the struct a `NewT` constructor builds).
     pub(super) site_anchors: HashMap<NodeId, Vec<NodeId>>,
+    /// Entry sites anchored by an [`EntryRef`] (resolved or not), each with the weakest
+    /// confidence of what its reference resolved to: their only anchors are the callables in
+    /// `site_anchors`, never the callable that contains them.
+    pub(super) ref_sites: HashMap<NodeId, EdgeConfidence>,
     pub(super) stats: CallStats,
     /// Candidate files holding no call sites (pruned by an earlier derive), sorted.
     pub(super) missing_sites: Vec<FilePath>,
@@ -592,11 +615,38 @@ impl ContractGraph {
     /// method or function that handles or publishes. `None` when the node is on no
     /// resolved call path (or at module level).
     pub fn enclosing_callable(&self, node: &ContractNode) -> Option<&ContractNode> {
+        // A site anchored by reference (`signal.connect(handler)`) is no part of the function
+        // that registers it.
+        if self.derived_calls.ref_sites.contains_key(&node.id) {
+            return None;
+        }
         let ids = self.derived_calls.by_file.get(&node.file_path)?;
         ids.iter()
             .filter_map(|&k| self.derived_calls.callables.get(k as usize))
             .filter(|c| c.line_start <= node.line_start && node.line_start <= c.line_end)
             .min_by_key(|c| (c.line_end - c.line_start, c.line_start, c.id))
+    }
+
+    /// Whether `node` is an entry site anchored by an [`EntryRef`]: its callables are the ones the
+    /// reference resolved to (possibly none), and the facts' enclosing function is not its owner.
+    pub fn is_ref_anchored(&self, node: &ContractNode) -> bool {
+        self.derived_calls.ref_sites.contains_key(&node.id)
+    }
+
+    /// Whether the callable `x` is where the site `node` lives, not an inference: its enclosing
+    /// callable, or for a site anchored by reference one its reference resolved to exactly.
+    pub(super) fn owns_site(&self, node: &ContractNode, x: NodeId) -> bool {
+        match self.derived_calls.ref_sites.get(&node.id) {
+            Some(&c) => {
+                c == EdgeConfidence::Exact
+                    && self
+                        .derived_calls
+                        .site_anchors
+                        .get(&node.id)
+                        .is_some_and(|a| a.contains(&x))
+            }
+            None => self.enclosing_callable(node).is_some_and(|c| c.id == x),
+        }
     }
 
     /// `Owner.name` of the smallest callable the stored facts of `node`'s file place around
@@ -1890,11 +1940,11 @@ impl<'g> Deriver<'g> {
         &self,
         file: usize,
         owner: Option<&'g str>,
-        site: &'g CallFact,
+        callee: &'g str,
+        receiver: &'g CallReceiver,
     ) -> (Vec<(usize, EdgeConfidence)>, &'static str) {
-        let callee = site.callee.as_str();
         let mut found = BTreeMap::new();
-        let via = match &site.receiver {
+        let via = match receiver {
             CallReceiver::This => {
                 let class = owner.map(|o| (self.owner_file(file, o), o));
                 if let Some(t) = class.and_then(|c| self.find_method(c, callee)) {
@@ -1903,7 +1953,7 @@ impl<'g> Deriver<'g> {
                 "this"
             }
             CallReceiver::InjectedField(field) | CallReceiver::InheritedField(field) => {
-                let guessed = matches!(site.receiver, CallReceiver::InheritedField(_));
+                let guessed = matches!(receiver, CallReceiver::InheritedField(_));
                 let class = owner.map(|o| (self.owner_file(file, o), o));
                 if let Some((decl_file, t)) = class.and_then(|c| self.field_type(c, field)) {
                     for (ty, c) in self.resolve_type(decl_file, t) {
@@ -1962,7 +2012,7 @@ impl<'g> Deriver<'g> {
             }
             // The injected-field arm without the field lookup: the type is named at the call.
             CallReceiver::Constructed(t) | CallReceiver::ConstructedLocal(t) => {
-                let local = matches!(site.receiver, CallReceiver::ConstructedLocal(_));
+                let local = matches!(receiver, CallReceiver::ConstructedLocal(_));
                 // `Cls(..)` builds exactly `Cls`: its own method or an inherited one, never a
                 // subclass override (`dispatch` would fan out from an abstract base).
                 for (ty, c) in self.resolve_type(file, t.as_str()) {
@@ -2239,7 +2289,12 @@ impl<'g> Deriver<'g> {
                     continue;
                 };
                 let caller = self.offsets[i] + site.caller as usize;
-                let (targets, via) = self.resolve_site(i, caller_fact.owner.as_deref(), site);
+                let (targets, via) = self.resolve_site(
+                    i,
+                    caller_fact.owner.as_deref(),
+                    site.callee.as_str(),
+                    &site.receiver,
+                );
                 for (t, confidence) in targets {
                     pairs.push((caller, t, site.line, confidence, via, NO_RULE));
                 }
@@ -2278,12 +2333,35 @@ impl<'g> Deriver<'g> {
         // Sites anchored on methods other than their enclosing callable (a Go
         // constructor), for the chain engine: site node -> global callables.
         let mut site_methods: Vec<(NodeId, usize)> = Vec::new();
+        // Entry sites anchored by an `EntryRef`, resolved or not.
+        let mut ref_sites: HashMap<NodeId, EdgeConfidence> = HashMap::new();
         for i in (0..n).filter(|&i| candidate[i]) {
-            for (lines, set) in [
-                (&entry_lines[i], &mut entries),
-                (&producer_lines[i], &mut producers),
+            let (_, file_facts) = self.files[i];
+            let refs = &file_facts.facts.entry_refs;
+            for (lines, set, is_entry) in [
+                (&entry_lines[i], &mut entries, true),
+                (&producer_lines[i], &mut producers, false),
             ] {
                 for &(l, site) in lines {
+                    // `signal.connect(handler)`: the entry is the function `handler` names, never
+                    // the one that registers it (`ready()` would walk every handler connected
+                    // there). A handler nothing resolves anchors nothing.
+                    if is_entry && refs.iter().any(|r| r.line as usize == l) {
+                        let mut weakest = EdgeConfidence::Exact;
+                        for r in refs.iter().filter(|r| r.line as usize == l) {
+                            for (t, c) in
+                                self.resolve_site(i, None, r.callee.as_str(), &r.receiver).0
+                            {
+                                if confidence_rank(c) > confidence_rank(weakest) {
+                                    weakest = c;
+                                }
+                                set.insert(t);
+                                site_methods.push((site, t));
+                            }
+                        }
+                        ref_sites.insert(site, weakest);
+                        continue;
+                    }
                     if let Some(c) = self.enclosing(i, l) {
                         set.insert(c);
                         let methods = constructed
@@ -2464,6 +2542,7 @@ impl<'g> Deriver<'g> {
                 edges,
                 by_file,
                 site_anchors,
+                ref_sites,
                 stats,
                 missing_sites,
                 dispatch_hits: declared.hits,

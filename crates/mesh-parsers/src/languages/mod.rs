@@ -20,6 +20,7 @@ pub mod proto;
 mod py_brokers;
 mod py_calls;
 mod py_celery;
+mod py_signals;
 mod py_views;
 pub mod python;
 pub mod ruby;
@@ -1873,6 +1874,8 @@ impl PolyglotIndexer {
                     out.celery.repo_id = repo_id;
                     // Each producer call is its own node, at the line of the call (9.0 T104c).
                     python::apply_call_sites(relations.call_sites, &mut out);
+                    // Each `signal.connect(handler)` is a consumer site at its own line (T104d).
+                    python::apply_signal_consumers(&relations.connects, &mut out);
                     // RabbitMQ, Redis, NATS, SQS / SNS, Pub/Sub and the Kafka gaps, each under
                     // its own broker.
                     py_brokers::apply(relations.brokers, &mut out);

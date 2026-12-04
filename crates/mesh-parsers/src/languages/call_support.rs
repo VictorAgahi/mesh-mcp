@@ -224,6 +224,12 @@ pub(super) fn prune_unused(b: &mut Builder) {
             CallReceiver::Constructed(t) | CallReceiver::ConstructedLocal(t) => Some(t.as_str()),
             _ => None,
         }))
+        // A handler an entry registration names (`signal.connect(handler)`) is used too.
+        .chain(b.facts.entry_refs.iter().filter_map(|r| match &r.receiver {
+            CallReceiver::Namespace(ns) => Some(ns.as_str()),
+            CallReceiver::ImportedSymbol => Some(r.callee.as_str()),
+            _ => None,
+        }))
         .collect();
     let imports: Vec<_> = b
         .facts

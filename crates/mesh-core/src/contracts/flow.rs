@@ -800,8 +800,7 @@ impl ContractGraph {
         root: NodeId,
     ) -> FlowStep<'g> {
         let mut step = start.clone();
-        let own = s.kind == NodeKind::Callable && s.id == root
-            || self.enclosing_callable(s).is_some_and(|c| c.id == root);
+        let own = s.kind == NodeKind::Callable && s.id == root || self.owns_site(s, root);
         if !own {
             step.within = self.get_node(root).or(step.within);
             step.confidence = weakest(step.confidence, EdgeConfidence::Heuristic);
@@ -810,10 +809,10 @@ impl ContractGraph {
     }
 
     /// The confidence of a site reached in callable `x`: its own, capped at
-    /// `heuristic` when `x` does not enclose it (a Go constructor anchoring).
+    /// `heuristic` when `x` does not own it (a Go constructor anchoring).
     fn anchored_confidence(&self, site: &ContractNode, x: NodeId) -> EdgeConfidence {
         let own = self.topic_confidence(site.id);
-        if self.enclosing_callable(site).is_some_and(|c| c.id == x) {
+        if self.owns_site(site, x) {
             own
         } else {
             weakest(own, EdgeConfidence::Heuristic)
