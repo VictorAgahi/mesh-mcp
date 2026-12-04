@@ -27,6 +27,10 @@ use mesh_core::{ArgGate, CallFacts, CallReceiver, CompactStr, TypeFact, TypeFact
 use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Tree};
 
+/// Bindings of one name in one callable: how many, and the class and end byte of the assignment
+/// when the only one is `name = Cls(..)`.
+type Binds = (u32, Option<(CompactStr, usize)>);
+
 /// Annotations that name no workspace class.
 const BUILTIN_TYPES: &[&str] = &[
     "Any", "bool", "bytes", "Callable", "dict", "Dict", "float", "int", "List", "list", "None",
@@ -394,8 +398,7 @@ pub fn extract(tree: &Tree, source: &[u8], receivers: &[String], gate: &ArgGate)
     // `name = Cls(..)`, the class and the end byte of that assignment. A first walk counts them all
     // so that a binding after the call, a comprehension target or a nested import cancels the local
     // for every use (the second walk reads the final counts).
-    let mut ctor_binds: HashMap<(u32, CompactStr), (u32, Option<(CompactStr, usize)>)> =
-        HashMap::new();
+    let mut ctor_binds: HashMap<(u32, CompactStr), Binds> = HashMap::new();
     {
         let mut seen = Shadows::default();
         collect_sites(&mut b, root, &mut |node, caller, fact| {
