@@ -888,7 +888,11 @@ export async function pub() {
         json!({ "target": "kitchen.accepted" }),
     )
     .await;
-    assert_eq!(via_cells(&plain), vec!["`wildcard kitchen.*`"], "{plain}");
+    assert_eq!(
+        via_cells(&plain),
+        vec!["`wildcard kitchen.*`, in `sec`"],
+        "{plain}"
+    );
     let secret = call(
         &state,
         "analyze_impact",
