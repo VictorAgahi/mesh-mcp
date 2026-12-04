@@ -1404,9 +1404,11 @@ variable or a field; a constant-keyed producer against a literal-keyed consumer;
 ## 2026-12-04 blind agent init, runs 2 and 3, with the config-language tickets (in-sample)
 
 Binary d669d27 (p9/base after T90 coverage rules, T92 pattern `topic`, T93 `[[engines.calls.dispatch]]`, T94
-`[[engines.calls.mark]]`). Two blind Sonnet sessions on saleor + novu + vendure, knowing only `mesh-mcp agent-guide` (which names
-none of these systems, guarded by a test): run 2 configured event extraction from the starting config; run 3, starting from run 2's
-config, connected entry points to effects (7 dispatch rules, 9 mark rules, 2 patterns). Tool-alone check (`tasks-eda-big/
+`[[engines.calls.mark]]`). Two Sonnet sessions on saleor + novu + vendure that never saw the tasks, expected rows or truth: run 2
+knew only `mesh-mcp agent-guide` (which names none of these systems, guarded by a test) and configured event extraction from the
+starting config; run 3 started from run 2's config and connected entry points to effects (7 dispatch rules, 9 mark rules, 2
+patterns), with a brief that named the kinds of break to look for (mutations, CLI commands, workers as entries; local-receiver and
+registry dispatch; non-publishing worker steps), so run 3 is not a guide-only run. Each run is n = 1. Tool-alone check (`tasks-eda-big/
 tool_check.py`, amended to follow paging; details and the pre-registered criterion in `TOOL_CHECK.md`), strict recall:
 
 | task | control | run 2 (events) | run 3 (+ chains) |
@@ -1418,6 +1420,7 @@ tool_check.py`, amended to follow paging; details and the pre-registered criteri
 | E5 novu, POST /v1/events/trigger to delivery | 0.0 | 0.0 | 0.667 |
 | E6 vendure, feeders of update-search-index | 0.0 | 0.923 | 0.923 |
 
-Run 3 against the pre-registered bar: E5 passes; E2 and E6 reach recall >= 0.5 but exceed the noise bound (result lines per mention
-23 and 67); E1, E3, E4 fail. Event coverage (`mesh-mcp coverage`) was 95.9 % after ignores, 45.1 % raw, in both runs. The three
+Run 3 against the pre-registered bar: 1 of 6 passes (E5); E2 and E6 reach recall >= 0.5 but exceed the noise bound (result lines
+per mention 23 and 67), and only 9 of E2's 25 declared entry points are expected rows (table dispatch over-approximates); E1, E3,
+E4 fail. Event coverage (`mesh-mcp coverage`) was 95.9 % after ignores, 45.1 % raw, in both runs. The three
 systems informed the design of the constructs, so this is an in-sample result, not a generalisation claim.
