@@ -1343,3 +1343,193 @@ async fn a_folded_block_keeps_the_pointers_of_its_members() {
     assert!(!text.contains("1.1.2.2 (first"), "{text}");
     assert!(!text.contains("- 1.1.2.1 produce"), "{text}");
 }
+
+/// 40 routes reach one publish through the same three services: every hop repeats the services,
+/// the places view lists each once.
+fn many_entries_workspace() -> (tempfile::TempDir, Arc<AppState>) {
+    let mut svc = String::from("import { Injectable } from '@nestjs/common';\n");
+    svc.push_str("@Injectable()\nexport class LeafPublisher {\n  send() {\n    publish('audit.created', 1);\n  }\n}\n");
+    for (name, next, field) in [
+        ("LowerService", "LeafPublisher", "leaf"),
+        ("MiddleService", "LowerService", "lower"),
+        ("UpperService", "MiddleService", "middle"),
+    ] {
+        svc.push_str(&format!(
+            "@Injectable()\nexport class {name} {{\n  constructor(private readonly {field}: {next}) {{}}\n  run() {{\n    this.{field}.{}();\n  }}\n}}\n",
+            if next == "LeafPublisher" { "send" } else { "run" }
+        ));
+    }
+    let mut ctrl = String::from("import { Controller, Post } from '@nestjs/common';\nimport { UpperService } from './svc';\n");
+    for i in 0..40 {
+        ctrl.push_str(&format!(
+            "@Controller('route{i:02}')\nexport class EntryNumber{i:02} {{\n  constructor(private readonly upper: UpperService) {{}}\n  @Post()\n  create() {{\n    this.upper.run();\n  }}\n}}\n"
+        ));
+    }
+    rooted_workspace(&[("hub", &[("svc.ts", &svc), ("ctrl.ts", &ctrl)])])
+}
+
+/// Every page of a trace, following the `offset` its footer gives.
+async fn all_pages(state: &Arc<AppState>, mut args: Value) -> Vec<String> {
+    let mut pages = Vec::new();
+    let mut offset = 0u64;
+    loop {
+        args["offset"] = json!(offset);
+        let page = call(state, "trace_flow", args.clone()).await;
+        let next = page
+            .lines()
+            .find(|l| l.starts_with("*More hops: ") || l.starts_with("*More places: "))
+            .map(|l| {
+                let tail = l.split("`offset: ").nth(1).expect("offset in footer");
+                tail.split('`')
+                    .next()
+                    .expect("offset")
+                    .parse::<u64>()
+                    .expect("number")
+            });
+        pages.push(page);
+        match next {
+            Some(n) => {
+                assert!(n > offset, "the footer must advance: {n} after {offset}");
+                offset = n;
+            }
+            None => return pages,
+        }
+    }
+}
+
+/// The backticked names of the pages (steps, enclosing callables, topics), the one thing the two views
+/// must agree on.
+fn names(pages: &[String]) -> BTreeSet<String> {
+    pages
+        .iter()
+        .flat_map(|p| {
+            p.lines()
+                .filter(|l| !l.starts_with('*') && !l.starts_with("F"))
+        })
+        .flat_map(|l| l.split('`').skip(1).step_by(2).map(str::to_string))
+        .collect()
+}
+
+/// T96: a reverse trace of more than one page is printed as its distinct places, each once.
+#[tokio::test]
+async fn a_long_reverse_trace_defaults_to_the_places_view() {
+    let (_dir, state) = many_entries_workspace();
+    let base = json!({"target": "audit.created", "direction": "reverse", "fan_out": 50});
+    let places = all_pages(&state, base.clone()).await;
+    let mut hops_args = base.clone();
+    hops_args["view"] = json!("hops");
+    let hops = all_pages(&state, hops_args).await;
+    assert!(hops.len() > 1, "the fixture must need several hop pages");
+    let first = &places[0];
+    assert!(
+        first.contains("*Deduplicated view of 40 hops: each place is listed once"),
+        "{first}"
+    );
+    assert!(first.contains("`view: \"hops\"`"), "{first}");
+    assert!(!hops[0].contains("Deduplicated view"), "{}", hops[0]);
+    // The shared services are one line each, naming the hops they sit in.
+    let text = places.join("\n");
+    for service in [
+        "LeafPublisher.send",
+        "LowerService.run",
+        "MiddleService.run",
+        "UpperService.run",
+    ] {
+        let lines = text
+            .lines()
+            .filter(|l| l.starts_with("- ") && l.contains(&format!("`{service}`")))
+            .count();
+        assert_eq!(lines, 1, "{service}\n{text}");
+    }
+    assert!(
+        text.contains("- hop 1 (offset 0)")
+            && text.contains("hops 1, 2, 3, 4, 5, +35 more (first at offset 0)"),
+        "{text}"
+    );
+    // Every route, each once.
+    for i in 0..40 {
+        let route = format!("`POST /route{i:02}`");
+        assert_eq!(text.matches(&route).count(), 1, "{route}\n{text}");
+    }
+    // What the hops name, the places name, and the places take fewer bytes.
+    assert_eq!(names(&places), names(&hops));
+    let bytes = |pages: &[String]| pages.iter().map(String::len).sum::<usize>();
+    assert!(
+        bytes(&places) < bytes(&hops),
+        "{} vs {}",
+        bytes(&places),
+        bytes(&hops)
+    );
+    // The groups, the header lines and the first-page-only sections.
+    for group in [
+        "### Chain starts",
+        "### Publishers",
+        "### Intermediate callers",
+    ] {
+        assert!(text.contains(group), "{group}\n{text}");
+    }
+    assert!(
+        first.contains("Hops: 40; weakest chain confidence:"),
+        "{first}"
+    );
+    assert!(
+        first.contains("Message-like calls the graph did not bind"),
+        "{first}"
+    );
+    for later in &places[1..] {
+        assert!(
+            !later.contains("Message-like calls the graph did not bind"),
+            "{later}"
+        );
+        assert!(later.contains("### "), "{later}");
+    }
+    assert!(
+        places.len() > 1 && places[0].contains("*More places: repeat the same call with `offset: ")
+    );
+    // Past the end: said, not empty.
+    let past = call(
+        &state,
+        "trace_flow",
+        json!({"target": "audit.created", "direction": "reverse", "fan_out": 50, "offset": 500}),
+    )
+    .await;
+    assert!(past.contains("No places at `offset: 500`"), "{past}");
+}
+
+/// Negative control: a reverse trace that fits one page, and `view: hops`, keep the hop output.
+#[tokio::test]
+async fn a_short_reverse_trace_and_view_hops_keep_the_hop_output() {
+    let state = state_for("examples/eda/layered-ts");
+    let args = json!({"target": "stock.reserved", "direction": "reverse"});
+    let default = call(&state, "trace_flow", args.clone()).await;
+    let mut hops_args = args.clone();
+    hops_args["view"] = json!("hops");
+    assert_eq!(default, call(&state, "trace_flow", hops_args).await);
+    assert!(default.contains("### Hop 1 "), "{default}");
+    assert!(!default.contains("Deduplicated view"), "{default}");
+    // Forward is hops by default, whatever its length; `places` is available there too.
+    let (_dir, big) = many_entries_workspace();
+    let fwd = call(&big, "trace_flow", json!({"target": "POST /route00"})).await;
+    assert!(fwd.contains("### Hop 1 "), "{fwd}");
+    let forced = call(
+        &big,
+        "trace_flow",
+        json!({"target": "POST /route00", "view": "places"}),
+    )
+    .await;
+    assert!(forced.contains("*Deduplicated view of 1 hops"), "{forced}");
+    assert!(forced.contains("### Entry sites"), "{forced}");
+    assert!(forced.contains("### Intermediate callees"), "{forced}");
+    // Reverse and long, but asked for hops: today's output.
+    let long = call(
+        &big,
+        "trace_flow",
+        json!({"target": "audit.created", "direction": "reverse", "fan_out": 50, "view": "hops"}),
+    )
+    .await;
+    assert!(
+        long.contains("*Showing hops 1-")
+            && long.contains("*More hops: repeat the same call with `offset: "),
+        "{long}"
+    );
+}

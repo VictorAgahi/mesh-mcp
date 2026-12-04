@@ -9,6 +9,11 @@
 //! - one line per step, one line per hop of a copy, and each bound still says what it cut.
 //!
 //! Paging stays by hop (`offset` is a hop index); a page always holds at least one hop.
+//!
+//! A reverse trace of more than one page is printed as its distinct places instead (`places`
+//! child module), unless the caller asks for the hops.
+
+mod places;
 
 use super::MarkdownFormatter;
 use mesh_core::{
@@ -21,6 +26,15 @@ use std::path::{Path, PathBuf};
 
 /// Size of one `trace_flow` page in bytes: hops, notes and the text the tool adds after the page.
 pub const FLOW_PAGE_BYTES: usize = 5000;
+
+/// How `trace_flow` prints a trace: hop by hop, or as the distinct places the hops go through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TraceView {
+    /// Reverse: hops when the whole trace fits one page, else places. Forward: hops.
+    Auto,
+    Places,
+    Hops,
+}
 
 /// The groups [`MarkdownFormatter::flow_groups`] found in a trace.
 struct FlowGroups {
@@ -144,47 +158,58 @@ impl MarkdownFormatter {
         offset: usize,
         tail: usize,
     ) -> String {
+        Self::flow_hops_page(trace, roots, offset, tail).0
+    }
+
+    /// [`Self::format_flow_trace`] or the places view, as `view` says. `offset` counts hops in the
+    /// first, places in the second; the choice depends on the trace, never on the page asked.
+    pub fn format_flow_view(
+        trace: &FlowTrace,
+        roots: &[PathBuf],
+        offset: usize,
+        tail: usize,
+        view: TraceView,
+    ) -> String {
+        let places = match view {
+            TraceView::Places => true,
+            TraceView::Hops => false,
+            TraceView::Auto => {
+                trace.direction == FlowDirection::Reverse
+                    && !trace.entries.is_empty()
+                    && Self::flow_hops_page(trace, roots, 0, 0).1 < trace.hops.len()
+            }
+        };
+        if places {
+            Self::flow_places_page(trace, roots, offset, tail)
+        } else {
+            Self::format_flow_trace(trace, roots, offset, tail)
+        }
+    }
+
+    /// The page and the index of the first hop it does not print (the number of hops when the
+    /// page reaches the end).
+    fn flow_hops_page(
+        trace: &FlowTrace,
+        roots: &[PathBuf],
+        offset: usize,
+        tail: usize,
+    ) -> (String, usize) {
         let forward = trace.direction == FlowDirection::Forward;
         let dir = if forward { "forward" } else { "reverse" };
         let total = trace.hops.len();
-        let weakest = trace
-            .hops
-            .iter()
-            .map(|h| h.chain_confidence)
-            .max_by_key(|c| Self::flow_rank(*c))
-            .map_or("none", |c| c.label());
         let target = Self::clamp_chars(&trace.target.replace('`', "'"), Self::NOTE_NAME_CHARS);
         // A page past the first says only where it is: bounds, notes and legend are on page 1.
         let later = offset > 0 && !trace.entries.is_empty();
         let mut out = format!("## Flow trace for `{target}` ({dir})\n");
-        let more_entries = if trace.entries_more > 0 {
-            format!(" (+{} more not followed, fan_out)", trace.entries_more)
-        } else {
-            String::new()
-        };
-        let entry = if trace.entries.is_empty() {
-            "no match".to_string()
-        } else {
-            format!(
-                "{} `{target}`, {} entry site(s){more_entries}",
-                trace.entry_kind,
-                trace.entries.len(),
-            )
-        };
         if !later {
-            out.push_str(&format!(
-                "*Entry: {entry}. Bounds (clamped): event_depth {}, call_depth {}, fan_out {}. Hops: {total}; weakest chain confidence: {weakest}.*\n",
-                trace.bounds.event_depth,
-                trace.bounds.call_depth,
-                trace.bounds.fan_out,
-            ));
+            out.push_str(&Self::flow_entry_line(trace, &target));
         }
         if trace.entries.is_empty() {
             out.push_str(&format!(
                 "\n*No entry matched `{target}` across {} indexed workspace roots (0 matches). Pass an event or topic name, a route written `VERB /path`, or a handler as `Class.method`; a handler is found only on a resolved entry -> publish call path or by its exact declaration name.*\n",
                 roots.len()
             ));
-            return out;
+            return (out, total);
         }
         let files = FlowFiles::new(roots);
         // Numbers every file in trace order, so a tag is the same on every page.
@@ -217,7 +242,7 @@ impl MarkdownFormatter {
             out.push_str(&format!(
                 "\n*No hops at `offset: {offset}`: the trace has {total} hop(s); request an offset below {total}.*\n"
             ));
-            return Self::flow_with_table(out, &files, &head_used, "");
+            return (Self::flow_with_table(out, &files, &head_used, ""), total);
         }
         const FOOTER_UPPER_BOUND: usize = 160;
         let declared_steps = |hops: &[FlowHop]| {
@@ -318,7 +343,36 @@ impl MarkdownFormatter {
             String::new()
         };
         let body = format!("{body}{tail}{footer}");
-        Self::flow_with_table(out, &files, &used, &body)
+        (Self::flow_with_table(out, &files, &used, &body), end)
+    }
+
+    /// The entry, bounds and hop count of the first page.
+    fn flow_entry_line(trace: &FlowTrace, target: &str) -> String {
+        let weakest = trace
+            .hops
+            .iter()
+            .map(|h| h.chain_confidence)
+            .max_by_key(|c| Self::flow_rank(*c))
+            .map_or("none", |c| c.label());
+        let total = trace.hops.len();
+        let more_entries = if trace.entries_more > 0 {
+            format!(" (+{} more not followed, fan_out)", trace.entries_more)
+        } else {
+            String::new()
+        };
+        let entry = if trace.entries.is_empty() {
+            "no match".to_string()
+        } else {
+            format!(
+                "{} `{target}`, {} entry site(s){more_entries}",
+                trace.entry_kind,
+                trace.entries.len(),
+            )
+        };
+        format!(
+            "*Entry: {entry}. Bounds (clamped): event_depth {}, call_depth {}, fan_out {}. Hops: {total}; weakest chain confidence: {weakest}.*\n",
+            trace.bounds.event_depth, trace.bounds.call_depth, trace.bounds.fan_out,
+        )
     }
 
     /// `head`, the `Files` table of `ids`, then `body`.

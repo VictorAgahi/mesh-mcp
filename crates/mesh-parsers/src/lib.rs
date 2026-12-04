@@ -31,6 +31,6 @@ pub use languages::{
 };
 pub use markdown::{
     declaration_label, DependentsTarget, MarkdownFormatter, RouteImpactEntry, SearchPage,
-    SearchResult, MAX_OUTPUT_BYTES, NON_RESULT_RESERVE_BYTES,
+    SearchResult, TraceView, MAX_OUTPUT_BYTES, NON_RESULT_RESERVE_BYTES,
 };
 pub use topology::{Aggregate, Topology, TopologyOptions};
