@@ -390,7 +390,8 @@ graph, so it is a strong hint and not a proof: step 5 is how you check it.
 
 Limits you should know: the scan is a regex over source with comments and string contents
 blanked, for JavaScript, TypeScript, C#, Go, Rust, Java and Python only; `file_pattern` takes
-`*.ts`, one level of braces (`*.{ts,tsx}`) and comma lists (`*.ts,*.tsx`), whitespace trimmed,
+`*.ts`, one level of braces (`*.{ts,tsx}`) and comma lists (`*.ts,*.tsx`) and is a suffix or a path
+fragment, not a glob (step 4, "Scoping by file"), whitespace trimmed,
 empty alternatives dropped, nested braces refused at load; a candidate and a graph
 site can pair only when they are in the same file at most 3 lines apart, nearest first, so two
 message calls within 3 lines of each other compete for one site; test files, generated files and
