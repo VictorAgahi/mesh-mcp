@@ -183,7 +183,8 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// v53: a TypeScript callable's lines start at its first decorator (ticket 98).
 /// v54: one `file_pattern` matcher for every rule kind (ticket 102): `*.ts` is a file-name suffix, no longer a substring of the whole path, so a contract pattern no longer reads a `.py` file under `charts/`; a Celery task's explicit name is the `name=` keyword argument only.
 /// v55: Django and DRF view methods and `@api_view` functions are `HttpEndpoint` entries named `Class.method`, signature `django-view VERB Name` (ticket T104a); files with no `rest_framework` / `django.views` import are unchanged.
-const SCHEMA_VERSION: u8 = 55;
+/// v57 (56 is ticket T104b's): a Python producer (`.delay` / `.apply_async` on a Celery task, a Kafka-shaped `produce` / `send`) sits on its own node at the line of the method token, named after its topic (`Queue` for Celery, `EventStream` otherwise), instead of on the enclosing function (ticket T104c); `CelerySite` gained `line`.
+const SCHEMA_VERSION: u8 = 57;
 
 /// How long a cache statement waits for another connection's lock (other processes of the
 /// same workspace share the database) before failing with `SQLITE_BUSY`.

@@ -394,3 +394,45 @@ fn lifecycle_noise_is_dropped_counted_and_said_and_the_exclude_list_is_checked()
         "{stderr}"
     );
 }
+
+/// A Celery task and two publishes of it more than 3 lines under their function's def: with no
+/// configured pattern the built-in reader's producers sit on the call lines (9.0 T104c), so both
+/// candidates bind. At the def line they were out of the 3-line window and read as unbound.
+#[test]
+fn celery_producers_far_below_their_def_bind_with_no_config() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        dir.path().join("tasks.py"),
+        "from celery import shared_task
+
+@shared_task
+def ripen(n):
+    pass
+
+def queue_harvest(a):
+    a = 1
+    a = 2
+    a = 3
+    a = 4
+    a = 5
+    ripen.apply_async(args=[1])
+
+
+    ripen.delay(2)
+",
+    )
+    .expect("write");
+    let config = dir.path().join("mesh-mcp.toml");
+    std::fs::write(
+        &config,
+        "[workspace]\nname = \"coverage-test\"\nversion = \"0\"\nroots = [\".\"]\n",
+    )
+    .expect("write config");
+    let home = tempfile::tempdir().expect("home");
+    let out = run(home.path(), &config, &["--json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(report["candidates"], 2, "{report}");
+    assert_eq!(report["bound"], 2, "{report}");
+    assert_eq!(report["bound_exact"], 2, "{report}");
+    assert_eq!(report["unbound_total"], 0, "{report}");
+}

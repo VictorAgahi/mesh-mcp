@@ -1,0 +1,79 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+//! 9.0 T104c through the whole stack: a Python producer is a node at the call line, and the
+//! tools still name the function that publishes. Invented names.
+
+mod common;
+
+use mesh_core::{AppState, AuditLogger, BackgroundRescanEngine, Config};
+use mesh_server::tools::ToolRegistry;
+use serde_json::{json, Value};
+use std::path::Path;
+use std::sync::Arc;
+
+const TASKS: &str = "from celery import shared_task
+
+@shared_task
+def ripen(n):
+    pass
+
+def queue_harvest(a):
+    a = 1
+    a = 2
+    a = 3
+    a = 4
+    a = 5
+    ripen.apply_async(args=[1])
+
+    ripen.delay(2)
+";
+
+fn state_for(root: &Path) -> Arc<AppState> {
+    let cfg =
+        Config::load_from_str("[workspace]\nname = \"t\"\nversion = \"0\"\nroots = [\".\"]\n")
+            .expect("config");
+    let audit = Arc::new(AuditLogger::new_in_memory().expect("audit"));
+    let rescan = Arc::new(BackgroundRescanEngine::new().expect("rescan"));
+    let state = Arc::new(AppState::new(cfg, vec![root.to_path_buf()], audit, rescan));
+    let snap = mesh_server::WorkspaceIndexer::build_snapshot(
+        &state.config,
+        &state.allowed_roots,
+        None,
+        None,
+        None,
+    );
+    state.install_snapshot(snap);
+    state
+}
+
+async fn text(state: &Arc<AppState>, tool: &str, args: Value) -> String {
+    match ToolRegistry::call_tool(tool, args, state.clone()).await {
+        Ok(v) => common::plain(v["content"][0]["text"].as_str().unwrap_or("")),
+        Err(e) => format!("{e:?}"),
+    }
+}
+
+#[tokio::test]
+async fn analyze_impact_names_the_publishing_function_for_each_call() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    std::fs::write(root.join("tasks.py"), TASKS).unwrap();
+    let state = state_for(&root);
+    let out = text(&state, "analyze_impact", json!({"target": "ripen"})).await;
+    let rows: Vec<&str> = out.lines().filter(|l| l.contains("| producer |")).collect();
+    assert_eq!(rows.len(), 2, "{out}");
+    assert!(
+        rows[0].contains("`tasks.py:13` | exact | `queue_harvest` |"),
+        "{out}"
+    );
+    assert!(
+        rows[1].contains("`tasks.py:15` | exact | `queue_harvest` |"),
+        "{out}"
+    );
+    // The consumer stays on the task function.
+    assert!(
+        out.lines()
+            .any(|l| l.contains("| consumer |") && l.contains("`tasks.py:4`")),
+        "{out}"
+    );
+}

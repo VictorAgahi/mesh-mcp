@@ -158,9 +158,16 @@ fn a_view_entry_walks_to_its_produce_and_a_reverse_trace_starts_there() {
     assert!(rev.contains("called by `HarvestHandler.post`"), "{rev}");
     assert!(rev.contains("route `HarvestHandler.post` at"), "{rev}");
     assert!(rev.contains("-> Chain starts here."), "{rev}");
-    // `helper` is a plain method, not an entry. A publish written inside the entry itself has
-    // no route step yet (it is its own entry node until producers sit at the call line).
+    // `helper` is a plain method, not an entry.
     assert!(!rev.contains("route `HarvestHandler.helper`"), "{rev}");
+    // A publish written directly in the view method: the producer is its own node at the call
+    // line, so the entry (the method) is a different node and its route step is printed.
+    assert!(
+        rev.contains(
+            "1. produce `sow_seed` at F1:11, in `TrayViewSet.create` (F1:10) [exact]\n2. route `TrayViewSet.create` at F1:10 [exact]\n-> Chain starts here."
+        ),
+        "{rev}"
+    );
 }
 
 #[test]
