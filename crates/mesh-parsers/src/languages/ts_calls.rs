@@ -179,10 +179,38 @@ fn inject_call_type<'s>(value: Node, source: &'s [u8]) -> Option<&'s str> {
     text(first, source).and_then(bare_type_name)
 }
 
+/// 1-based first line of a declaration including its decorators. A method's decorators
+/// are preceding siblings, a field's are children. Comments between decorators are
+/// skipped; any other sibling stops the walk (so overloads and members never take
+/// each other's decorators), and a comment above the first decorator is not included.
+fn decorated_start(decl: Node) -> u32 {
+    let mut row = decl.start_position().row;
+    let mut cursor = decl.walk();
+    for d in decl.children(&mut cursor) {
+        if d.kind() == "decorator" {
+            row = row.min(d.start_position().row);
+        }
+    }
+    let mut prev = decl.prev_named_sibling();
+    while let Some(p) = prev {
+        match p.kind() {
+            "decorator" => row = row.min(p.start_position().row),
+            "comment" => {}
+            _ => break,
+        }
+        prev = p.prev_named_sibling();
+    }
+    row as u32 + 1
+}
+
 pub(super) struct Builder {
     pub(super) facts: CallFacts,
     /// Start byte of each recorded callable's node -> its index.
     pub(super) callable_at: HashMap<usize, u32>,
+    /// First line of each callable's span (its first decorator when it has one),
+    /// parallel to `facts.callables`. Copied into the facts only after the site walk:
+    /// that walk opens a caller scope on a node whose own start row equals the fact's.
+    span_start: Vec<u32>,
 }
 
 impl Builder {
@@ -190,6 +218,7 @@ impl Builder {
         Self {
             facts: CallFacts::default(),
             callable_at: HashMap::new(),
+            span_start: Vec::new(),
         }
     }
 
@@ -210,6 +239,17 @@ impl Builder {
     /// Records the callable declared by `node`; its index, or `None` when the name is
     /// empty, the node was recorded already or the per-file cap was hit.
     pub(super) fn callable(&mut self, node: Node, name: &str, owner: Option<&str>) -> Option<u32> {
+        self.callable_from(node, node, name, owner)
+    }
+
+    /// Like `callable`, with the span starting at the first decorator of `decl`.
+    fn callable_from(
+        &mut self,
+        node: Node,
+        decl: Node,
+        name: &str,
+        owner: Option<&str>,
+    ) -> Option<u32> {
         if name.is_empty() || self.callable_at.contains_key(&node.start_byte()) {
             return None;
         }
@@ -227,6 +267,7 @@ impl Builder {
             &mut self.facts.capped,
         ) {
             self.callable_at.insert(node.start_byte(), idx);
+            self.span_start.push(decorated_start(decl));
             return Some(idx);
         }
         None
@@ -242,10 +283,7 @@ pub fn extract(
     gate: &ArgGate,
 ) -> CallFacts {
     let root = tree.root_node();
-    let mut b = Builder {
-        facts: CallFacts::default(),
-        callable_at: HashMap::new(),
-    };
+    let mut b = Builder::new();
 
     // Imports and re-exports of relative modules (top-level statements only).
     let mut cursor = root.walk();
@@ -376,7 +414,7 @@ pub fn extract(
             let Some(name) = text(name_node, source) else {
                 return;
             };
-            b.callable(node, name, Some(owner));
+            b.callable_from(node, node, name, Some(owner));
             if name == "constructor" {
                 b.parameter_properties(node, owner, source);
             }
@@ -398,7 +436,7 @@ pub fn extract(
                     "arrow_function" | "function_expression" | "function"
                 )
             }) {
-                b.callable(v, name, Some(owner));
+                b.callable_from(v, node, name, Some(owner));
                 return;
             }
             let declared = node
@@ -444,6 +482,9 @@ pub fn extract(
 
     b.prune_injections();
     b.call_sites(root, source, gate);
+    for (c, &start) in b.facts.callables.iter_mut().zip(&b.span_start) {
+        c.line_start = start;
+    }
     b.prune_imports();
     b.facts.shrink_to_fit();
     b.facts
@@ -756,6 +797,74 @@ mod tests {
                 (caller, s.callee.to_string(), s.receiver.clone(), s.line)
             })
             .collect()
+    }
+
+    fn span(f: &CallFacts, name: &str) -> (u32, u32) {
+        let c = f.callables.iter().find(|c| c.name == name).expect(name);
+        (c.line_start, c.line_end)
+    }
+
+    /// T98: a callable's lines start at its first decorator; the call sites inside still
+    /// find their caller (the site walk matches the node's own start row).
+    #[test]
+    fn a_decorated_callable_starts_at_its_first_decorator() {
+        let code = "\
+export class TillService {
+  @OnSignal({ name: 'A' })
+  onA() { this.plain(); }
+
+  @OnSignal({ name: 'B' })
+  @Retry(3)
+  // note
+  onB() { this.plain(); }
+
+  @OnSignal({
+    name: 'C' })
+  onC() { this.plain(); }
+
+  @OnSignal({ name: 'D' })
+  ping = async () => { this.plain(); };
+
+  plain() { return 1; }
+}
+";
+        let f = facts(code);
+        assert_eq!(span(&f, "onA"), (2, 3));
+        assert_eq!(span(&f, "onB"), (5, 8));
+        assert_eq!(span(&f, "onC"), (10, 12));
+        assert_eq!(span(&f, "ping"), (14, 15));
+        assert_eq!(span(&f, "plain"), (17, 17));
+        let callers: Vec<String> = sites(&f).into_iter().map(|s| s.0).collect();
+        assert_eq!(
+            callers,
+            [
+                "TillService.onA",
+                "TillService.onB",
+                "TillService.onC",
+                "TillService.ping"
+            ]
+        );
+    }
+
+    /// T98 decoys: a class decorator, a comment above the first decorator and the previous
+    /// member's decorators are not part of a method's span.
+    #[test]
+    fn decorators_that_belong_elsewhere_are_not_included() {
+        let code = "\
+@OnSignal({ name: 'K' })
+export class Kiosk {
+  @Other()
+  first() { return 1; }
+  // above the stack
+  @OnSignal({ name: 'L' })
+  second() { return 2; }
+  third() { return 3; }
+}
+";
+        let f = facts(code);
+        assert_eq!(span(&f, "first"), (3, 4));
+        assert_eq!(span(&f, "second"), (6, 7));
+        assert_eq!(span(&f, "third"), (8, 8));
     }
 
     #[test]
