@@ -1349,6 +1349,10 @@ async fn a_folded_block_keeps_the_pointers_of_its_members() {
 fn many_entries_workspace() -> (tempfile::TempDir, Arc<AppState>) {
     let mut svc = String::from("import { Injectable } from '@nestjs/common';\n");
     svc.push_str("@Injectable()\nexport class LeafPublisher {\n  send() {\n    publish('audit.created', 1);\n  }\n}\n");
+    // A second publisher nothing calls: its hop is a chain end, said on its place.
+    svc.push_str(
+        "export class LonelyPublisher {\n  fire() {\n    publish('audit.created', 2);\n  }\n}\n",
+    );
     for (name, next, field) in [
         ("LowerService", "LeafPublisher", "leaf"),
         ("MiddleService", "LowerService", "lower"),
@@ -1422,7 +1426,7 @@ async fn a_long_reverse_trace_defaults_to_the_places_view() {
     assert!(hops.len() > 1, "the fixture must need several hop pages");
     let first = &places[0];
     assert!(
-        first.contains("*Deduplicated view of 40 hops: each place is listed once"),
+        first.contains("*Deduplicated view of 41 hops: each place is listed once"),
         "{first}"
     );
     assert!(first.contains("`view: \"hops\"`"), "{first}");
@@ -1444,6 +1448,20 @@ async fn a_long_reverse_trace_defaults_to_the_places_view() {
     assert!(
         text.contains("- hop 1 (offset 0)")
             && text.contains("hops 1, 2, 3, 4, 5, +35 more (first at offset 0)"),
+        "{text}"
+    );
+    let lonely = text
+        .lines()
+        .find(|l| l.starts_with("- produce `audit.created`") && l.contains("chain end"))
+        .unwrap_or_else(|| panic!("no lonely publisher\n{text}"));
+    assert!(
+        lonely.contains("; **chain end** in some hops") && lonely.ends_with("- hop 41 (offset 40)"),
+        "{lonely}"
+    );
+    assert!(
+        !text
+            .lines()
+            .any(|l| l.contains("`LeafPublisher.send`") && l.contains("chain end")),
         "{text}"
     );
     // Every route, each once.
@@ -1469,7 +1487,7 @@ async fn a_long_reverse_trace_defaults_to_the_places_view() {
         assert!(text.contains(group), "{group}\n{text}");
     }
     assert!(
-        first.contains("Hops: 40; weakest chain confidence:"),
+        first.contains("Hops: 41; weakest chain confidence:"),
         "{first}"
     );
     assert!(
