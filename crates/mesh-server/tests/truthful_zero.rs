@@ -447,3 +447,80 @@ async fn an_ignored_mark_rule_is_a_gap_note_in_the_trace() {
     assert!(out.contains("their entries and sinks are missing"), "{out}");
     assert!(out.contains("[declared sink: step]"), "{out}");
 }
+
+/// 9.0 T96: the places view (default for a long reverse trace, or asked for) keeps the labels of the
+/// hops, says what it is, and holds no banned wording.
+#[tokio::test]
+async fn the_places_view_keeps_the_labels_and_stays_truthful() {
+    let mut close = String::from(
+        "from app.actions.base import BaseAction\nfrom app.service import close_order\n\n\n",
+    );
+    for i in 0..40 {
+        close.push_str(&format!(
+            "class CloseOrderNumber{i:02}(BaseAction):\n    def run(self, order):\n        close_order(order)\n\n\n"
+        ));
+    }
+    let files: Vec<(&str, &str)> = vec![
+        ACTION_FILES[0],
+        ACTION_FILES[1],
+        ("app/actions/close.py", &close),
+    ];
+    let (_dir, state) = workspace_state(&files, &format!("{BASE_CONFIG}{ACTION_RULE}"));
+    let args = json!({"target": "order.closed", "direction": "reverse", "fan_out": 50});
+    let default = call(&state, "trace_flow", args.clone()).await;
+    let mut asked = args.clone();
+    asked["view"] = json!("places");
+    assert_eq!(default, call(&state, "trace_flow", asked).await);
+    assert!(
+        default.contains("*Deduplicated view of 40 hops: each place is listed once"),
+        "{default}"
+    );
+    assert!(default.contains("`view: \"hops\"`"), "{default}");
+    let line = default
+        .lines()
+        .find(|l| l.contains("`CloseOrderNumber00`"))
+        .unwrap_or_else(|| panic!("no declared entry\n{default}"));
+    assert!(line.contains("[declared entry: action]"), "{line}");
+    assert!(line.contains(" [declared] - hop 1 (offset 0)"), "{line}");
+    assert_declared_is_not_exact(&default);
+    assert!(!default.contains("Unrelated"), "{default}");
+    for banned in BANNED {
+        assert!(!default.contains(banned), "says {banned}\n{default}");
+    }
+    // The hops of the same trace say the same about the declared entry.
+    let mut hops = args;
+    hops["view"] = json!("hops");
+    let by_hop = call(&state, "trace_flow", hops).await;
+    assert!(by_hop.contains("[declared entry: action]"), "{by_hop}");
+    assert!(!by_hop.contains("Deduplicated view"), "{by_hop}");
+}
+
+/// 9.0 T96: a hop through a config-declared dispatch rule is a labelled place, counted in the footer.
+#[tokio::test]
+async fn a_declared_dispatch_place_is_labelled_and_counted() {
+    let (_dir, state) = declared_state("");
+    let out = call(
+        &state,
+        "trace_flow",
+        json!({"target": "handle", "view": "places"}),
+    )
+    .await;
+    assert!(
+        out.contains("[declared: handlers reach the hook registry through a local]"),
+        "{out}"
+    );
+    assert!(
+        out.contains("[declared: the registry runs every registered hook by name]"),
+        "{out}"
+    );
+    assert!(
+        out.contains("2 place(s) reached through config-declared dispatch"),
+        "{out}"
+    );
+    for line in out.lines().filter(|l| l.contains("[declared:")) {
+        assert!(!line.contains("exact"), "{line}");
+    }
+    for banned in BANNED {
+        assert!(!out.contains(banned), "says {banned}\n{out}");
+    }
+}
