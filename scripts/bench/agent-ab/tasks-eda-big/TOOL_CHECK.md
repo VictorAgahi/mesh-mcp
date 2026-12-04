@@ -151,17 +151,17 @@ wording). These designs were written after run 3's results: in-sample, post hoc 
 | E2 | 0.059 | 0.588 | **0.588** (10/17) | 7 / 23.1 / **2.6** | 9/25 / **9/9** | **PASS** |
 | E3 | 0.083 | 0.333 | 0.417 (10/24) | 8 / 6.8 / 4.4 | 6/6 / 8/8 | fail (recall) |
 | E4 | 0.0 | 0.118 | 0.176 (3/17) | 15 / 89.3 / 6.2 | - / - | fail |
-| E5 | 0.0 | 0.667 | 0.0 (0/15) | - / 14.1 / 6.4 | - / - | fail |
+| E5 | 0.0 | 0.667 | 0.0 (0/15) | - / 14.1 / n/a (0 strict hits) | - / - | fail |
 | E6 | 0.0 | 0.923 | **0.923** (24/26) | - / 67.1 / **24.5** | - / - | **PASS** |
 
 Verdict against the pre-registered bar: 2 of 6 pass (E2, E6), from a guide-only blind run (run 3: 1 of 6 with a hinted brief and
 two sessions). E2's recall no longer rests on over-approximation: every declared entry printed is an expected row (the agent
 declared `call_event(manager.x, ...)` with the argument form). E6 passes the noise bound because the reverse trace now prints each
-place once (13 pages, 100 KB, against 41 pages, 224 KB; same 24 names). E5 drops back to 0: the route is queried as
-`POST /v1/events/trigger` while the controller declares `/events/trigger` under a global `v1` prefix the tool does not model, and
-from the queues the chains stop after 2 hops before the step use cases (run 3's hinted session had declared that link; run 4 did
-not find it). E1 is unchanged (the queried name resolves to a Celery topic of the same name). In-sample: these three systems
-informed every construct; the out-of-sample check is the 4th system (immich, pass bar pre-registered before any run).
+place once (13 pages, 100 KB, against 41 pages, 224 KB; same 24 names). E5 drops back to 0 (its 15 strict rows are 4 workers and 11 step use cases): from the queues the chains now stop after 2 hops, at the consumer sites, where run 3's hinted session had declared the processor-to-use-case link (a `_this` alias) and reached 13- and 11-hop chains; run 4 did not find that link. The route query `POST /v1/events/trigger` matches no entry in run 3 and run 4 alike (the controller declares `events` + `/trigger` under URI versioning, `v` + default version 1, which the tool does not model), so it does not explain the drop. E1 is unchanged (the queried name resolves to a Celery topic of the same name). In-sample: these three systems
+informed every construct; the out-of-sample check is the 4th system (immich; its truth and pass bar live outside the repo, in
+`~/bench-truth-ood/immich/` with `PREREGISTRATION.md`, written before any mesh-mcp run on it).
+Tool-side limit behind E2 (10/17) and E3 (10/24): every E2/E3 answer notes that 50 call sites of the argument rule name no target
+in that argument (a variable or an expression, not a dotted constant), so their declared hops are missing.
 Gaps the agent reported: a Celery task name differing from its function name (`@app.task(name=...)`), `cls.m()` dispatch,
 topics held in a field or a variable, `ofType(handler.event)`, rules cannot be scoped by directory (`file_pattern` is a file-name
 glob), and guide gaps (ignore rules also drop bound candidates; masked text in ignore regexes; TOML quoting of `['"]`).

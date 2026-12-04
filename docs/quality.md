@@ -1431,5 +1431,5 @@ Binary f0d0fae (T95 argument-keyed dispatch, T96 reverse "places" view by defaul
 gaps). One Sonnet session from the starting config, guide only, no break kind named; n = 1. Strict recall (control / run 4):
 E1 0.027 / 0.027, E2 0.059 / 0.588, E3 0.083 / 0.417, E4 0.0 / 0.176, E5 0.0 / 0.0, E6 0.0 / 0.923. Result lines per mention
 for E2 2.6 (control 7) and E6 24.5 (bound 30); declared-entry precision E2 9/9, E3 8/8 (run 3: E2 9/25). Pre-registered bar:
-2 of 6 pass (E2, E6); E5 fails (global route prefix not modelled; worker-to-step link not declared). In-sample; details in
+2 of 6 pass (E2, E6); E5 fails (the worker-to-step link run 3 declared was not found; the route query misses in both runs). In-sample; details in
 `scripts/bench/agent-ab/tasks-eda-big/TOOL_CHECK.md`.
