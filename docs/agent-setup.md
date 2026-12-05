@@ -84,9 +84,12 @@ roots = [                                   # one entry per repository or source
   "${workspace_root}/services/*",           # a glob expands to one root per directory
   "${workspace_root}/docs",
 ]
-exclude_patterns = [                        # .gitignore is honored as well
-  "**/node_modules/**", "**/dist/**", "**/build/**", "**/target/**", "**/coverage/**",
-  "**/.env*", "**/secrets/**", "**/*.pem", "**/*.key",
+exclude_patterns = [                        # REPLACES the default list: keep the secret excludes
+  "**/.env*", "**/secrets/**", "**/*.pem", "**/*.key", "**/id_rsa*", "**/id_ed25519*",
+  "**/id_ecdsa*", "**/.npmrc", "**/.pypirc", "**/.dockercfg", "**/.docker/**", "**/.kube/**",
+  "**/*.jks", "**/*.p12", "**/*.pfx", "**/*.keystore",       # the default list, then your own:
+  "**/node_modules/**", "**/target/**", "**/build/**", "**/.venv/**", "**/.git/**",
+  "**/dist/**", "**/coverage/**",           # .gitignore is honored as well
 ]
 ```
 
@@ -132,7 +135,7 @@ Checklist, in this order:
 - **Docs**: `[engines.docs] paths` should point at real architecture/ADR folders.
 
 The full annotated reference:
-<https://github.com/VictorAgahi/causalmesh/blob/main/mesh-mcp.toml>.
+<https://github.com/VictorAgahi/mesh-mcp/blob/main/mesh-mcp.toml>.
 
 ---
 
@@ -154,7 +157,7 @@ finds `.agents/mesh-mcp.toml` in its working directory and starts or reuses a ba
   warning), and generates `.agents/mesh-mcp.toml` only if none exists.
 
   It also writes a short routing section into `CLAUDE.md` and `AGENTS.md` at the workspace root
-  (which tool answers which question, results as a verifiable `path:line` starting point, and the
+  (the questions an agent asks and the tool that answers each, results as a verifiable `path:line` starting point, and the
   `ToolSearch select:` line in `CLAUDE.md` only). The section sits between
   `<!-- mesh-mcp:begin … -->` and `<!-- mesh-mcp:end -->`; re-running `init` replaces it in place and
   never touches the rest of either file. If `.agents/skills/mesh-mcp/SKILL.md` exists, the section
@@ -173,6 +176,10 @@ the directory). Pass `-c <path-to-mesh-mcp.toml>` if the client cannot start in 
 ---
 
 ## 5. Verify (mandatory)
+
+Then, if the workspace publishes or consumes events, run the "Configure event extraction" steps printed
+after section 7 by `mesh-mcp agent-guide` (also installed as the `mesh-mcp-setup` skill by
+`mesh-mcp init --write-ide-config`): they measure with `mesh-mcp coverage` and tell you what to add.
 
 ### 5.1 Health
 

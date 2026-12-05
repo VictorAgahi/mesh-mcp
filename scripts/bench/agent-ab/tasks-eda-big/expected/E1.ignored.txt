@@ -1,0 +1,3 @@
+view saleor.plugins.views.handle_global_plugin_webhook
+view saleor.plugins.views.handle_plugin_per_channel_webhook
+view saleor.plugins.views.handle_plugin_webhook

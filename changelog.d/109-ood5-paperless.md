@@ -1,0 +1,1 @@
+- docs(quality): second out-of-sample check on paperless-ngx (guide-only blind init, n = 1): 0 of 6 tasks pass the pre-registered bar; post hoc, Django routes are not entries and signal handlers are not reached past their `.connect` line.

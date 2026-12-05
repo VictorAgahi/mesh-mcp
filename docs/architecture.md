@@ -112,7 +112,111 @@ Tools do disk, tree-sitter and SQLite work, so `McpTool::run` is synchronous and
 `ToolRegistry::invoke` runs it on Tokio's blocking pool; the JSON-RPC loop and, in daemon mode,
 other clients keep being served meanwhile. Indexing runs on Rayon (section 8).
 
+### 3.4 Broker-qualified topic keys
+
+A topic key is the lower-cased name (`normalize_topic_key`) and names a channel, not the broker that
+carries it. Up to 8.x a Kafka topic `orders`, a RabbitMQ queue `orders` and an SNS topic `orders`
+collapsed into one key, so a producer of one appeared linked to a consumer of another. Since 9.0
+(ticket T7) each producer and consumer may carry the `Broker` its client library speaks to
+(`mesh_core::Broker`: `kafka`, `rabbitmq`, `redis`, `nats`, `mqtt`, `sqs`, `sns`, `kinesis`,
+`eventbridge`, `pubsub`, `pulsar`, `servicebus`, `eventhubs`, `stomp`, `bull`, `beequeue`,
+`inproc` for the application's own buses, [parser support 3.5](parser-support.md#35-in-process-buses-and-schedules),
+`jms` for the JMS API, [parser support 3.7](parser-support.md#37-jvm-brokers-in-java)):
+
+- The registry maps (`topic_producers`, `topic_consumers`) are still keyed by the plain name. The
+  broker of each site lives beside them (`ContractGraph::add_producer_on` / `add_consumer_on`; the
+  per-file record `FileIndex::producer_brokers` / `consumer_brokers` carries it through the parse
+  cache, `SCHEMA_VERSION` 16).
+- The topic pass makes one hub node per name while at most one broker is known for it: the hub is
+  named `orders`, exactly as before 9.0, and takes every site of the name. When two or more known
+  brokers use the name, it makes one hub per broker, named `kafka:orders`, `rabbitmq:orders` (the
+  qualifier is the broker slug). The hubs are in broker declaration order, so the output is
+  deterministic and a delta reconcile equals a full one.
+- Same name and same broker is one channel (`exact`). Same name on two different known brokers are two
+  channels, never linked. A site whose broker is not statically known joins every channel of its name
+  as `heuristic` (the same label as an unresolved wildcard match); where the name has at most one known
+  broker it joins that channel exactly as before, so a single-broker workspace reads as it always did.
+- A wildcard subscription (`orders.*`) does not hear a concrete subject of another known broker. Its
+  cap of `MAX_WILDCARD_PRODUCERS` (256) producers applies per hub, so a pattern on two brokers hears
+  at most 512 producers (256 per broker hub); a hub cut at the cap is counted in
+  `IndexHealth::topic_wildcards_capped` and printed by `doctor`.
+- A key written like a hub name (a Kafka topic literally named `rabbitmq:orders`, while RabbitMQ also
+  uses `orders`) gets a plain hub named `rabbitmq:orders (literal)`, so no two hub nodes share a name.
+  The target `rabbitmq:orders` is then ambiguous: `analyze_impact` and `trace_flow` list both readings
+  (the literal key and the RabbitMQ channel) under an **Ambiguous target** note.
+- `trace_flow` prints the hub name on its consume / produce steps (`consume kafka:orders`); a site
+  joined to several broker hubs lists them.
+- `analyze_impact` and `trace_flow` take the qualified spelling as a target (`kafka:orders`): only
+  that broker's sites and hub are listed (an unknown-broker site too, as `heuristic`). A bare name
+  lists every channel of the name. A key that literally is the target (a Redis key spelled
+  `kafka:orders`) wins over that reading. `diff_mesh` reports a site moved to another broker as a
+  changed topic (`kafka` -> `rabbitmq`) and looks up the other side of a removed site on that
+  site's own broker. `visualize_mesh` draws one topic node per hub.
+- Where the broker comes from: the TypeScript / JavaScript rule tables name the library of every rule
+  (`kafkajs producer.send`, `aws-sdk sns.publish`); the Kafka calls of the Java, Kotlin, Go, C# and Rust
+  extractors are tagged `kafka`; the C# MassTransit and NServiceBus sites carry the bus their own file names
+  (`UsingRabbitMq`, `UseTransport<...>`), else none ([parser support 3.12](parser-support.md#312-c-brokers)). Python (Kafka and Celery share one extractor), declarative
+  patterns and AsyncAPI channels have no broker: unknown.
+- Golden files write a name used on two or more brokers of a corpus as `<broker>:<name>`
+  (`tests/golden/events/SCHEMA.md`).
+
+### 3.5 Payload types per topic (9.0 T11)
+
+The events analogue of the `.proto` wire check. TypeScript / JavaScript and Java files carry
+`FileIndex::payload` (`mesh_core::PayloadFacts`, parse cache `SCHEMA_VERSION` 26), extracted in
+the same parse as the rest of the file (`mesh-parsers` `languages/payload.rs`):
+
+- **Declared types**: interfaces, object type aliases and classes (public fields, constructor
+  parameter properties) in TypeScript; classes (instance fields) and records (components) in Java.
+  Each keeps its name, line and fields (name, declared type as written, line, optional), at most
+  `MAX_PAYLOAD_FIELDS_PER_TYPE` (64) fields; a type past the cap, with an `extends` / super class,
+  a spread or an index signature is `incomplete`.
+- **Sites**: the payload a producer or consumer construct uses where it is statically visible (a
+  NestJS handler's `@Payload()` parameter, a BullMQ `Job<T>`, `Queue<T>` / `Worker<T>`, the payload
+  argument of `emit` / `send` / `add`, a Spring listener's `@Payload` parameter, `ConsumerRecord<K,
+  V>`, the payload argument of `send` / `convertAndSend` or the `V` of a `KafkaTemplate<K, V>`
+  receiver): a type name, an inline object type or literal (a literal value is kept as its JSON
+  family, never as the value), or "untyped". Each site keeps the line span of its construct and
+  its literal topic argument, if any.
+- At most `MAX_PAYLOAD_SITES_PER_FILE` (512) sites and `MAX_PAYLOAD_TYPES_PER_FILE` (256) types per
+  file; a cut file is `capped` and counted in the report.
+
+The indexer stores the facts by file path (`ContractGraph::add_payload_facts`; a file of records
+has no graph node), and `patch_files` drops them with their file. The check runs inside the
+`event_anomalies` pass (`ContractGraph::payload_mismatches`, `contracts/payload.rs`), over the hubs
+it already partitions per broker, so two brokers sharing a name are never compared with each
+other. Per hub with live (non-test) producers and consumers, each site is matched to the payload
+site whose span overlaps its node (the literal topic tells two sites of one node apart; two
+different payloads left is ambiguous, not compared), and a type name is resolved against the
+declared types: same file, then same repository, then the workspace when one file declares it; a
+tie is ambiguous and counted. A name the TypeScript file imports (`PayloadFacts::imports`, kept for
+the names its sites use, alias modules rewritten to relative paths) resolves only through that
+import, to the exported declaration of the indexed file the module points to, else it is not
+compared. A non-object type alias and a declaration past the per-file type cap are kept as names
+without fields (`PayloadType::opaque`): they shadow same-named types and are not compared. The comparison reports the non-optional fields a consumer type
+declares that no producer sends, the fields a producer sends that no consumer declares, and fields
+whose primitive JSON family (`string`, `number`, `boolean`, arrays of them) differs; a named
+object field type is not compared. A direction is not compared when the other side has an untyped
+site or an incomplete field list, and a hub with no typed producer or no typed consumer, or more
+than `MAX_PAYLOAD_SHAPES_PER_TOPIC` (8) distinct payloads on a side, is listed as "not compared",
+never as "no mismatch". Field and type names pass the shared name gate
+(`member_consts::name_is_printable`) at render; field types are shown as their JSON family only.
+Placeholder and wildcard hubs are left out.
+
 ---
+
+### 3.6 AsyncAPI export and declared-versus-code diff (9.0 T12)
+
+`export_asyncapi` adds no state: it reads the snapshot like `event_anomalies` (the topic hubs per
+broker, the payload facts of 3.5) and, for `mode: diff`, re-reads the declared AsyncAPI files the
+index found, through the path jail (3). `ContractGraph::observed_events` turns the graph into
+owned rows (key, broker, sites as `path:line`, resolved payload types) before anything is
+rendered, so the document builder and the diff are pure functions of plain data in
+`mesh-parsers/src/asyncapi/`. Channels and operations are the hubs and sites of 3.4, brokers stay
+separate channels, and a site whose broker is unknown is `heuristic` and has no AsyncAPI server.
+Output is sorted, paged with a rule that a page is a valid standalone document of fewer channels
+(never a cut one), and bounded (28 KB of document per page, 40 operations per direction per channel,
+the 48 KB tool cap only a backstop). Details and the mapping table: [mcp-tools](mcp-tools.md#tool-10-export_asyncapi).
 
 ## 4. Path jail: `ValidatedScope`
 
@@ -133,7 +237,16 @@ A failure is a `SecurityError`, classified `-32602` and returned to the client a
 with `isError: true` (MCP 2024-11-05: a failure inside a tool is not a protocol error), so the
 agent can correct the call. The crawler uses `ignore::WalkBuilder` with `follow_links(false)`,
 always excludes `.git`, and honours `.gitignore` and `exclude_patterns`, so a symlink pointing out
-of a root is never indexed.
+of a root is never indexed. A symlink to a directory that resolves inside the same root (the
+pnpm / Nx monorepo layout) is walked once, iteratively, with one set of visited directories and
+one depth budget for the whole crawl: a link to an ancestor, to itself, to a sibling or around a
+cycle is never re-entered, at most 1024 link targets are walked per root, and every directory
+link not followed is counted in `IndexHealth::dir_symlinks_not_followed` and printed by `doctor`.
+That depth budget is `[workspace] crawl_max_depth` (default 24, range 1 to 64; a fixed 10 before, with
+the files below it skipped silently). The scan, the watcher's watch plan and `doctor` all use it, and
+a crawl that stops at it counts the directories at the limit that hold something
+(`IndexHealth::dirs_at_depth_limit`, with a sample of five) so `doctor` can say the index is not
+complete there.
 
 `smart_search` additionally treats an omitted `scope`, `"."`, `"*"` or the exact workspace root as
 "all configured roots"; any other ancestor of the roots is still rejected. See
@@ -409,7 +522,7 @@ The cache key of a file folds in its content hash, its `RepoId`, the extraction-
 and, for a JavaScript / TypeScript file, the `tsconfig` / `jsconfig` `paths` and `package.json`
 `imports` aliases that govern it, so editing an alias config re-extracts exactly the files under it.
 The fingerprint does not depend on the workspace roots (adding a root does not invalidate the
-cache). The record schema is versioned (`SCHEMA_VERSION` in `index_cache.rs`, 12 at 8.0.0) and the
+cache). The record schema is versioned (`SCHEMA_VERSION` in `index_cache.rs`, 16 at 9.0.0) and the
 daemon id folds in the binary version.
 
 ### 8.3 Kernel network sandbox of `meshd` (Linux, plan 4 step 4.10)

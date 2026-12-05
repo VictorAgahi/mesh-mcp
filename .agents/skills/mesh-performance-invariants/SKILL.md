@@ -19,7 +19,7 @@ skill lists the invariants a change must not break and how to check.
 - **Types and interning**: [`crates/mesh-core/src/types.rs`](../../../crates/mesh-core/src/types.rs)
   - `CompactStr = compact_str::CompactString`, `RepoId = u16`, `NodeId = u32`
   - `FilePath = Arc<Path>` — one heap buffer per file, shared by every node declared in it
-- **Graph indices**: [`crates/mesh-core/src/contracts.rs`](../../../crates/mesh-core/src/contracts.rs)
+- **Graph indices**: [`crates/mesh-core/src/contracts/`](../../../crates/mesh-core/src/contracts/mod.rs)
   - `name_to_nodes`, `package_to_nodes`, `file_to_nodes`, `fqcn_to_node`, `reverse_deps`,
     `topic_producers`, `topic_consumers`
   - `contains_ignore_ascii_case()` — allocation-free replacement for `to_lowercase().contains()`

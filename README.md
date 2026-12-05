@@ -22,7 +22,7 @@ consumer in another service, and a context window filled with function bodies th
 read to find a signature.
 
 MeshMCP builds that cross-service map once, keeps it in memory, updates it as files change, and
-exposes it through seven MCP tools.
+exposes it through ten MCP tools.
 
 ---
 
@@ -47,7 +47,7 @@ exposes it through seven MCP tools.
 
 ---
 
-## The seven tools
+## The ten tools
 
 | Tool | Answers |
 | :--- | :--- |
@@ -58,6 +58,9 @@ exposes it through seven MCP tools.
 | `search_docs` | What do our Markdown docs, ADRs and RFCs say about this term? |
 | `visualize_mesh` | Per-service topology as Mermaid, JSON or HTML, bounded in size, with zoom (a zoom also lists the service's HTTP routes in Mermaid). |
 | `diff_mesh` | What does my branch change in the mesh, and what will it break? Contract-level diff of the working tree against a Git base (declarations, RPCs, routes, topics, imports), the callers and dependents of what was removed or changed, and the wire-format check of every changed `.proto`. |
+| `trace_flow` | What does handling this event, route or handler trigger end to end, or what ends up publishing this event? One block per hop: entry site, each resolved call (callee declaration and call site `path:line`), the publish, then the next consumers; per-step and per-chain confidence, bounded and paged by hop; a reverse trace of more than one page lists each place once (`view: places`, `view: hops` for the hops). |
+| `event_anomalies` | Where does the event graph look wrong? Topics published but never consumed, consumed but never published, cycles (chains that loop back), abnormal fan-out, test-only consumers and publisher-versus-consumer payload mismatches (TypeScript / JavaScript and Java payload types) in one report; a placeholder, wildcard or dead-letter topic is listed as unresolved, never as an anomaly. |
+| `export_asyncapi` | What does the event graph look like as an AsyncAPI 3.0 document, and does it match the declared one? `mode: export`: the observed channels, `send` / `receive` operations with `path:line`, payload schemas where the type is known, one server per known broker; unresolved topics are counted, never exported. `mode: diff`: declared channels, operations, payloads and brokers against the code. |
 
 Arguments, output formats and error handling: [docs/mcp-tools.md](docs/mcp-tools.md).
 
@@ -65,11 +68,11 @@ Arguments, output formats and error handling: [docs/mcp-tools.md](docs/mcp-tools
 
 ## Installation
 
-**Prebuilt binaries (recommended).** `install.sh` downloads the rolling `latest` build of `main` for macOS
+**Prebuilt binaries (recommended).** `install.sh` downloads the latest tagged release (pin one with `MESH_VERSION=vX.Y.Z`) for macOS
 (arm64, x86-64), Linux x86-64 and Windows x86-64, and falls back to `cargo install` elsewhere:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/VictorAgahi/causalmesh/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/VictorAgahi/mesh-mcp/main/install.sh | bash
 ```
 
 **Connect an agent:**
@@ -83,9 +86,9 @@ mesh-mcp doctor                                   # config, roots, parsers, daem
 nothing, idempotent):
 
 ```bash
-git clone https://github.com/VictorAgahi/causalmesh.git
+git clone https://github.com/VictorAgahi/mesh-mcp.git
 cd /path/to/your/workspace
-/path/to/causalmesh/scripts/install_pilot.sh        # cargo build --release, then init after confirmation
+/path/to/mesh-mcp/scripts/install_pilot.sh        # cargo build --release, then init after confirmation
 ```
 
 It copies `mesh-mcp` and `meshd` into `~/.local/bin`, runs
@@ -104,8 +107,9 @@ and stop rules, is in [SETUP.md](SETUP.md). A five-language example workspace is
 | `mesh-mcp run [--standalone]` | MCP server on stdio (daemon-backed by default). Refuses to scan `/`, a drive root or your home directory when no config file is found. |
 | `mesh-mcp init --auto [--write-ide-config] [--force]` | Generate `.agents/mesh-mcp.toml` from the directory layout (an existing one is kept unless `--force`); optionally write Claude Code / Cursor / VS Code MCP entries and a managed MeshMCP routing section in `CLAUDE.md` / `AGENTS.md`. |
 | `mesh-mcp agent-guide` | Print the setup guide for an AI agent installing MeshMCP for you (Markdown). |
+| `mesh-mcp coverage [--min 0.90] [--json] [--limit N]` | Publish/consume-like sites found in the source vs sites the graph binds, per root, with the unbound ones as `path:line`. Exit code 2 below `--min`, 3 when nothing was measured. See SETUP.md, "Measuring event coverage". |
 | `mesh-mcp doctor [--fix] [--json]` | Diagnose configuration (including custom patterns), index health, socket, daemon version and the config it serves, cache and sandbox; `--fix` repairs what is safe to repair (never the audit log). |
-| `mesh-mcp graph [--format html\|mermaid\|json\|fingerprint] [--open]` | Render the full topology, or print a content fingerprint of the index. |
+| `mesh-mcp graph [--format html\|mermaid\|mermaid-full\|json\|fingerprint] [--open]` | Service map and event chains (html, mermaid), the full node dump (mermaid-full, json), or a content fingerprint of the index. |
 | `mesh-mcp stats [--since 7d\|24h\|all] [--session ID] [--db PATH] [--json]` | Local audit summary: calls per tool and per agent session, `isError` rate, p50/p95 latency per tool, cache hit rate, `meshd` restarts. `MESH_AUDIT_DB` moves the audit database. |
 | `mesh-mcp install-hooks` | Install the Git pre-commit hook. |
 
@@ -183,7 +187,7 @@ classes, interfaces, functions/methods and similar symbols usable by `smart_sear
 | Rust | yes | yes | tonic service implementations (servers only) | rdkafka | axum `route`, actix-web attribute macros |
 | C++ | yes | yes (quoted `#include`) | servers deriving `::grpc::Service` | — | — |
 | Kotlin | yes | — | `@GrpcService` classes tagged; no clients | `@KafkaListener`, kafka-clients `subscribe`/`send` | Spring annotations |
-| C# | yes | — | — | Confluent.Kafka producers/consumers (string-literal topics) | ASP.NET attributes (`[HttpGet]`) |
+| C# | yes | — | — | Confluent.Kafka producers/consumers (string-literal topics); MassTransit, NServiceBus and Azure Service Bus (`IConsumer<T>` / `IHandleMessages<T>` classes, `Publish` / `Send`, `ReceiveEndpoint`, `CreateSender` / `CreateProcessor`, `[ServiceBusTrigger]`) | ASP.NET attributes (`[HttpGet]`) |
 | Ruby, PHP, Swift, Scala | yes | — | — | — | Rails routes, Symfony / Laravel, Vapor, Akka HTTP (one idiom each) |
 | Protobuf | services, methods, messages | `import` | contract source of truth | — | — |
 | OpenAPI / AsyncAPI YAML | paths, channels | — | — | AsyncAPI channels | OpenAPI paths |
@@ -198,6 +202,22 @@ Conventions MeshMCP does not recognise (an in-house event bus, an outbox table, 
 takes its topic from a runtime registry) can be declared as regular expressions in
 `[[engines.contracts.patterns]]`; edges from such a pattern are `heuristic` unless the pattern
 sets `confidence = "exact"`. See [SETUP.md](SETUP.md#custom-contract-patterns).
+
+### Will it read the events of your stack? Measured support
+
+The table above lists what the extractors recognise. How much of a real project they actually find was measured on 16 public
+event-driven repositories (pinned commits, a cold regex scan checked by hand as the reference): **out of the box, on the 9.0.0
+candidate (2026-11-30), mesh-mcp reports 22 of 704 production producer/consumer sites (3.1 %); 8.0.1 reported 5**. The corpus was
+chosen to be hard (frameworks, in-house buses), so an average project should do better, but that is not measured yet.
+
+- Per stack, with the measured figure and a status (Supported / Partial / Minimal / Not read): [docs/eda-support-matrix.md](docs/eda-support-matrix.md),
+  regenerated from the benchmark, never edited by hand.
+- What is missing and why, one row per limit with an example file and line: [docs/eda-known-limits.md](docs/eda-known-limits.md).
+- A stack that is not read can often be covered with `[[engines.contracts.patterns]]` (measured on one repository: 0 of 50 sites without a
+  recipe, 34 of 50 with ours). Recipes are in `scripts/bench/eda/recipes/`.
+- A site never means "nobody else publishes this topic": names built at runtime stay "not statically resolved".
+
+Mesh-mcp does not yet tell you at install time which of these applies to your project; that report is planned.
 
 ---
 
@@ -236,7 +256,7 @@ edges in total). Kafka topic chains and HTTP routes have hand-written ground tru
 
 Indexing the same content twice gives the same index: `scripts/determinism.sh` requires a single
 content fingerprint over 5 sequential and 8 concurrent runs per example workspace. It is a
-blocking CI job on `ubuntu-latest` and `macos-latest` (`.github/workflows/ci.yml`).
+blocking CI job on `ubuntu-latest` (`.github/workflows/ci.yml`); the weekly `platforms.yml` also runs it on macOS, without blocking.
 
 ### Performance budgets (synthetic 5,000-file workspace)
 
@@ -277,8 +297,9 @@ developer workstation, two runs outside the repository. The budgets were set at 
   search results and pages are capped, but whether an agent ends up using fewer tokens on real
   tasks is what the pilot's A/B protocol in [docs/pilot-scorecard.md](docs/pilot-scorecard.md)
   will measure. That grid is empty until the pilot has run.
-- Accuracy of event (Kafka) and HTTP route extraction, and of `analyze_impact` beyond one hop,
-  against ground truth.
+- Accuracy of HTTP route extraction, and of `analyze_impact` beyond one hop, against ground truth.
+  (Event extraction is measured on 16 public repositories: see "Will it read the events of your
+  stack?" above.)
 - Behaviour on large real repositories (the scale corpora are synthetic), and a long-lived
   `meshd` over weeks. The full list is in `docs/quality.md`, "What's NOT measured yet".
 
@@ -393,8 +414,8 @@ Details: [docs/architecture.md](docs/architecture.md) (jail, sandbox, audit) and
 ## Status and known limitations
 
 - **Version 8.0.0** on `main`. Single Rust workspace (`mesh-core`, `mesh-parsers`,
-  `mesh-server`, `mesh-daemon`); CI runs formatting, strict Clippy, and the test suite on Linux,
-  macOS and Windows, plus the determinism and golden-corpus gates.
+  `mesh-server`, `mesh-daemon`); pull-request CI runs formatting, strict Clippy, and the test suite on Linux,
+  plus the determinism and golden-corpus gates; macOS and Windows run weekly and never block a merge.
 - **Ready for a pilot, not yet validated in production use.** The A/B pilot is the next
   measurement.
 - Extraction is pattern-based per language and framework (table above). Code that reaches a

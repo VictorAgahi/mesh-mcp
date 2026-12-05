@@ -43,7 +43,7 @@ subject and matches each key as a **whole path segment**: `proto` matches `proto
 `src/proto/x`, not `internal/prototype/x.go`. Both `/` and `\` separate segments.
 
 The subject is the `scope` of `smart_search`, the `target` of `find_dependents`, `analyze_grpc`
-and `analyze_impact`, and the `query` of `search_docs`. `visualize_mesh` has no subject.
+and `analyze_impact`, and the `query` of `search_docs`. `visualize_mesh` has no subject, except in its event view, where the subject is the `event`.
 
 ### When a rule applies
 `ToolRegistry::invoke` (`crates/mesh-server/src/tools/mod.rs`) consults the rules before the tool
@@ -51,7 +51,7 @@ runs:
 
 | Call | `allow_all` | `audit_warn` | `enforce_refusal` |
 | :--- | :--- | :--- | :--- |
-| Read-only tool (all seven shipped tools) | runs | runs, a warning is logged on stderr | refused with RSAH |
+| Read-only tool (all ten shipped tools) | runs | runs, a warning is logged on stderr | refused with RSAH |
 | Tool that declares `mutates() == true` (none shipped) | refused with RSAH | refused | refused |
 
 So with the default configuration no call is ever refused: stop rules only take effect if you

@@ -7,17 +7,75 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+mod anomalies;
+mod asyncapi;
+mod broker;
+mod calls;
+mod channels;
 mod delta;
+mod dispatch;
+mod event_diff;
+mod flow;
+mod flow_view;
 mod index;
+mod marks;
+mod payload;
 mod query;
 mod reconcile;
 mod render;
 mod resolve;
 
+pub use anomalies::{
+    hub_topic, AnomalySite, CycleEdge, CycleEntry, EventAnomalies, FanOutProducer, HubRef, Missing,
+    TopicEntry, UnresolvedEntry, UnresolvedReason, ANOMALY_FAN_OUT_CONSUMERS,
+    ANOMALY_FAN_OUT_TOPICS, ANOMALY_MAX_CYCLE_SITES,
+};
+pub use asyncapi::{ObservedChannel, ObservedEvents, ASYNCAPI_PACKAGE};
+pub use broker::{qualified_topic_key, split_qualified_topic_key, Broker};
+pub use calls::{
+    CallArg, CallFact, CallFacts, CallReceiver, CallStats, CallableFact, EntryRef, ImportFact,
+    InjectionFact, TypeFact, TypeFactKind, CALLABLE_ID_BASE, MAX_DECLARED_EDGES_PER_RULE,
+    MAX_DERIVED_CALL_SITES, MAX_MARKED_PER_RULE, MAX_STRUCTURAL_IMPLS, MAX_STRUCTURAL_PAIRS,
+    MAX_TYPE_HOPS,
+};
+pub use channels::{Channel, ChannelSite};
 pub use delta::ReconcileMode;
+pub use dispatch::{
+    arg_method_names, check_dispatch_rule, dispatch_arg_callees, dispatch_receivers, ArgGate,
+    MAX_ARG_TEXT_BYTES,
+};
+pub use event_diff::{EventChannel, EventHop, EventHops, EventSite, HopEnd};
+pub use flow::{
+    FlowBounds, FlowDirection, FlowEnd, FlowEntry, FlowHop, FlowLimit, FlowNext, FlowOutcome,
+    FlowSite, FlowStep, FlowStepKind, FlowTrace, DEFAULT_CALL_DEPTH, DEFAULT_EVENT_DEPTH,
+    DEFAULT_FAN_OUT, MAX_CALL_DEPTH, MAX_EVENT_DEPTH, MAX_FAN_OUT, MAX_FLOW_HOPS,
+};
+pub use flow_view::FlowCentres;
+pub use marks::{check_mark_rule, CallMark};
+pub use payload::{
+    json_family as payload_json_family, DeclaredPayloadTypes, FieldClash, FieldGap, NotCompared,
+    PayloadEntry, PayloadFacts, PayloadField, PayloadImport, PayloadReport, PayloadShape,
+    PayloadSide, PayloadSite, PayloadSkipReason, PayloadSkipped, PayloadType, SitePayload,
+    MAX_PAYLOAD_FIELDS_PER_TYPE, MAX_PAYLOAD_SHAPES_PER_TOPIC, MAX_PAYLOAD_SITES_PER_FILE,
+    MAX_PAYLOAD_TYPES_PER_FILE, MAX_PAYLOAD_TYPE_NAMES_PER_FILE,
+};
 
 #[cfg(test)]
+mod anomalies_tests;
+#[cfg(test)]
+mod calls_dispatch_arg_tests;
+#[cfg(test)]
+mod calls_dispatch_tests;
+#[cfg(test)]
+mod calls_langs_tests;
+#[cfg(test)]
+mod calls_marks_tests;
+#[cfg(test)]
+mod calls_tests;
+#[cfg(test)]
 mod delta_tests;
+#[cfg(test)]
+mod flow_tests;
 #[cfg(test)]
 mod handler_ref_tests;
 #[cfg(test)]
@@ -70,7 +128,7 @@ pub fn subject_matches(pattern: &str, topic: &str) -> bool {
 }
 
 /// Most producers one wildcard subscription is linked to.
-const MAX_WILDCARD_PRODUCERS: usize = 256;
+pub const MAX_WILDCARD_PRODUCERS: usize = 256;
 
 /// Query results borrow from the graph: the snapshot guard held by the caller
 /// keeps them alive, and cloning every `ContractNode` (with its `PathBuf`) per
@@ -84,11 +142,29 @@ const MAX_WILDCARD_PRODUCERS: usize = 256;
 /// segment starts with an uppercase letter and whose last is CONSTANT_CASE is
 /// reduced; a broker literal such as `orders.created` is kept whole.
 pub fn normalize_topic_key(raw: &str) -> String {
+    topic_spelling(raw).to_lowercase()
+}
+
+/// A topic as its site wrote it: [`normalize_topic_key`] without the lowercasing (quotes and
+/// `typeof` stripped, a member reference reduced to its member). Display only: the registry
+/// still joins on the lowercase key.
+pub fn topic_spelling(raw: &str) -> &str {
     let trimmed = raw
         .trim()
         .trim_matches(|c| c == '\'' || c == '"' || c == '`')
         .trim();
     let expr = trimmed.strip_prefix("typeof ").map_or(trimmed, str::trim);
+    if is_member_ref(expr) {
+        expr.rsplit('.').next().unwrap_or(expr)
+    } else {
+        expr
+    }
+}
+
+/// Whether `expr` is spelled like a code reference to an enum or constant member
+/// (`Streams.EVENT_CREATED`): a dotted path of identifiers whose first segment starts with an
+/// uppercase letter and whose last is CONSTANT_CASE.
+pub fn is_member_ref(expr: &str) -> bool {
     let is_ident = |seg: &str| {
         let mut chars = seg.chars();
         chars
@@ -96,22 +172,28 @@ pub fn normalize_topic_key(raw: &str) -> String {
             .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
             && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
     };
-    let segments: Vec<&str> = expr.split('.').collect();
-    let is_member_ref = segments.len() >= 2
-        && segments.iter().all(|s| is_ident(s))
-        && segments[0].starts_with(|c: char| c.is_ascii_uppercase())
-        && segments.last().is_some_and(|last| {
-            last.chars().any(|c| c.is_ascii_alphabetic())
-                && last
-                    .chars()
-                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-        });
-    let key = if is_member_ref {
-        segments.last().copied().unwrap_or(expr)
-    } else {
-        expr
-    };
-    key.to_lowercase()
+    let mut segments = expr.split('.').peekable();
+    let mut count = 0usize;
+    let mut first_upper = false;
+    let mut last = "";
+    while let Some(seg) = segments.next() {
+        if !is_ident(seg) {
+            return false;
+        }
+        if count == 0 {
+            first_upper = seg.starts_with(|c: char| c.is_ascii_uppercase());
+        }
+        count += 1;
+        if segments.peek().is_none() {
+            last = seg;
+        }
+    }
+    count >= 2
+        && first_upper
+        && last.chars().any(|c| c.is_ascii_alphabetic())
+        && last
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// Prefix of a recorded RPC call target naming one method (`=UserService.signUp`):
@@ -141,6 +223,12 @@ pub const CONST_VALUE_PREFIX: char = '$';
 /// prefixed with `?`, a missing service is empty). Resolved against [`CONST_VALUE_PREFIX`]
 /// records when the graph is reconciled. Never becomes an edge by itself.
 pub const HANDLER_REF_PREFIX: char = '@';
+/// Not a call: a Celery queue route (9.0 T105b), `&<queue>=<task topic>`, on the node of a task
+/// decorator (`@app.task(queue="Q")`: Q carries the task) or of one send
+/// (`t.apply_async(queue="Q")`: Q carries this send). Read at query time only, as an alias of
+/// the queue name: the queue is no topic, so no edge or registry pair joins its sites (a hub
+/// would chain every producer on Q to every consumer on Q). Never becomes an edge by itself.
+pub const CELERY_QUEUE_PREFIX: char = '&';
 
 /// A parsed [`HANDLER_REF_PREFIX`] record.
 struct HandlerRef<'a> {
@@ -275,9 +363,10 @@ pub struct ImpactFlow<'g> {
     pub topics: Vec<&'g ContractNode>,
     pub downstream_consumers: Vec<&'g ContractNode>,
     pub related_sagas: Vec<&'g ContractNode>,
-    /// Hops past the first: producers declared in the file of a consumer
-    /// reached on the previous hop (a handler that re-emits), through which
-    /// the walk continued. Linked by file, not by a call edge.
+    /// Hops past the first: producers a consumer reached on the previous hop
+    /// publishes through, found by the chain engine (`contracts::flow`): through
+    /// resolved calls (ids in `call_linked_producers`), else declared in the
+    /// consumer's own file (the 8.x rule, a handler that re-emits).
     pub downstream_producers: Vec<&'g ContractNode>,
     /// Consumers (or sagas) the walk reached but did not expand because the
     /// depth limit was hit: a higher `depth` would follow them. Nothing is
@@ -288,12 +377,30 @@ pub struct ImpactFlow<'g> {
     /// chain, or a hop whose publish name is resolved at runtime. Sorted by
     /// location.
     pub chain_end: Vec<&'g ContractNode>,
+    /// Ids (sorted) of the `downstream_producers` reached through a resolved call
+    /// path (`Calls` edges); the others are linked by the same-file fallback.
+    pub call_linked_producers: Vec<NodeId>,
+    /// Sites linked to the target by a wildcard (9.0 T19), each with the key it matched through:
+    /// for a concrete target, the consumers of the wildcard subscription that covers it
+    /// (`kitchen.accepted` heard through `kitchen.*`); for a wildcard target, the producers of the
+    /// concrete subjects it covers. Always `heuristic` (a link by pattern).
+    pub via_keys: BTreeMap<NodeId, CompactStr>,
+    /// A wildcard target matched more concrete producers than [`MAX_WILDCARD_PRODUCERS`]: the rest
+    /// are not listed.
+    pub wildcard_cut: bool,
+    /// Sites listed because a Celery queue route carries them (9.0 T105b), each with the task it
+    /// carries: a task routed to the target queue by its decorator, a send routed there by
+    /// `queue=`. A site registered on the target itself is not in the map.
+    pub queue_tasks: BTreeMap<NodeId, CompactStr>,
+    /// The target named no topic and no Celery queue, so the rows are on the topics whose key
+    /// merely contains it (sorted keys; empty for an exact or wildcard match).
+    pub contains_only: Vec<CompactStr>,
     /// Number of source files in the index searched during this flow trace.
     pub files_scanned: usize,
 }
 
 /// Whether an impacted element lives in the service that owns the changed
-/// contract (plan 4 step 4.6a). The graph has no "service" field, so the
+/// contract. The graph has no "service" field, so the
 /// service is the root (`repo_id`): see [`ContractGraph::impact_matrix`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -354,13 +461,33 @@ pub struct ImpactRow<'g> {
     /// the topic match (async rows).
     pub confidence: EdgeConfidence,
     /// Contract node the row is linked through: the proto method it
-    /// implements/calls, or its service for a service-level client. `None` for
-    /// a direct name match with no edge and for async rows.
+    /// implements/calls, or its service for a service-level client; for a
+    /// call-site producer row (9.0), the declaration that makes the call. `None`
+    /// for a direct name match with no edge and for other async rows.
     pub via: Option<&'g ContractNode>,
+    /// The one broker the row's site is known to talk to, shown as a `broker:` qualifier on the
+    /// name (`rabbitmq:orders`) like a topic hub's. `None` for gRPC rows, for a topic hub (its
+    /// name already carries it), for a site whose broker is not statically known, and for a
+    /// site known on several brokers.
+    pub broker: Option<Broker>,
+    /// With `broker`: the site is named after its channel (`orders`), so the renderer writes
+    /// `kafka:orders`; a function or class (`startBilling`) is written `startBilling (kafka)`,
+    /// which no reader takes for a channel name.
+    pub channel_named: bool,
+    /// The wildcard the row is linked through (9.0 T19): the subscription that covers a concrete
+    /// target, or the concrete subject a wildcard target covers. `None` for a direct match.
+    pub via_key: Option<CompactStr>,
+    /// The task a Celery queue route links the row to (9.0 T105b): `ovens` lists the producers
+    /// of the tasks the queue carries, and says which task each is. `None` for a direct match.
+    pub queue_task: Option<CompactStr>,
+    /// A consumer row's handler (`Class.method`): the callable its site is attached to, or,
+    /// when that handler reaches no publish and was not kept, the one the file's facts say
+    /// holds the site. `None` at module level or on a class-level decorator.
+    pub handler: Option<CompactStr>,
 }
 
-/// Impact matrix of a change to a gRPC method/service or an async event
-/// (plan 4 step 4.6a). `rows` are deduplicated and totally ordered.
+/// Impact matrix of a change to a gRPC method/service or an async event.
+/// `rows` are deduplicated and totally ordered.
 #[derive(Debug, Clone, Serialize)]
 pub struct ImpactMatrix<'g> {
     pub target: CompactStr,
@@ -379,6 +506,9 @@ pub struct ImpactMatrix<'g> {
     /// The walk continued past the first hop through producers found in a
     /// consumer's file ([`ImpactFlow::downstream_producers`]).
     pub file_linked_hops: bool,
+    /// The walk continued past the first hop through resolved calls from a
+    /// consumer to a publish ([`ImpactFlow::call_linked_producers`]).
+    pub call_linked_hops: bool,
     /// Hops requested (clamped), for the depth-limit note.
     pub depth: usize,
     /// See [`ImpactFlow::unexpanded`], without nodes in test files.
@@ -390,6 +520,12 @@ pub struct ImpactMatrix<'g> {
     pub event_only_in_tests: bool,
     /// Rows left out because `hide` judged their node a test file.
     pub hidden_rows: usize,
+    /// See [`ImpactFlow::wildcard_cut`].
+    pub wildcard_cut: bool,
+    /// The rows come in part from Celery queue routes (see [`ImpactFlow::queue_tasks`]).
+    pub queue_routes: bool,
+    /// See [`ImpactFlow::contains_only`].
+    pub contains_only: Vec<CompactStr>,
 }
 
 /// In-memory graph of polyglot architecture contracts and dependencies.
@@ -415,6 +551,21 @@ pub struct ContractGraph {
     reverse_deps: HashMap<CompactStr, Vec<NodeId>>,
     topic_producers: HashMap<CompactStr, Vec<NodeId>>,
     topic_consumers: HashMap<CompactStr, Vec<NodeId>>,
+    /// Per topic key, the spelling each registered site wrote it with (see [`topic_spelling`]).
+    /// Display only, read through `topic_display`; pruned with the site by `patch_files`. A site
+    /// added by `add_edge` records none and has no say.
+    topic_spellings: HashMap<CompactStr, Vec<(NodeId, CompactStr)>>,
+    /// Per topic key and site, the brokers a producer / consumer is statically known to talk
+    /// to (a [`Broker::bit`] mask). A site with no entry has an unknown broker. Never read
+    /// for display: the topic pass partitions a name's sites by it (see `broker`).
+    producer_brokers: HashMap<CompactStr, HashMap<NodeId, u32>>,
+    consumer_brokers: HashMap<CompactStr, HashMap<NodeId, u32>>,
+    /// The broker of a node that is itself one site of a broker interaction (a TypeScript call
+    /// site named after its topic); read only to tell the topic rows of a query apart.
+    node_brokers: HashMap<NodeId, Broker>,
+    /// Hubs `(key, broker)` whose wildcard subscription was cut at [`MAX_WILDCARD_PRODUCERS`]
+    /// by the last topic pass. Counted in `IndexHealth`, shown by `doctor`.
+    wildcard_capped: BTreeSet<(CompactStr, Option<Broker>)>,
     rpc_calls: Vec<(NodeId, CompactStr)>,
     /// Producer / consumer nodes registered by a heuristic source (declarative
     /// patterns by default): their topic edges are `heuristic`, not `exact`.
@@ -432,6 +583,32 @@ pub struct ContractGraph {
     /// look them up by, kept current by `add_node` / `remove_nodes`, so a
     /// delta finds a changed handler's or call's candidates without a scan.
     grpc_index: delta::GrpcIndex,
+
+    /// Raw call facts per file (see `calls`), dropped with their file by `patch_files`.
+    call_facts: BTreeMap<FilePath, calls::FileCallFacts>,
+    /// Payload facts per file (9.0 T11, see `payload`), dropped with their file by `patch_files`.
+    payload_facts: BTreeMap<FilePath, std::sync::Arc<payload::FilePayloads>>,
+    /// `Callable` nodes and `Calls` edges, rebuilt from `call_facts` after every
+    /// reconcile. Kept apart from `nodes` / `edges`: no index or delta rule sees them.
+    derived_calls: calls::DerivedCalls,
+    /// Set by every change the calls layer reads (`call_facts`, a producer or consumer
+    /// registered on a node of a file with call facts); cleared by `derive_calls`.
+    calls_dirty: bool,
+    /// `[[engines.calls.dispatch]]`, compiled (see `dispatch`): set once by the indexer before
+    /// the first derive, carried by every clone of the graph.
+    dispatch: std::sync::Arc<Vec<dispatch::CompiledRule>>,
+    /// Configured dispatch rules the engine does not read (invalid, or past the cap).
+    dispatch_ignored: usize,
+    /// `[[engines.calls.mark]]`, compiled (see `marks`): set once by the indexer like `dispatch`.
+    marks: std::sync::Arc<Vec<marks::CompiledMark>>,
+    /// Workspace roots the `path` selector of a mark rule is relative to.
+    mark_roots: std::sync::Arc<Vec<std::path::PathBuf>>,
+    /// Configured mark rules the engine does not read (invalid, or past the cap).
+    marks_ignored: usize,
+    /// Test override of [`MAX_DERIVED_CALL_SITES`] (0: the constant).
+    call_site_budget: usize,
+    /// Test override of [`MAX_STRUCTURAL_PAIRS`] (0: the constant).
+    structural_pair_budget: usize,
 
     next_node_id: u32,
 }
@@ -463,8 +640,12 @@ impl ContractGraph {
         self.file_to_nodes.len()
     }
 
+    /// A reconciled node, or a derived `Callable` (ids from [`CALLABLE_ID_BASE`]).
     pub fn get_node(&self, id: NodeId) -> Option<&ContractNode> {
-        self.nodes.get(&id)
+        match id.checked_sub(CALLABLE_ID_BASE) {
+            Some(k) => self.derived_calls.callables.get(k as usize),
+            None => self.nodes.get(&id),
+        }
     }
 
     #[inline]

@@ -203,8 +203,6 @@ fn malformed_components_do_not_panic_or_parse_the_template() {
     }
 }
 
-// ---- review round 1 (PR #85) ------------------------------------------------------------
-
 #[test]
 fn long_template_and_style_lines_do_not_hide_the_script() {
     let svg = format!("<svg><path d=\"{}\"/></svg>", "M0 0 L10 10 ".repeat(200));
@@ -369,8 +367,6 @@ fn a_component_and_a_module_of_the_same_name_are_two_modules() {
     assert_eq!(targets("A"), vec!["ui/Foo.vue".to_string()]);
     assert_eq!(targets("B"), vec!["ui/Foo.ts".to_string()]);
 }
-
-// ---- review round 2 (PR #85) ------------------------------------------------------------
 
 #[test]
 fn the_block_scanner_is_linear_on_hostile_components() {

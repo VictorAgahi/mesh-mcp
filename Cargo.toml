@@ -15,7 +15,7 @@ edition = "2021"
 rust-version = "1.90"
 license = "Apache-2.0 OR MIT"
 authors = ["CausalMesh Enterprise Contributors"]
-repository = "https://github.com/VictorAgahi/causalmesh"
+repository = "https://github.com/VictorAgahi/mesh-mcp"
 
 [workspace.dependencies]
 mesh-core = { path = "crates/mesh-core" }
@@ -92,3 +92,8 @@ strip = true
 unwrap_used = "deny"
 expect_used = "warn"
 panic = "deny"
+
+# Dev loop (agents and humans): 5.8 GB and 64 s cold for `cargo test --workspace --no-run` with full
+# debuginfo; see the commit message for the measured effect. Release is untouched on purpose.
+[profile.dev]
+debug = "line-tables-only"

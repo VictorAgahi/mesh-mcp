@@ -1,4 +1,7 @@
+use super::java_topics::{annotation_names, ClassFacts, Local, MethodFacts, TopicScope};
 use mesh_core::{CompactStr, ContractNode, FilePath, NodeKind, RepoId};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use tree_sitter::{Node, Parser, Tree};
@@ -13,7 +16,20 @@ type ExtractedRelations = (
     Vec<(usize, CompactStr)>,
 );
 
+/// `@Value` placeholder fields (`name -> "${key}"`) of each class declaration, by node id.
+type ClassValueFields = HashMap<usize, HashMap<String, String>>;
+
 pub struct JavaExtractor;
+
+/// State shared by the Kafka topic reads of one file.
+#[derive(Default)]
+struct TopicRun<'t> {
+    /// A bounded dead-letter destination search stopped short.
+    walk_cut: Cell<bool>,
+    /// The facts of the methods, constructors and lambdas around an anonymous class, by node id:
+    /// computed once, not once per member of the class.
+    frames: RefCell<HashMap<usize, MethodFacts<'t>>>,
+}
 
 impl JavaExtractor {
     /// Test/ad-hoc entry point: parses `content` itself. Production indexing goes
@@ -42,14 +58,27 @@ impl JavaExtractor {
     ///     against the node whose line range actually references the imported
     ///     symbol, mirroring the TS "is it used in this node's body" heuristic so a
     ///     file-level import doesn't fan out to every symbol in the file.
-    ///   - `producers`: `KafkaTemplate.send(...)` call sites found within a method
-    ///     body, keyed to that method's node.
+    ///   - `producers`: `send(...)` calls on a Kafka producer (receiver resolved by its
+    ///     declared type, see `jvm_brokers::kafka_sends`) found within a method body, keyed
+    ///     to that method's node.
     pub fn extract_relations(
         file_path: &Path,
         content: &str,
         repo_id: RepoId,
         tree: &Tree,
     ) -> ExtractedRelations {
+        Self::extract_relations_capped(file_path, content, repo_id, tree).0
+    }
+
+    /// [`Self::extract_relations`], and whether a bounded walk of the file stopped short (the
+    /// dead-letter destination search of a method): the caller counts the file in
+    /// `IndexHealth::files_jvm_brokers_capped`.
+    pub fn extract_relations_capped(
+        file_path: &Path,
+        content: &str,
+        repo_id: RepoId,
+        tree: &Tree,
+    ) -> (ExtractedRelations, bool) {
         let file_path: FilePath = Arc::from(file_path);
         let mut nodes = Vec::new();
         let mut producers = Vec::new();
@@ -57,6 +86,17 @@ impl JavaExtractor {
         let root = tree.root_node();
         let source_bytes = content.as_bytes();
         let mut package_name = CompactStr::default();
+        let mut value_fields = HashMap::new();
+        Self::collect_class_value_fields(root, content, &mut value_fields, 0);
+        let kafka_sends = super::jvm_brokers::kafka_sends(tree, content);
+        // `new DeadLetterPublishingRecoverer(..)` of spring-kafka's `listener` package.
+        let dead_letters = content.contains("DeadLetterPublishingRecoverer")
+            && content.contains("org.springframework.kafka.listener");
+        let run = TopicRun::default();
+        let mut class_facts = HashMap::new();
+        if !kafka_sends.is_empty() || dead_letters {
+            Self::collect_class_facts(root, source_bytes, &mut class_facts);
+        }
 
         Self::visit_node(
             root,
@@ -67,6 +107,11 @@ impl JavaExtractor {
             &mut nodes,
             &mut producers,
             &mut rpc_calls,
+            &value_fields,
+            &class_facts,
+            &kafka_sends,
+            dead_letters,
+            &run,
             None,
             0,
         );
@@ -89,7 +134,10 @@ impl JavaExtractor {
             }
         }
 
-        (nodes, dependencies, producers, rpc_calls)
+        (
+            (nodes, dependencies, producers, rpc_calls),
+            run.walk_cut.get(),
+        )
     }
 
     /// Walks the tree collecting `import_declaration` nodes into
@@ -189,64 +237,279 @@ impl JavaExtractor {
         services
     }
 
-    /// Finds `<kafkaIdent>.send(<topic>, ...)` call sites within `text`, returning
-    /// the first topic literal found (Spring's `KafkaTemplate.send` producer API).
-    /// Finds `<kafkaIdent>.send(<topic>, ...)` and returns `<topic>` only
-    /// when it's a genuine string literal in first-argument position. The
-    /// search used to look for the first `"` anywhere in the *rest of the
-    /// method text* after `.send(` with no bound on the call's own closing
-    /// paren — so `kafkaTemplate.send(topicVar, msg); logger.info("...")`
-    /// could walk straight past the call and pick up an unrelated string
-    /// literal from a completely different statement as the "topic".
-    fn extract_kafka_producer_topic(text: &str) -> Option<String> {
-        let lower = text.to_lowercase();
-        let mut search_start = 0;
-        while let Some(rel_idx) = lower[search_start..].find(".send(") {
-            let idx = search_start + rel_idx;
-            let before = &text[..idx];
-            let ident_start = before
-                .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .map(|p| p + 1)
-                .unwrap_or(0);
-            let receiver = &before[ident_start..idx];
-            let call_start = idx + ".send(".len();
-            if receiver.to_lowercase().contains("kafka") {
-                // Bound the search to this call's own argument list by
-                // matching balanced parens from the '(' already consumed.
-                let mut depth = 1i32;
-                let mut call_end = None;
-                for (i, c) in text[call_start..].char_indices() {
-                    match c {
-                        '(' => depth += 1,
-                        ')' => {
-                            depth -= 1;
-                            if depth == 0 {
-                                call_end = Some(call_start + i);
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                if let Some(call_end) = call_end {
-                    let args = text[call_start..call_end].trim_start();
-                    // Only a literal in first-argument position counts —
-                    // not any quote found later among the other arguments.
-                    if let Some(rest) = args.strip_prefix('"') {
-                        if let Some(q_end) = rest.find('"') {
-                            return Some(rest[..q_end].to_string());
-                        }
-                    }
+    /// The Kafka topics a method or constructor writes: [`Self::kafka_producer_topic`] of its first
+    /// resolvable `send`, then the destinations of a `DeadLetterPublishingRecoverer` built in it
+    /// (`dead_letter_topics`, only when `dead_letters`). The `@Value` fields are those of the class
+    /// it sits in (scoped per class, so a same-named field of another class is not mistaken for it);
+    /// the parameters and locals of the method hide them.
+    fn kafka_topics_of<'t>(
+        decl: Node<'t>,
+        source: &[u8],
+        value_fields: &ClassValueFields,
+        class_facts: &HashMap<usize, ClassFacts<'t>>,
+        sends: &HashSet<(usize, usize)>,
+        dead_letters: bool,
+        run: &TopicRun<'t>,
+    ) -> Vec<String> {
+        if sends.is_empty() && !dead_letters {
+            return Vec::new();
+        }
+        let class = Self::enclosing_class(decl);
+        // In an anonymous class the outer class's `@Value` fields are still read, except the
+        // names the anonymous class declares itself. shortcut: a field the anonymous class
+        // inherits from its supertype is not seen, upgrade to a supertype lookup if that shows up.
+        let (outer, shadowed, frames) = match class {
+            Some(c) => (Some(c), HashSet::new(), Vec::new()),
+            None => Self::outer_class_of_anonymous(decl, source),
+        };
+        let mut visible: HashMap<String, String> = outer
+            .and_then(|c| value_fields.get(&c.id()))
+            .cloned()
+            .unwrap_or_default();
+        visible.retain(|name, _| !shadowed.contains(name));
+        // A parameter, local or lambda parameter of the code around the anonymous class that is in
+        // view of it hides the field too (a method whose walk was cut hides all of them).
+        for frame in frames {
+            let mut cache = run.frames.borrow_mut();
+            let facts = cache
+                .entry(frame.id())
+                .or_insert_with(|| MethodFacts::of(frame, source));
+            if facts.capped() {
+                visible.clear();
+            } else {
+                visible.retain(|name, _| matches!(facts.local_at(name, decl), Local::None));
+            }
+        }
+        let method = MethodFacts::of(decl, source);
+        let scope = TopicScope {
+            source,
+            method: &method,
+            class: class.and_then(|c| class_facts.get(&c.id())),
+            fields: &visible,
+        };
+        let mut out: Vec<String> = Vec::new();
+        out.extend(Self::kafka_producer_topic(decl, sends, &scope));
+        if dead_letters {
+            out.extend(Self::dead_letter_topics(decl, &scope, run));
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The topic of the first Kafka `send` call inside `method` (one of `sends`, the calls
+    /// `jvm_brokers::kafka_sends` resolved to a Kafka producer by receiver type), as the call
+    /// itself writes it ([`TopicScope::topic_arg`]). A variable the file does not pin to one
+    /// literal, a concatenation or a method result names nothing: no topic is guessed. Comments
+    /// and strings are not call sites, the walk is iterative.
+    fn kafka_producer_topic<'t>(
+        method: Node<'t>,
+        sends: &HashSet<(usize, usize)>,
+        scope: &TopicScope<'_, 't>,
+    ) -> Option<String> {
+        if sends.is_empty() {
+            return None;
+        }
+        let mut stack = vec![method];
+        while let Some(n) = stack.pop() {
+            if n.kind() == "method_invocation" && sends.contains(&(n.start_byte(), n.end_byte())) {
+                let first = n
+                    .child_by_field_name("arguments")
+                    .and_then(|a| a.named_child(0));
+                if let Some(topic) = first.and_then(|a| scope.topic_arg(a, 0, 0)) {
+                    return Some(topic);
                 }
             }
-            search_start = call_start;
+            let mut cursor = n.walk();
+            let children: Vec<Node> = n.named_children(&mut cursor).collect();
+            stack.extend(children.into_iter().rev());
         }
         None
     }
 
+    /// The topics a `new DeadLetterPublishingRecoverer(template, resolver)` built in `method` can
+    /// publish to: every `new TopicPartition(topic, ...)` its arguments write (the destination
+    /// resolver lambda), the topic read like a `send` topic. The one-argument form routes to
+    /// `<topic>.DLT` of the failed record at runtime and names nothing here.
+    ///
+    /// The walk visits at most `MAX_NODES` nodes; a method that names a recoverer and is cut sets `walk_cut` (the file is
+    /// counted in `IndexHealth::files_jvm_brokers_capped`), it is never read as having no recoverer.
+    fn dead_letter_topics<'t>(
+        method: Node<'t>,
+        scope: &TopicScope<'_, 't>,
+        run: &TopicRun<'t>,
+    ) -> Vec<String> {
+        const MAX_NODES: usize = 4096;
+        let source = scope.source;
+        let mut out = Vec::new();
+        let mut seen = 0;
+        let mut stack = vec![method];
+        while let Some(n) = stack.pop() {
+            seen += 1;
+            if seen > MAX_NODES {
+                Self::note_cut(method, source, run);
+                break;
+            }
+            if n.kind() == "object_creation_expression"
+                && Self::created_type(n, source) == Some("DeadLetterPublishingRecoverer")
+            {
+                let mut inner = vec![n];
+                while let Some(m) = inner.pop() {
+                    seen += 1;
+                    if seen > MAX_NODES {
+                        Self::note_cut(method, source, run);
+                        break;
+                    }
+                    if m.id() != n.id()
+                        && m.kind() == "object_creation_expression"
+                        && Self::created_type(m, source) == Some("TopicPartition")
+                    {
+                        let first = m
+                            .child_by_field_name("arguments")
+                            .and_then(|a| a.named_child(0));
+                        out.extend(first.and_then(|a| scope.topic_arg(a, 0, 0)));
+                    }
+                    let mut cursor = m.walk();
+                    inner.extend(m.named_children(&mut cursor));
+                }
+                continue;
+            }
+            let mut cursor = n.walk();
+            let children: Vec<Node> = n.named_children(&mut cursor).collect();
+            stack.extend(children.into_iter().rev());
+        }
+        out
+    }
+
+    /// A search of `method` for recoverers stopped short: counted when the method names one at all
+    /// (a big method that does not is not a cut search).
+    fn note_cut(method: Node, source: &[u8], run: &TopicRun) {
+        const NAME: &[u8] = b"DeadLetterPublishingRecoverer";
+        let text = source
+            .get(method.start_byte()..method.end_byte())
+            .unwrap_or_default();
+        if text.windows(NAME.len()).any(|w| w == NAME) {
+            run.walk_cut.set(true);
+        }
+    }
+
+    /// The simple name of the class a `new` expression creates.
+    pub(super) fn created_type<'s>(new: Node, source: &'s [u8]) -> Option<&'s str> {
+        let ty = new.child_by_field_name("type")?;
+        let text = ty.utf8_text(source).ok()?;
+        let base = text.split('<').next().unwrap_or(text).trim();
+        Some(base.rsplit('.').next().unwrap_or(base))
+    }
+
+    /// Whether `node` sits in a class whose bean stereotype is commented out (`//@Component`,
+    /// `/* @Service */`: a comment that is nothing but annotations) and that carries no live
+    /// annotation the rule does not know: Spring never registers it, so its Kafka listeners and
+    /// sends are dead. A live stereotype, `@Named` or a custom (possibly meta-annotated)
+    /// annotation keeps the sites.
+    fn in_disabled_bean(node: Node, source: &[u8]) -> bool {
+        const STEREOTYPES: &[&str] = &[
+            "Component",
+            "Service",
+            "Configuration",
+            "Controller",
+            "RestController",
+            "Repository",
+            "ControllerAdvice",
+            "RestControllerAdvice",
+        ];
+        // Annotations that neither register the class nor can stand for a stereotype.
+        const INERT: &[&str] = &[
+            "Slf4j",
+            "Log",
+            "Log4j",
+            "Log4j2",
+            "CommonsLog",
+            "JBossLog",
+            "Getter",
+            "Setter",
+            "Data",
+            "Builder",
+            "ToString",
+            "EqualsAndHashCode",
+            "NoArgsConstructor",
+            "AllArgsConstructor",
+            "RequiredArgsConstructor",
+            "SuppressWarnings",
+            "Deprecated",
+            "EnableKafka",
+        ];
+        // `@Name` or `@Name(..)`: the name, when the text is exactly one annotation.
+        fn annotation(segment: &str) -> Option<&str> {
+            let rest = segment.strip_prefix('@')?;
+            let end = rest
+                .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+                .unwrap_or(rest.len());
+            let (name, tail) = rest.split_at(end);
+            let tail = tail.trim();
+            (!name.is_empty()
+                && (tail.is_empty() || (tail.starts_with('(') && tail.ends_with(')'))))
+            .then_some(name)
+        }
+        // A comment whose whole text is annotations (`//@A //@B`, `/* @A */`), one a stereotype.
+        let is_commented_stereotype = |text: &str| -> bool {
+            let text = text.trim();
+            let body = match text.strip_prefix("//") {
+                Some(b) => b,
+                None => text
+                    .strip_prefix("/*")
+                    .map_or("", |b| b.strip_suffix("*/").unwrap_or(b)),
+            };
+            let mut stereotype = false;
+            for segment in body.trim_start_matches('*').split("//") {
+                let segment = segment.trim();
+                if segment.is_empty() {
+                    continue;
+                }
+                match annotation(segment) {
+                    Some(name) => stereotype |= STEREOTYPES.contains(&name),
+                    None => return false,
+                }
+            }
+            stereotype
+        };
+        let mut cur = node.parent();
+        while let Some(class) = cur {
+            cur = class.parent();
+            if class.kind() != "class_declaration" {
+                continue;
+            }
+            let mut commented = false;
+            let mut cursor = class.walk();
+            let modifiers = class
+                .children(&mut cursor)
+                .find(|c| c.kind() == "modifiers");
+            if let Some(m) = modifiers {
+                let mut inner = m.walk();
+                commented |= m
+                    .children(&mut inner)
+                    .filter(|c| matches!(c.kind(), "line_comment" | "block_comment"))
+                    .any(|c| is_commented_stereotype(c.utf8_text(source).unwrap_or("")));
+            }
+            let mut prev = class.prev_sibling();
+            while let Some(p) =
+                prev.filter(|p| matches!(p.kind(), "line_comment" | "block_comment"))
+            {
+                commented |= is_commented_stereotype(p.utf8_text(source).unwrap_or(""));
+                prev = p.prev_sibling();
+            }
+            let keeps = annotation_names(class, source)
+                .iter()
+                .any(|a| !INERT.contains(a));
+            if commented && !keeps {
+                return true;
+            }
+        }
+        false
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn visit_node(
-        node: Node,
+    fn visit_node<'t>(
+        node: Node<'t>,
         source: &[u8],
         file_path: &FilePath,
         repo_id: RepoId,
@@ -254,6 +517,11 @@ impl JavaExtractor {
         nodes: &mut Vec<ContractNode>,
         producers: &mut Vec<(usize, CompactStr)>,
         rpc_calls: &mut Vec<(usize, CompactStr)>,
+        value_fields: &ClassValueFields,
+        class_facts: &HashMap<usize, ClassFacts<'t>>,
+        kafka_sends: &HashSet<(usize, usize)>,
+        dead_letters: bool,
+        run: &TopicRun<'t>,
         enclosing_class_idx: Option<usize>,
         depth: usize,
     ) {
@@ -346,7 +614,20 @@ impl JavaExtractor {
                     }
                 }
 
-                if Self::has_annotation(&full_anno, "KafkaListener") {
+                let is_listener = Self::has_annotation(&full_anno, "KafkaListener");
+                let producer_topics = Self::kafka_topics_of(
+                    node,
+                    source,
+                    value_fields,
+                    class_facts,
+                    kafka_sends,
+                    dead_letters,
+                    run,
+                );
+                // A class whose stereotype is commented out is no bean: it has no sites.
+                let dead_class = (is_listener || !producer_topics.is_empty())
+                    && Self::in_disabled_bean(node, source);
+                if is_listener && !dead_class {
                     kind = NodeKind::KafkaTopic;
                     topic_target = Self::extract_annotation_text(&full_anno, "KafkaListener")
                         .and_then(|scoped| Self::extract_annotation_param(scoped, "topics"));
@@ -385,7 +666,6 @@ impl JavaExtractor {
                 };
 
                 let method_text = node.utf8_text(source).unwrap_or("");
-                let producer_topic = Self::extract_kafka_producer_topic(method_text);
                 let grpc_client_services = Self::extract_grpc_client_services(method_text);
 
                 nodes.push(ContractNode {
@@ -401,8 +681,10 @@ impl JavaExtractor {
                     docstring: None,
                 });
 
-                if let Some(topic) = producer_topic {
-                    producers.push((nodes.len() - 1, CompactStr::new(topic)));
+                if !dead_class {
+                    for topic in producer_topics {
+                        producers.push((nodes.len() - 1, CompactStr::new(topic)));
+                    }
                 }
                 for service in grpc_client_services {
                     rpc_calls.push((nodes.len() - 1, CompactStr::new(service)));
@@ -418,6 +700,21 @@ impl JavaExtractor {
                 // stub built here is attributed to the *enclosing class's*
                 // node instead of a synthetic constructor node.
                 if let Some(class_idx) = enclosing_class_idx {
+                    // A Kafka send in a constructor (a startup message) is the class's too.
+                    let topics = Self::kafka_topics_of(
+                        node,
+                        source,
+                        value_fields,
+                        class_facts,
+                        kafka_sends,
+                        dead_letters,
+                        run,
+                    );
+                    if !topics.is_empty() && !Self::in_disabled_bean(node, source) {
+                        for topic in topics {
+                            producers.push((class_idx, CompactStr::new(topic)));
+                        }
+                    }
                     let ctor_text = node.utf8_text(source).unwrap_or("");
                     for service in Self::extract_grpc_client_services(ctor_text) {
                         rpc_calls.push((class_idx, CompactStr::new(service)));
@@ -438,6 +735,11 @@ impl JavaExtractor {
                 nodes,
                 producers,
                 rpc_calls,
+                value_fields,
+                class_facts,
+                kafka_sends,
+                dead_letters,
+                run,
                 child_enclosing_class_idx,
                 depth + 1,
             );
@@ -500,6 +802,215 @@ impl JavaExtractor {
             }
         }
         None
+    }
+
+    /// The names a method declares (parameters, locals, lambda parameters, pattern variables):
+    /// a bare name among them is not a field of the class.
+    pub(super) fn local_names(method: Node, source: &[u8]) -> HashSet<String> {
+        MethodFacts::of(method, source).names()
+    }
+
+    /// Fills `out` with the [`ClassFacts`] of every class and record declaration, by node id.
+    fn collect_class_facts<'t>(
+        root: Node<'t>,
+        source: &[u8],
+        out: &mut HashMap<usize, ClassFacts<'t>>,
+    ) {
+        let mut stack = vec![root];
+        while let Some(n) = stack.pop() {
+            if matches!(n.kind(), "class_declaration" | "record_declaration") {
+                out.insert(n.id(), ClassFacts::of(n, source));
+            }
+            let mut cursor = n.walk();
+            stack.extend(n.named_children(&mut cursor));
+        }
+    }
+
+    /// The nearest class or record declaration around `node`; none inside an anonymous class
+    /// body (`new T() { .. }`, an enum constant body), whose members may shadow the outer fields.
+    fn enclosing_class(node: Node) -> Option<Node> {
+        let mut cur = node.parent();
+        while let Some(n) = cur {
+            if matches!(n.kind(), "class_declaration" | "record_declaration") {
+                return Some(n);
+            }
+            if n.kind() == "class_body"
+                && n.parent().is_some_and(|p| {
+                    matches!(p.kind(), "object_creation_expression" | "enum_constant")
+                })
+            {
+                return None;
+            }
+            cur = n.parent();
+        }
+        None
+    }
+
+    /// For a node inside an anonymous class body (`new T() { .. }`): the class declaration around
+    /// that body, the names of the fields the anonymous class bodies in between declare, and the
+    /// methods, constructors, lambdas and initializers in between (whose own names hide the outer
+    /// fields too). None when no class declaration surrounds it, or an enum constant body does.
+    fn outer_class_of_anonymous<'t>(
+        node: Node<'t>,
+        source: &[u8],
+    ) -> (Option<Node<'t>>, HashSet<String>, Vec<Node<'t>>) {
+        let mut shadowed = HashSet::new();
+        let mut frames = Vec::new();
+        let mut cur = node.parent();
+        while let Some(n) = cur {
+            if matches!(n.kind(), "class_declaration" | "record_declaration") {
+                return (Some(n), shadowed, frames);
+            }
+            if matches!(
+                n.kind(),
+                "method_declaration"
+                    | "constructor_declaration"
+                    | "lambda_expression"
+                    | "static_initializer"
+            ) || (n.kind() == "block" && n.parent().is_some_and(|p| p.kind() == "class_body"))
+            {
+                frames.push(n);
+            }
+            if n.kind() == "class_body" {
+                let owner = n.parent().map(|p| p.kind());
+                if owner == Some("enum_constant") {
+                    return (None, HashSet::new(), Vec::new());
+                }
+                if owner != Some("object_creation_expression") {
+                    cur = n.parent();
+                    continue;
+                }
+                let mut cursor = n.walk();
+                for field in n
+                    .named_children(&mut cursor)
+                    .filter(|m| m.kind() == "field_declaration")
+                {
+                    let mut inner = field.walk();
+                    shadowed.extend(
+                        field
+                            .children_by_field_name("declarator", &mut inner)
+                            .filter_map(|d| d.child_by_field_name("name"))
+                            .filter_map(|name| name.utf8_text(source).ok())
+                            .map(str::to_string),
+                    );
+                }
+            }
+            cur = n.parent();
+        }
+        (None, HashSet::new(), Vec::new())
+    }
+
+    /// Fills `out` with [`Self::value_placeholder_fields`] of every class declaration's own
+    /// text, by node id. Nested classes are scanned in their own right (and their text is
+    /// part of the outer class's scan: an outer field read from an inner method is not
+    /// seen, an inner `@Value` field is also seen by outer methods of the same name).
+    fn collect_class_value_fields(
+        node: Node,
+        content: &str,
+        out: &mut ClassValueFields,
+        depth: usize,
+    ) {
+        if depth > crate::guard::AstGuard::MAX_NESTING_DEPTH {
+            return;
+        }
+        if matches!(node.kind(), "class_declaration" | "record_declaration") {
+            // The class's own text: nested type declarations are scanned in their own right,
+            // their fields are not this class's.
+            let mut own = String::new();
+            let mut at = node.start_byte();
+            let mut nested: Vec<(usize, usize)> = Vec::new();
+            let mut cursor = node.walk();
+            for body in node
+                .children(&mut cursor)
+                .filter(|c| c.kind() == "class_body")
+            {
+                let mut inner = body.walk();
+                nested.extend(
+                    body.children(&mut inner)
+                        .filter(|m| {
+                            matches!(
+                                m.kind(),
+                                "class_declaration"
+                                    | "record_declaration"
+                                    | "interface_declaration"
+                                    | "enum_declaration"
+                            )
+                        })
+                        .map(|m| (m.start_byte(), m.end_byte())),
+                );
+            }
+            for (start, end) in nested {
+                own.push_str(content.get(at..start).unwrap_or(""));
+                at = end;
+            }
+            own.push_str(content.get(at..node.end_byte()).unwrap_or(""));
+            {
+                let text = own.as_str();
+                if text.contains("@Value(") {
+                    let fields = Self::value_placeholder_fields(text);
+                    if !fields.is_empty() {
+                        out.insert(node.id(), fields);
+                    }
+                }
+            }
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            Self::collect_class_value_fields(child, content, out, depth + 1);
+        }
+    }
+
+    /// `name -> "${key}"` for every field or parameter of the file annotated
+    /// `@Value("${key}")` / `@Value("${key:default}")`: the Spring way to read a topic name
+    /// from `application.yml`. Bounded; a name injected twice with different keys is
+    /// ambiguous and left out.
+    pub(super) fn value_placeholder_fields(content: &str) -> HashMap<String, String> {
+        const MAX_FIELDS: usize = 256;
+        let mut out: HashMap<String, String> = HashMap::new();
+        let mut dup: HashSet<String> = HashSet::new();
+        let mut from = 0;
+        while let Some(rel) = content[from..].find("@Value(") {
+            let open = from + rel + "@Value(".len();
+            from = open;
+            let Some(close_rel) = content[open..].find(')') else {
+                break;
+            };
+            let literal = content[open..open + close_rel].trim();
+            let Some(inner) = literal
+                .strip_prefix('"')
+                .and_then(|l| l.strip_suffix('"'))
+                .filter(|l| {
+                    l.starts_with("${") && l.ends_with('}') && l.matches("${").count() == 1
+                })
+            else {
+                continue;
+            };
+            // The declared name: the last identifier before the `;` `,` `)` `=` that ends
+            // the field or parameter.
+            let after = &content[open + close_rel + 1..];
+            let Some(end) = after.find([';', ',', ')', '=']) else {
+                continue;
+            };
+            let Some(name) = after[..end]
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .rfind(|w| !w.is_empty())
+            else {
+                continue;
+            };
+            if out.len() >= MAX_FIELDS && !out.contains_key(name) {
+                break;
+            }
+            match out.get(name) {
+                Some(prev) if prev != inner => {
+                    dup.insert(name.to_string());
+                }
+                _ => {
+                    out.insert(name.to_string(), inner.to_string());
+                }
+            }
+        }
+        out.retain(|k, _| !dup.contains(k));
+        out
     }
 
     fn extract_annotation_param(annotation: &str, param: &str) -> Option<String> {
@@ -828,25 +1339,27 @@ public class BillingListener {
         );
     }
 
-    /// `extract_kafka_producer_topic` must only accept a string literal in
-    /// the `.send(...)` call's own first-argument position, bounded by that
-    /// call's own closing paren. It used to search for the first `"` in the
-    /// *rest of the method text* with no such bound, so a variable-held
-    /// topic followed by an unrelated logging statement could have that
-    /// statement's string picked up as the "topic" instead.
+    fn producers_of(code: &str) -> Vec<String> {
+        let mut parser = parser();
+        let tree = parser.parse(code, None).expect("parse");
+        let (_nodes, _deps, producers, _rpc) =
+            JavaExtractor::extract_relations(Path::new("S.java"), code, 0, &tree);
+        producers.into_iter().map(|(_, t)| t.to_string()).collect()
+    }
+
+    /// Only a string literal in the `.send(...)` call's own first-argument position counts, bounded
+    /// by that call's own closing paren: a variable-held topic followed by an unrelated logging
+    /// statement must not have that statement's string picked up as the "topic".
     #[test]
     fn kafka_producer_topic_does_not_cross_into_later_statement() {
-        let code = r#"kafkaTemplate.send(topicVar, payload); logger.info("database is down");"#;
-        assert_eq!(JavaExtractor::extract_kafka_producer_topic(code), None);
+        let code = r#"class S { void m() { kafkaTemplate.send(topicVar, payload); logger.info("database is down"); } }"#;
+        assert!(producers_of(code).is_empty());
     }
 
     #[test]
     fn kafka_producer_topic_extracts_literal_first_argument() {
-        let code = r#"kafkaTemplate.send("orders.created", payload);"#;
-        assert_eq!(
-            JavaExtractor::extract_kafka_producer_topic(code),
-            Some("orders.created".to_string())
-        );
+        let code = r#"class S { void m() { kafkaTemplate.send("orders.created", payload); } }"#;
+        assert_eq!(producers_of(code), vec!["orders.created".to_string()]);
     }
 
     // --- Item 2: Java import extraction -----------------------------------

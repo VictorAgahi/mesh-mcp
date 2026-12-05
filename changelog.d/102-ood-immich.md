@@ -1,0 +1,1 @@
+- docs(quality): out-of-sample check on immich (guide-only blind init, n = 1): 0 of 6 tasks pass the pre-registered bar; post hoc, downstream rows appear by place but not by handler name (TypeScript decorator consumers).

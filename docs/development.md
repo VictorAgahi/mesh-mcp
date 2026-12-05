@@ -15,8 +15,14 @@ Building, testing and extending MeshMCP. New to the project or to Rust? Read the
   (`dtolnay/rust-toolchain@stable`) and does not run a job on 1.90 itself.
 - **C compiler** (`clang` or `gcc`, MSVC on Windows): the tree-sitter grammars are C code
   compiled by their build scripts.
-- **Platforms exercised by CI**: `ubuntu-latest`, `macos-latest`, `windows-latest` (test suite);
-  `ubuntu-latest` and `macos-latest` (determinism gate, release smoke test, pilot installer test).
+- **Platforms exercised by CI**: pull requests run on `ubuntu-latest` only (test suite with
+  cargo-nextest, determinism gate, release smoke test, pilot installer test, golden corpus).
+  `.github/workflows/platforms.yml` runs `macos-latest` and `windows-latest` (test suite) and the
+  macOS determinism and release smoke checks every Monday and on demand; it never blocks a merge.
+  Platform-only code (`cfg(target_os)` QoS and `nice`, Windows path handling) is therefore not
+  built per pull request: say so in the PR when you touch it. Pull requests that only change
+  `docs/**`, `*.md`, `changelog.d/**`, `scripts/bench/eda/**`, `scripts/dev/**` or
+  `.claude/skills/**` skip the Rust jobs; a new push cancels the run still going for the same ref.
 
 ---
 
@@ -53,10 +59,38 @@ so these run before each commit:
 git config core.hooksPath .githooks
 ```
 
+### Fast loop (make targets)
+
+Measured on 8 cores (macOS, rustc 1.98): `cargo test --release -p mesh-parsers --no-run` takes 231 s cold
+and 182 s after a one-line edit; the dev profile takes 35 s and 4-8 s. Never use `--release` in the edit
+loop. The root `Makefile` is the interface (`make help` lists every target):
+
+| Target | What it does |
+|---|---|
+| `make check` | `cargo check --all-targets` on the crates changed vs `origin/p9/base` and their dependents |
+| `make t CRATE=mesh-parsers TEST=java_typed_producers FILTER=name` | one test binary (or `TEST=lib`, `TEST=all`), dev profile |
+| `make affected` | changed files -> areas (`scripts/dev/areas.json`) -> only those tests; the full suite is CI's job |
+| `make lint` / `make fmt` | clippy `-D warnings` on changed crates / `cargo fmt --all` (CI fails on formatting) |
+| `make mutate FILE=... SED='s/a/b/' CRATE=... TEST=...` | one mutation, prints KILLED or SURVIVED, always restores the file |
+| `make verify TARGET=p9-NN [EXPECT=<sha12>]` | release build and the golden scorer twice (determinism) |
+| `make warm` | seed `CARGO_TARGET_DIR` from a warm baseline (APFS clone, 3 s); `REFRESH=1` rebuilds the baseline |
+| `make symbols Q=name` | symbol lookup with our own `smart_search` (decapitated bodies) instead of reading a 4k-line file |
+| `make ci-local` | what the Linux PR CI runs (slow, rarely needed) |
+
+`make symbols` needs the stable tool binary `~/cargo-targets/dev-tools/mesh-mcp` (`make tools-refresh`, run on a
+fresh `p9/base`). An MCP session's own `smart_search` indexes whatever checkout its server was started on, so it
+may not see your branch; `make symbols` indexes the current worktree. The Rust parser is weaker than the
+others: a file with a line over 1 KB is not indexed, use `rg` and `Read` for those. Per-area playbooks (key files,
+exact commands, invariants, traps, fixtures) are in [`docs/dev/areas/`](dev/areas/); agent skills in `.claude/skills/`.
+
+`[profile.dev] debug = "line-tables-only"` (root `Cargo.toml`) cut a cold `cargo test --workspace --no-run`
+from 64 s to 46 s and the target dir from 5.8 GB to 5.1 GB; backtraces keep file and line, a debugger loses local
+variable values (set `CARGO_PROFILE_DEV_DEBUG=full` for a debugging session). The release profile is untouched.
+
 Other gates in CI:
 
 - `scripts/determinism.sh`: one index fingerprint across sequential and concurrent runs of each
-  example workspace (`ubuntu-latest`, `macos-latest`).
+  example workspace (`ubuntu-latest` per pull request; macOS weekly in `platforms.yml`).
 - `.github/workflows/golden.yml`: gRPC edge precision/recall on the pinned golden corpus, must
   stay at 1.0/1.0.
 - `scripts/test_install_pilot.sh`: the pilot installer run twice under an isolated `HOME` must
@@ -240,9 +274,9 @@ A reload is classified before it runs (`mesh_core::reload_kind`, `ReloadKind`):
 
 | Kind | Config keys | Work |
 | :--- | :--- | :--- |
-| `DisplayOnly` | `http_prefix`, `[workspace.http_prefixes]`, `name`, `version`, `[engines.policy]`, docs `aliases` / `stop_words` / `exact_phrase_boost` / `fuzzy_fallback` | the config is swapped over the running index; no file is read |
+| `DisplayOnly` | `http_prefix`, `[workspace.http_prefixes]`, `name`, `version`, `[engines.policy]`, docs `aliases` / `stop_words` / `exact_phrase_boost` / `fuzzy_fallback`, `[[coverage.ignore]]`, `[[coverage.ignore_rule]]` | the config is swapped over the running index; no file is read |
 | `Partial` | `[[engines.contracts.patterns]]` added, removed or edited | only files a changed pattern's `file_pattern` applies to are extracted again |
-| `Full` | everything else | the index is rebuilt, reusing the per-file parse cache for files whose parse inputs did not change |
+| `Full` | everything else, including `[[coverage.candidates]]` (the cached scan of a snapshot depends on them) | the index is rebuilt, reusing the per-file parse cache for files whose parse inputs did not change |
 
 The classifier fails closed: every config struct is destructured field by field, so adding a key
 is a compile error until it is classified, and a test changes each serialised key in turn and

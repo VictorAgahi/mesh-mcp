@@ -1,17 +1,22 @@
 pub mod analyze_grpc;
 pub mod analyze_impact;
 pub mod diff_mesh;
+pub mod event_anomalies;
+pub mod export_asyncapi;
 pub mod find_dependents;
 pub mod search_docs;
 pub mod smart_search;
 #[cfg(feature = "test-util")]
 pub mod test_slow_op;
+pub mod trace_flow;
 pub mod visualize_mesh;
 
 use crate::protocol::RequestMeta;
 use analyze_grpc::AnalyzeGrpcTool;
 use analyze_impact::AnalyzeImpactTool;
 use diff_mesh::DiffMeshTool;
+use event_anomalies::EventAnomaliesTool;
+use export_asyncapi::ExportAsyncApiTool;
 use find_dependents::FindDependentsTool;
 use mesh_core::AppState;
 use schemars::{schema_for, JsonSchema};
@@ -23,6 +28,7 @@ use smart_search::SmartSearchTool;
 use std::sync::{Arc, LazyLock};
 #[cfg(feature = "test-util")]
 use test_slow_op::TestSlowOpTool;
+use trace_flow::TraceFlowTool;
 use visualize_mesh::VisualizeMeshTool;
 
 /// JSON-RPC error tuple used throughout tool dispatch.
@@ -109,6 +115,9 @@ impl ToolRegistry {
                 ToolRegistry::describe::<SearchDocsTool>(),
                 ToolRegistry::describe::<VisualizeMeshTool>(),
                 ToolRegistry::describe::<DiffMeshTool>(),
+                ToolRegistry::describe::<TraceFlowTool>(),
+                ToolRegistry::describe::<EventAnomaliesTool>(),
+                ToolRegistry::describe::<ExportAsyncApiTool>(),
             ])
         });
         TOOLS.clone()
@@ -123,7 +132,7 @@ impl ToolRegistry {
     }
 
     /// Whether `name` is one of the tools `call_tool` actually dispatches —
-    /// checked before `respond`'s `still_indexing` gate (plan 4 step 4.12e), so
+    /// checked before `respond`'s `still_indexing` gate, so
     /// an unknown tool name gets the protocol-level `-32602` it would get once
     /// indexed, not a retry-able "still indexing" that never stops being wrong.
     pub fn is_known_tool(name: &str) -> bool {
@@ -136,6 +145,9 @@ impl ToolRegistry {
                 | SearchDocsTool::NAME
                 | VisualizeMeshTool::NAME
                 | DiffMeshTool::NAME
+                | TraceFlowTool::NAME
+                | EventAnomaliesTool::NAME
+                | ExportAsyncApiTool::NAME
         ) || {
             #[cfg(feature = "test-util")]
             {
@@ -199,6 +211,13 @@ impl ToolRegistry {
                 Self::invoke::<VisualizeMeshTool>(arguments, state, session).await?
             }
             DiffMeshTool::NAME => Self::invoke::<DiffMeshTool>(arguments, state, session).await?,
+            TraceFlowTool::NAME => Self::invoke::<TraceFlowTool>(arguments, state, session).await?,
+            EventAnomaliesTool::NAME => {
+                Self::invoke::<EventAnomaliesTool>(arguments, state, session).await?
+            }
+            ExportAsyncApiTool::NAME => {
+                Self::invoke::<ExportAsyncApiTool>(arguments, state, session).await?
+            }
             #[cfg(feature = "test-util")]
             TestSlowOpTool::NAME => {
                 Self::invoke::<TestSlowOpTool>(arguments, state, session).await?
@@ -240,8 +259,8 @@ impl ToolRegistry {
     }
 
     /// Bounds how much of a skill file's `description:`/`# H1` line the hint can
-    /// quote: an unbounded value here fed straight into the 48 KB output budget
-    /// (step 4.1 review), leaving no reliable headroom for the diagnostics note
+    /// quote: an unbounded value here fed straight into the 48 KB output budget,
+    /// leaving no reliable headroom for the diagnostics note
     /// tools reserve room for.
     const SKILL_TITLE_MAX_BYTES: usize = 200;
 
@@ -273,7 +292,7 @@ impl ToolRegistry {
     }
 
     /// Audits a call refused before it ever reaches `T::run` — invalid arguments
-    /// or an RSAH governance refusal (plan 4 step 4.12b). Both used to leave
+    /// or an RSAH governance refusal. Both used to leave
     /// `invoke` through an early `return` ahead of the audit write at the end of
     /// the `spawn_blocking` block below, so a refused call left no trace in the
     /// audit log at all: exactly the failures an auditor most wants recorded.
@@ -324,7 +343,7 @@ impl ToolRegistry {
         state: Arc<AppState>,
         session: Arc<str>,
     ) -> Result<Result<String, ToolError>, ToolError> {
-        // Plan 4 step 4.8: wall-clock latency of the whole call (argument parsing,
+        // Wall-clock latency of the whole call (argument parsing,
         // governance, tool body, output capping), persisted next to its audit row.
         let started = std::time::Instant::now();
         let args: T::Args = match serde_json::from_value(arguments.clone()) {
@@ -402,7 +421,7 @@ impl ToolRegistry {
 
             // Surface the team's own playbook for this area, so the agent reads the
             // house rules before acting instead of inferring them from the code.
-            // Plan 4 step 4.1 review: prepended, like the Git-operation note below,
+            // Prepended, like the Git-operation note below,
             // instead of appended — a tool's own trailing note (e.g. smart_search's
             // and find_dependents's rejected-file note, step 4.1) is the thing that
             // must survive the 48 KB cap unclipped, so nothing else may sit after it.
@@ -415,7 +434,7 @@ impl ToolRegistry {
                     }
                 }
 
-                // Plan 4 step 4.2: while a Git operation holds reloads back, say which
+                // While a Git operation holds reloads back, say which
                 // (complete) index generation answered. Prepended, so the 48 KB cap below
                 // can never cut it off.
                 if let Some(note) = mesh_core::FileWatcherService::git_operation_note(&state) {
@@ -494,7 +513,7 @@ fn micros_since(started: std::time::Instant) -> u64 {
     u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX)
 }
 
-/// Persists the latency of the call audited as `entry_seq` (plan 4 step 4.8). The
+/// Persists the latency of the call audited as `entry_seq`. The
 /// duration is taken before the audit write, so the SQLite insert is not part of it.
 fn record_latency(state: &AppState, entry_seq: u64, duration_us: u64) {
     if let Err(e) = state.audit.record_tool_latency(entry_seq, duration_us) {
@@ -621,7 +640,7 @@ mod tests {
         assert!(utf8.len() <= 51);
     }
 
-    /// Regression (step 4.1 review): an unbounded `description:` line in a skill
+    /// Regression: an unbounded `description:` line in a skill
     /// file fed straight into the 48 KB output budget, leaving no reliable
     /// headroom for a tool's own trailing diagnostics note (`NON_RESULT_RESERVE_BYTES`
     /// only budgets for a *bounded* hint). `render_skill_hint`'s total size must stay
@@ -731,7 +750,7 @@ mod tests {
             .collect()
     }
 
-    /// Regression (step 4.12b review): invalid arguments and an RSAH governance
+    /// Regression: invalid arguments and an RSAH governance
     /// refusal both left `invoke` through an early `return`, before the audit
     /// write at the end of the `spawn_blocking` block — so neither ever reached
     /// the audit log, exactly the failures an auditor most wants recorded.
@@ -895,7 +914,7 @@ roots = ["."]
         assert!(text.contains("read services/proto-registry/auth.proto"));
     }
 
-    /// Regression (step 4.1 review): a tool's own trailing note (e.g.
+    /// Regression: a tool's own trailing note (e.g.
     /// `smart_search`'s and `find_dependents`'s rejected-file note, whose size
     /// callers reserve room for and which is documented to be "appended last,
     /// whole") must still be the true tail of the payload when a project skill
@@ -1005,7 +1024,7 @@ roots = ["."]
             );
             let mut args = match name {
                 "smart_search" | "search_docs" => json!({ "query": "x" }),
-                "visualize_mesh" => json!({}),
+                "visualize_mesh" | "event_anomalies" | "export_asyncapi" => json!({}),
                 // Refused before any `git` runs: only `_meta` acceptance is tested.
                 "diff_mesh" => json!({ "base": "--x" }),
                 _ => json!({ "target": "x" }),
@@ -1029,7 +1048,7 @@ roots = ["."]
     fn test_list_tools_contains_all_tools() {
         let tools = ToolRegistry::list_tools();
         let arr = tools.as_array().expect("tools array");
-        assert_eq!(arr.len(), 7);
+        assert_eq!(arr.len(), 10);
         let names: Vec<_> = arr.iter().filter_map(|t| t["name"].as_str()).collect();
         assert!(names.contains(&"smart_search"));
         assert!(names.contains(&"find_dependents"));
@@ -1038,6 +1057,9 @@ roots = ["."]
         assert!(names.contains(&"search_docs"));
         assert!(names.contains(&"visualize_mesh"));
         assert!(names.contains(&"diff_mesh"));
+        assert!(names.contains(&"trace_flow"));
+        assert!(names.contains(&"event_anomalies"));
+        assert!(names.contains(&"export_asyncapi"));
     }
 
     /// Regression test for Issue 3: assert generated JSON schemas match real tool structs
@@ -1093,6 +1115,22 @@ roots = ["."]
         assert!(docs_props.contains(&"query".to_string()));
         assert!(docs_props.contains(&"max_sections".to_string()));
         assert!(!docs_props.contains(&"scope".to_string()));
+
+        let anomalies = schema_for!(super::event_anomalies::EventAnomaliesArgs);
+        let anomaly_props: Vec<String> = anomalies
+            .schema
+            .object
+            .unwrap()
+            .properties
+            .keys()
+            .cloned()
+            .collect();
+        for p in ["scope", "classes", "limit", "offset"] {
+            assert!(anomaly_props.contains(&p.to_string()), "{p}");
+        }
+        // A whole-workspace report: no target, and the hidden trace context stays hidden.
+        assert!(!anomaly_props.contains(&"target".to_string()));
+        assert!(!anomaly_props.contains(&"_meta".to_string()));
     }
 
     #[test]

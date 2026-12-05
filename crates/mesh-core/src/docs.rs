@@ -6,7 +6,7 @@ use std::path::Path;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DocSection {
     /// Shared by every section of the same file (one allocation per file, not
-    /// one path copy per section — plan 4.9).
+    /// one path copy per section).
     pub file_path: FilePath,
     pub title: CompactStr,
     pub level: usize,
@@ -172,7 +172,7 @@ impl DocIndex {
     }
 
     /// [`Self::canonical_lines`] with each path written relative to its most
-    /// specific workspace root (plan 4.12f).
+    /// specific workspace root.
     pub fn canonical_lines_rooted(&self, roots: &[std::path::PathBuf]) -> Vec<String> {
         let mut lines: Vec<String> = self
             .sections
@@ -193,8 +193,8 @@ impl DocIndex {
         lines
     }
 
-    /// Resident bytes the sections of one file may cost, per input byte
-    /// (plan 4.9). See [`Self::parse_sections`].
+    /// Resident bytes the sections of one file may cost, per input byte.
+    /// See [`Self::parse_sections`].
     pub const SECTION_BYTES_PER_INPUT_BYTE: usize = 3;
     /// Floor of the per-file section budget, so small files are never coalesced.
     pub const MIN_SECTION_BUDGET: usize = 64 * 1024;
@@ -334,7 +334,7 @@ impl DocIndex {
     /// pure, so it can run on the Rayon pool during a workspace scan.
     ///
     /// The document is walked line by line; each section's text is only joined
-    /// once its end is known. Resident cost is bounded per file (plan 4.9): every
+    /// once its end is known. Resident cost is bounded per file: every
     /// section carries a fixed ~150-byte struct, so a file of many tiny sections
     /// used to cost 8.3x its size. Once the sections already built reach
     /// [`Self::section_budget`], later headings no longer open a new section —
@@ -468,7 +468,7 @@ impl DocIndex {
         const REPLACEMENT: &str = "[FILTERED_ADVERSARIAL_INPUT]";
 
         // Case-insensitive match on the original bytes: no lowercase copy of
-        // the whole document (plan 4.9). Patterns are ASCII and lowercase, so
+        // the whole document. Patterns are ASCII and lowercase, so
         // byte offsets are the same as in a lowercased copy.
         let mut hits: Vec<(usize, usize)> = INJECTION_PATTERNS
             .iter()
@@ -734,7 +734,7 @@ mod tests {
         assert!(utf8.content_lower_contains("événement émis"));
     }
 
-    /// Plan 4.9: a file of many tiny sections stops splitting once its
+    /// A file of many tiny sections stops splitting once its
     /// sections reach the per-file budget; nothing is dropped, and a file under
     /// budget splits exactly as before.
     #[test]

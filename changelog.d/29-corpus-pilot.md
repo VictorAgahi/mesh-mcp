@@ -1,0 +1,1 @@
+- Benchmark corpus pilot: 5 more repositories (3 dev, 2 held-out). Three truth-scan defects fixed: comment-only lines are no longer sites, kafka-go rows count client constructions only (not type mentions), Python Kafka calls with a non-literal topic are recorded as dynamic. The production sites of the 16 earlier repositories are unchanged (704).

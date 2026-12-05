@@ -147,7 +147,7 @@ fn now_ms() -> u128 {
 pub fn ingest_blocking(state: &Arc<AppState>, base_dir: &Path, config_file: Option<&Path>) {
     let _guard = state.reload_lock.lock().unwrap_or_else(|p| p.into_inner());
     tracing::info!(target: "meshd", "Starting initial workspace ingestion...");
-    // Per-workspace cache under its quota (plan 4 step 4.4); a failure to open it
+    // Per-workspace cache under its quota; a failure to open it
     // degrades to "parse everything" (see `AppState::open_index_cache`).
     let index_cache = state.open_index_cache(base_dir, config_file);
     let snapshot = {

@@ -25,6 +25,9 @@ struct NodeSpec {
     deps: Vec<&'static str>,
     produces: Vec<&'static str>,
     consumes: Vec<&'static str>,
+    /// Topics produced / consumed on a statically known broker (9.0 T7).
+    produces_on: Vec<(&'static str, Broker)>,
+    consumes_on: Vec<(&'static str, Broker)>,
     rpc: Vec<&'static str>,
     heuristic: bool,
 }
@@ -38,6 +41,8 @@ fn node(name: &'static str, kind: NodeKind, package: &'static str) -> NodeSpec {
         deps: Vec::new(),
         produces: Vec::new(),
         consumes: Vec::new(),
+        produces_on: Vec::new(),
+        consumes_on: Vec::new(),
         rpc: Vec::new(),
         heuristic: false,
     }
@@ -54,6 +59,14 @@ impl NodeSpec {
     }
     fn consumes(mut self, topics: &[&'static str]) -> Self {
         self.consumes = topics.to_vec();
+        self
+    }
+    fn produces_on(mut self, topic: &'static str, broker: Broker) -> Self {
+        self.produces_on.push((topic, broker));
+        self
+    }
+    fn consumes_on(mut self, topic: &'static str, broker: Broker) -> Self {
+        self.consumes_on.push((topic, broker));
         self
     }
     fn rpc(mut self, records: &[&'static str]) -> Self {
@@ -98,6 +111,12 @@ fn fold(g: &mut ContractGraph, f: &FileSpec) {
         }
         for t in &n.consumes {
             g.add_consumer(id, t);
+        }
+        for (t, b) in &n.produces_on {
+            g.add_producer_on(id, t, Some(*b));
+        }
+        for (t, b) in &n.consumes_on {
+            g.add_consumer_on(id, t, Some(*b));
         }
         if !f.interleave_rpc {
             for r in &n.rpc {
@@ -655,6 +674,23 @@ const TOPICS: &[&str] = &[
     "sensors/+/temp",
     "sensors/a/temp",
 ];
+/// Topics the random files register on a broker, or on none (9.0 T7). `rabbitmq:orders` and
+/// `kafka:orders` are keys spelled like the hubs of `orders`, so the literal-key hub rename is
+/// exercised.
+const BROKER_TOPICS: &[&str] = &[
+    "orders",
+    "orders.created",
+    "orders.*",
+    "rabbitmq:orders",
+    "kafka:orders",
+    "billing.done",
+];
+const BROKERS: &[Option<Broker>] = &[
+    Some(Broker::Kafka),
+    Some(Broker::RabbitMq),
+    Some(Broker::Sns),
+    None,
+];
 const RPC: &[&str] = &[
     "=UserService.SignUp",
     "~UserService.GetUser",
@@ -730,6 +766,16 @@ fn random_file(rng: &mut Rng, slot: usize) -> FileSpec {
             .rpc(&rng.some(RPC, 3));
         n.signature = rng.pick(SIGNATURES);
         n.heuristic = rng.below(4) == 0;
+        for _ in 0..rng.below(3) {
+            let topic = rng.pick(BROKER_TOPICS);
+            let broker = rng.pick(BROKERS);
+            match (rng.below(2) == 0, broker) {
+                (true, Some(b)) => n = n.produces_on(topic, b),
+                (false, Some(b)) => n = n.consumes_on(topic, b),
+                (true, None) => n.produces.push(topic),
+                (false, None) => n.consumes.push(topic),
+            }
+        }
         nodes.push(n);
     }
     let mut f = file(&path, repo, nodes);
@@ -785,4 +831,193 @@ fn delta_equals_full_over_seeded_random_edit_sequences() {
         deltas > 100 && grpc_full > 10 && calls_full > 10,
         "{deltas} deltas, {grpc_full} gRPC-full, {calls_full} calls-full"
     );
+}
+
+#[test]
+fn delta_tracks_a_name_gaining_and_losing_a_second_broker() {
+    let kafka = file(
+        "/ws/a/ship.ts",
+        0,
+        vec![node("Ship", NodeKind::ServiceClass, "").produces_on("orders", Broker::Kafka)],
+    );
+    let kafka_consumer = file(
+        "/ws/b/recv.ts",
+        1,
+        vec![node("Recv", NodeKind::ServiceClass, "").consumes_on("orders", Broker::Kafka)],
+    );
+    let legacy = file(
+        "/ws/c/legacy.ts",
+        2,
+        vec![node("Legacy", NodeKind::ServiceClass, "").consumes(&["orders"])],
+    );
+    let rabbit = |broker: Broker| {
+        file(
+            "/ws/d/rabbit.ts",
+            3,
+            vec![node("Rabbit", NodeKind::ServiceClass, "").consumes_on("orders", broker)],
+        )
+    };
+    run_steps(
+        &[kafka.clone(), kafka_consumer, legacy.clone()],
+        &[
+            // A second broker appears: the plain hub splits in two, the unknown-broker
+            // consumer joins both heuristically.
+            ("/ws/d/rabbit.ts", Some(rabbit(Broker::RabbitMq)), DELTA),
+            // It moves to the first broker: back to one plain hub.
+            ("/ws/d/rabbit.ts", Some(rabbit(Broker::Kafka)), DELTA),
+            ("/ws/d/rabbit.ts", Some(rabbit(Broker::Sns)), DELTA),
+            // The Kafka producer's file is edited to another broker, then deleted.
+            (
+                "/ws/a/ship.ts",
+                Some(file(
+                    "/ws/a/ship.ts",
+                    0,
+                    vec![
+                        node("Ship", NodeKind::ServiceClass, "").produces_on("orders", Broker::Sns)
+                    ],
+                )),
+                DELTA,
+            ),
+            ("/ws/a/ship.ts", None, DELTA),
+            ("/ws/d/rabbit.ts", None, DELTA),
+            // Everything back, in the other order.
+            ("/ws/a/ship.ts", Some(kafka), DELTA),
+            ("/ws/d/rabbit.ts", Some(rabbit(Broker::RabbitMq)), DELTA),
+            ("/ws/c/legacy.ts", None, DELTA),
+            ("/ws/c/legacy.ts", Some(legacy), DELTA),
+        ],
+    );
+}
+
+#[test]
+fn delta_keeps_wildcard_subscriptions_apart_across_brokers() {
+    let nats_sub = file(
+        "/ws/a/sub.ts",
+        0,
+        vec![node("Sub", NodeKind::ServiceClass, "").consumes_on("orders.*", Broker::Nats)],
+    );
+    let producer = |broker: Broker| {
+        file(
+            "/ws/b/pub.ts",
+            1,
+            vec![node("Pub", NodeKind::ServiceClass, "").produces_on("orders.created", broker)],
+        )
+    };
+    run_steps(
+        &[nats_sub, producer(Broker::Nats)],
+        &[
+            ("/ws/b/pub.ts", Some(producer(Broker::Mqtt)), DELTA),
+            ("/ws/b/pub.ts", Some(producer(Broker::Nats)), DELTA),
+        ],
+    );
+}
+
+/// How the plain hub of `key` is shown after a reconcile.
+fn shown_hub(g: &ContractGraph, key: &str) -> String {
+    let hub = g
+        .all_nodes()
+        .find(|n| ContractGraph::is_hub_like(n) && n.name.as_str() == key)
+        .expect("hub");
+    g.hub_display(hub).to_string()
+}
+
+#[test]
+fn a_hub_follows_the_spelling_of_its_file_across_a_reload() {
+    let producer = |topic: &'static str| {
+        file(
+            "/ws/a/pub.ts",
+            0,
+            vec![node("Publisher", NodeKind::ServiceClass, "").produces(&[topic])],
+        )
+    };
+    let mut g = ContractGraph::new();
+    fold(&mut g, &producer("Orders"));
+    g.reconcile_edges();
+    assert_eq!(shown_hub(&g, "orders"), "Orders");
+    // The name of the hub, its key and its edges never changed with the spelling.
+    let before = edge_rows(&g);
+
+    reload(&mut g, "/ws/a/pub.ts", Some(&producer("ORDERS")));
+    let (g, mode) = delta_vs_full(&g);
+    assert_eq!(mode, DELTA);
+    assert_eq!(shown_hub(&g, "orders"), "ORDERS");
+    assert_eq!(g.topic_display("orders"), "ORDERS");
+    assert_eq!(edge_rows(&g).len(), before.len());
+}
+
+#[test]
+fn disagreeing_spellings_show_the_key_until_one_file_is_gone() {
+    let a = file(
+        "/ws/a/pub.ts",
+        0,
+        vec![node("Publisher", NodeKind::ServiceClass, "").produces(&["Orders"])],
+    );
+    let b = file(
+        "/ws/b/sub.ts",
+        1,
+        vec![node("Subscriber", NodeKind::ServiceClass, "").consumes(&["ORDERS"])],
+    );
+    let mut g = ContractGraph::new();
+    fold(&mut g, &a);
+    fold(&mut g, &b);
+    g.reconcile_edges();
+    // Negative decoy: two spellings, so neither wins and the key stays lower case.
+    assert_eq!(shown_hub(&g, "orders"), "orders");
+
+    reload(&mut g, "/ws/a/pub.ts", None);
+    let (g, mode) = delta_vs_full(&g);
+    assert_eq!(mode, DELTA);
+    assert_eq!(shown_hub(&g, "orders"), "ORDERS");
+
+    // And back: a producer spelled otherwise returns the key.
+    let mut g = g;
+    reload(&mut g, "/ws/a/pub.ts", Some(&a));
+    let (g, _) = delta_vs_full(&g);
+    assert_eq!(shown_hub(&g, "orders"), "orders");
+}
+
+#[test]
+fn a_broker_hub_keeps_its_qualifier_and_the_spelling() {
+    let mut g = ContractGraph::new();
+    let k = g.add_node(ContractNode {
+        id: 0,
+        name: CompactStr::new("KafkaPub"),
+        kind: NodeKind::ServiceClass,
+        file_path: Path::new("/ws/k.ts").into(),
+        line_start: 1,
+        line_end: 1,
+        package: CompactStr::new(""),
+        repo_id: 0,
+        signature: None,
+        docstring: None,
+    });
+    let r = g.add_node(ContractNode {
+        id: 0,
+        name: CompactStr::new("RabbitPub"),
+        kind: NodeKind::ServiceClass,
+        file_path: Path::new("/ws/r.ts").into(),
+        line_start: 1,
+        line_end: 1,
+        package: CompactStr::new(""),
+        repo_id: 0,
+        signature: None,
+        docstring: None,
+    });
+    g.add_producer_on(k, "Orders", Some(Broker::Kafka));
+    g.add_producer_on(r, "Orders", Some(Broker::RabbitMq));
+    g.reconcile_edges();
+    let mut shown: Vec<String> = g
+        .all_nodes()
+        .filter(|n| ContractGraph::is_hub_like(n))
+        .map(|n| g.hub_display(n).to_string())
+        .collect();
+    shown.sort();
+    assert_eq!(shown, ["kafka:Orders", "rabbitmq:Orders"]);
+    let mut names: Vec<&str> = g
+        .all_nodes()
+        .filter(|n| ContractGraph::is_hub_like(n))
+        .map(|n| n.name.as_str())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["kafka:orders", "rabbitmq:orders"]);
 }

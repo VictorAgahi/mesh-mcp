@@ -120,8 +120,6 @@ fn apollo_style_resolver_maps() {
     assert!(ops(&data).is_empty());
 }
 
-// ---- review round 1 (PR #86) ------------------------------------------------------------
-
 #[test]
 fn trpc_routers_mounted_through_variables_compose_the_path() {
     let fi = index(

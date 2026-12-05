@@ -1,7 +1,7 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-//! Plan 4 step 4.13 (b), option (i): when `meshd` dies in the middle of a
+//! When `meshd` dies in the middle of a
 //! proxied session, `mesh-mcp run` ends with a clean EOF on stdout and says why
 //! on stderr. The "daemon" here is a plain `UnixListener` owned by the test,
 //! bound on a short private `MESH_SOCKET_PATH` with an isolated `HOME`, so no

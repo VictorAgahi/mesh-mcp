@@ -6,9 +6,11 @@
 pub use mesh_core::socket::workspace_id;
 
 // Only `meshd`'s Unix path uses these (its Windows build speaks named pipes);
-// the unit tests below exercise them on every OS.
+// the unit tests below exercise `cleanup_stale_socket` on every OS.
 #[cfg(any(unix, test))]
-pub use mesh_core::socket::{cleanup_stale_socket, socket_path_for};
+pub use mesh_core::socket::cleanup_stale_socket;
+#[cfg(unix)]
+pub use mesh_core::socket::socket_path_for;
 
 #[cfg(windows)]
 pub use mesh_core::socket::pipe_name_for;
@@ -16,17 +18,6 @@ pub use mesh_core::socket::pipe_name_for;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-
-    #[test]
-    fn test_socket_path_for_env_override() {
-        std::env::set_var("MESH_SOCKET_PATH", "/tmp/test-mesh.sock");
-        assert_eq!(
-            socket_path_for("deadbeef"),
-            PathBuf::from("/tmp/test-mesh.sock")
-        );
-        std::env::remove_var("MESH_SOCKET_PATH");
-    }
 
     #[test]
     fn test_workspace_id_folds_in_the_config_file() {

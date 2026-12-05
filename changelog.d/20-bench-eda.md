@@ -1,0 +1,1 @@
+- Add `scripts/bench/eda/`: a cold ground-truth corpus of 16 public event-driven repositories (pinned SHAs, regex scan independent of the indexer, per-repo validation notes), a comparator that diffs a binary against it and against an earlier run, and a crawl-depth sweep. Data and scripts only.

@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! Plan 4 step 4.7 exit criteria: `mesh-mcp doctor [--fix] [--json]`'s
+//! `mesh-mcp doctor [--fix] [--json]`'s
 //! repairable-health checks (section 10) — socket permissions, daemon version
 //! drift, a corrupt or pre-4.4 legacy cache, an orphaned per-version
 //! workspace cache directory — with an isolated `HOME` and socket directory,
@@ -659,4 +659,191 @@ fn http_prefixes_keys_matching_no_root_are_warned_about() {
     let checks = run_doctor(home.path(), &config, false);
     let check = find(&checks, "HTTP prefixes").expect("http prefixes check present");
     assert_eq!(check["status"], "ok", "{check:?}");
+}
+
+/// T20: a tree deeper than `crawl_max_depth` is not "Index health OK": the status is `warn` and the
+/// message names the count, the first directories and the key to raise. Within the limit it stays
+/// ok and says nothing about depth.
+#[test]
+fn doctor_warns_when_the_crawl_depth_limit_cuts_a_tree() {
+    let deep = "a/b/c/d/e/f/g/h/i/j/k";
+    for (extra, cut) in [("crawl_max_depth = 10\n", true), ("", false)] {
+        let home = tempfile::tempdir().expect("home");
+        let project = tempfile::tempdir().expect("project");
+        let config = project.path().join("mesh-mcp.toml");
+        std::fs::write(
+            &config,
+            format!("[workspace]\nname = \"d\"\nversion = \"0\"\nroots = [\".\"]\n{extra}"),
+        )
+        .expect("config");
+        std::fs::create_dir_all(project.path().join(deep)).expect("mkdir");
+        std::fs::write(project.path().join(deep).join("Deep.java"), "class Deep {}").expect("java");
+        let checks = run_doctor(home.path(), &config, false);
+        let health = find(&checks, "Index health").expect("Index health check");
+        let message = health["message"].as_str().expect("message");
+        if cut {
+            assert_eq!(health["status"], "warn", "{health}");
+            assert!(
+                message.contains("Crawl depth limit (10) reached under 1 director(ies), files below were not read, e.g. a/b/c/d/e/f/g/h/i/j; raise [workspace] crawl_max_depth"),
+                "{health}"
+            );
+            // Only mesh-mcp.toml itself: Deep.java is below the limit.
+            assert!(message.contains("1 file(s) scanned, 1 indexed"), "{health}");
+        } else {
+            assert_eq!(health["status"], "ok", "{health}");
+            assert!(!message.contains("Crawl depth limit"), "{health}");
+            assert!(message.contains("2 file(s) scanned, 2 indexed"), "{health}");
+        }
+    }
+}
+
+/// T20: an out-of-range `crawl_max_depth` is a config error that names the key.
+#[test]
+fn doctor_rejects_an_out_of_range_crawl_max_depth_naming_the_key() {
+    let home = tempfile::tempdir().expect("home");
+    let project = tempfile::tempdir().expect("project");
+    let config = project.path().join("mesh-mcp.toml");
+    std::fs::write(
+        &config,
+        "[workspace]\nname = \"d\"\nversion = \"0\"\nroots = [\".\"]\ncrawl_max_depth = 65\n",
+    )
+    .expect("config");
+    let out = Command::new(mesh_mcp_bin())
+        .args(["doctor", "--json", "--config"])
+        .arg(&config)
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .output()
+        .expect("run doctor");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("crawl_max_depth"), "{text}");
+}
+
+/// T6 review F5/F6/F7/F8: a workspace whose configuration is capped, unparsable, not UTF-8 or
+/// skipped must not read "Index health OK": the status is `warn` and the message names why.
+#[test]
+fn doctor_warns_when_configuration_is_degraded() {
+    let java = "package a;\npublic class S {\n  @KafkaListener(topics = \"${t}\")\n  public void on(String m) {}\n}\n";
+    type Case<'a> = (&'a str, Vec<(&'a str, Vec<u8>)>, &'a str);
+    let cases: Vec<Case> = vec![
+        (
+            "capped",
+            vec![(
+                "application.properties",
+                (0..3000)
+                    .map(|i| format!("k{i}=v{i}\n"))
+                    .collect::<String>()
+                    .into_bytes(),
+            )],
+            "over the per-file entry cap",
+        ),
+        (
+            "parse failure",
+            vec![("application.yml", b"t: orders\nt: orders2\n".to_vec())],
+            "did not parse",
+        ),
+        (
+            "not utf-8",
+            vec![("application.properties", b"a=good\nb=\xff\xfe\n".to_vec())],
+            "not valid UTF-8",
+        ),
+        (
+            "degraded and skipped",
+            vec![
+                ("application.properties", b"a=good\nb=\xff\xfe\n".to_vec()),
+                (
+                    "application.yml",
+                    format!("k: {}\n", "v".repeat(400_000)).into_bytes(),
+                ),
+            ],
+            "configuration files above",
+        ),
+        (
+            "skipped oversized",
+            vec![(
+                "application.yml",
+                format!("k: {}\n", "v".repeat(400_000)).into_bytes(),
+            )],
+            "its file was skipped",
+        ),
+    ];
+    for (name, files, expect) in cases {
+        let home = tempfile::tempdir().expect("home");
+        let project = tempfile::tempdir().expect("project");
+        let config = write_config(project.path());
+        std::fs::write(project.path().join("S.java"), java).expect("java");
+        for (file, bytes) in files {
+            std::fs::write(project.path().join(file), bytes).expect("config file");
+        }
+        let checks = run_doctor(home.path(), &config, false);
+        let health = find(&checks, "Index health").expect("Index health check");
+        assert_eq!(health["status"], "warn", "{name}: {health}");
+        assert!(
+            health["message"].as_str().unwrap().contains(expect),
+            "{name}: {health}"
+        );
+    }
+}
+
+/// 9.0 T90: a `file_pattern` that selects no crawled file is a warning naming the entry; a brace
+/// list that selects one is silent.
+#[test]
+fn doctor_warns_about_a_file_pattern_that_matches_no_indexed_file() {
+    let home = tempfile::tempdir().expect("home");
+    let project = tempfile::tempdir().expect("project");
+    let config = project.path().join("mesh-mcp.toml");
+    std::fs::write(project.path().join("a.tsx"), "export const a = 1;\n").expect("source");
+    let table = |pattern: &str| {
+        format!("[[coverage.candidates]]\nregex = 'emitDomain\\('\nfile_pattern = \"{pattern}\"\nreason = \"r\"\n")
+    };
+    let base = "[workspace]\nname = \"d\"\nversion = \"0\"\nroots = [\".\"]\n";
+    std::fs::write(&config, format!("{base}{}", table("*.{go,rs}"))).expect("config");
+    let checks = run_doctor(home.path(), &config, false);
+    let check = find(&checks, "File patterns").expect("File patterns check present");
+    assert_eq!(check["status"], "warn", "{check}");
+    assert!(
+        check["message"].as_str().expect("message").contains(
+            "[[coverage.candidates]] `emitDomain\\(`: file_pattern `*.{go,rs}` matches no indexed file"
+        ),
+        "{check}"
+    );
+    std::fs::write(&config, format!("{base}{}", table("*.{ts,tsx}"))).expect("config");
+    let checks = run_doctor(home.path(), &config, false);
+    assert!(find(&checks, "File patterns").is_none(), "{checks:?}");
+}
+
+/// 9.0 T90 review: `exclude_patterns` replaces the default list, so an explicit one without the
+/// secret defaults is a warning naming what is missing; the default list and a complete one are silent.
+#[test]
+fn doctor_warns_when_an_explicit_exclude_list_drops_the_secret_defaults() {
+    let home = tempfile::tempdir().expect("home");
+    let project = tempfile::tempdir().expect("project");
+    let config = project.path().join("mesh-mcp.toml");
+    let base = "[workspace]\nname = \"d\"\nversion = \"0\"\nroots = [\".\"]\n";
+    std::fs::write(
+        &config,
+        format!("{base}exclude_patterns = [\"**/dist/**\", \"**/*.pem\"]\n"),
+    )
+    .expect("config");
+    let checks = run_doctor(home.path(), &config, false);
+    let check = find(&checks, "Exclude patterns").expect("Exclude patterns check present");
+    assert_eq!(check["status"], "warn", "{check}");
+    let message = check["message"].as_str().expect("message");
+    assert!(
+        message.contains(".env*, *.key, id_rsa*, secrets/"),
+        "{check}"
+    );
+    assert!(!message.contains("*.pem"), "{check}");
+    std::fs::write(&config, base).expect("config");
+    assert!(find(&run_doctor(home.path(), &config, false), "Exclude patterns").is_none());
+    std::fs::write(
+        &config,
+        format!("{base}exclude_patterns = [\"**/.env*\", \"**/*.pem\", \"**/*.key\", \"**/id_rsa*\", \"**/secrets/**\"]\n"),
+    )
+    .expect("config");
+    assert!(find(&run_doctor(home.path(), &config, false), "Exclude patterns").is_none());
 }

@@ -522,3 +522,190 @@ fn http_prefixes_is_a_strict_string_map() {
     )
     .is_err());
 }
+
+/// A prefix or URI version the source never states: the route is declared as `/orders/create`.
+async fn flow_text(state: &Arc<AppState>, target: &str) -> String {
+    call(state, "trace_flow", json!({"target": target})).await
+}
+
+const ENTRY_HIT: &str = "entry site(s)";
+const HINT_HEAD: &str = "`POST /orders/create` exists";
+
+fn post_controller(class: &str, base: &str, route: &str) -> String {
+    controller(class, base, route).replace("Get", "Post")
+}
+
+fn orders_state(workspace: &str) -> (tempfile::TempDir, Arc<AppState>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = dunce::canonicalize(dir.path()).expect("canonical");
+    for root in ["gateway", "pkgs"] {
+        let src = base.join(root).join("src");
+        std::fs::create_dir_all(&src).expect("mkdir");
+        std::fs::write(
+            src.join("o.controller.ts"),
+            post_controller("Orders", "orders", "create"),
+        )
+        .expect("write");
+    }
+    let config = Config::load_from_str(&format!(
+        "[workspace]\nname = \"tmp\"\nroots = [\"gateway\", \"pkgs\"]\n{workspace}"
+    ))
+    .expect("config");
+    let prefix = config.workspace.http_prefix.clone();
+    let state = build_state(config, &base, prefix.as_deref());
+    (dir, state)
+}
+
+#[tokio::test]
+async fn trace_flow_route_entry_accepts_the_query_with_or_without_the_prefix() {
+    let (_guard, state) = orders_state("http_prefix = \"/v1\"\n");
+    for query in ["POST /orders/create", "POST /v1/orders/create"] {
+        let text = flow_text(&state, query).await;
+        assert!(text.contains("2 entry site(s)"), "{query}\n{text}");
+        assert!(!text.contains("no match"), "{query}\n{text}");
+        assert!(!text.contains(HINT_HEAD), "{query}\n{text}");
+    }
+    // Negative control: a different version is not the configured prefix.
+    let text = flow_text(&state, "POST /v2/orders/create").await;
+    assert!(text.contains("Entry: no match"), "{text}");
+    assert!(!text.contains(ENTRY_HIT), "{text}");
+}
+
+#[tokio::test]
+async fn trace_flow_route_entry_uses_the_per_root_prefix() {
+    let (_guard, state) = orders_state(
+        "http_prefix = \"/v1\"\n[workspace.http_prefixes]\n\"gateway\" = \"/api/v2\"\n",
+    );
+    // gateway answers under /api/v2, pkgs keeps /v1: one entry each.
+    let text = flow_text(&state, "POST /api/v2/orders/create").await;
+    assert!(text.contains("1 entry site(s)"), "{text}");
+    assert!(text.contains("gateway"), "{text}");
+    let text = flow_text(&state, "POST /v1/orders/create").await;
+    assert!(text.contains("1 entry site(s)"), "{text}");
+    assert!(text.contains("pkgs"), "{text}");
+}
+
+#[tokio::test]
+async fn trace_flow_hint_names_the_route_when_a_version_or_prefix_is_not_configured() {
+    let (_guard, state) = orders_state("");
+    for query in ["POST /v1/orders/create", "POST /api/orders/create"] {
+        let text = flow_text(&state, query).await;
+        assert!(text.contains("Entry: no match"), "{query}\n{text}");
+        assert!(text.contains(HINT_HEAD), "{query}\n{text}");
+        assert!(text.contains("set `http_prefix`"), "{query}\n{text}");
+        // A hint, never a match.
+        assert!(!text.contains(ENTRY_HIT), "{query}\n{text}");
+    }
+    // The route as declared matches and needs no hint.
+    let text = flow_text(&state, "POST /orders/create").await;
+    assert!(text.contains("2 entry site(s)"), "{text}");
+    assert!(!text.contains(HINT_HEAD), "{text}");
+    // Negative control: nothing shorter exists, no hint; a different verb, no hint.
+    let text = flow_text(&state, "POST /v1/invoices/create").await;
+    assert!(
+        text.contains("Entry: no match") && !text.contains("exists"),
+        "{text}"
+    );
+    let text = flow_text(&state, "DELETE /v1/orders/create").await;
+    assert!(
+        text.contains("Entry: no match") && !text.contains("exists"),
+        "{text}"
+    );
+    // Two leading segments are not stripped.
+    let text = flow_text(&state, "POST /a/b/orders/create").await;
+    assert!(!text.contains("exists"), "{text}");
+}
+
+#[tokio::test]
+async fn trace_flow_gives_no_hint_when_a_prefix_is_configured() {
+    let (_guard, state) = orders_state("http_prefix = \"/v1\"\n");
+    let text = flow_text(&state, "POST /api/orders/create").await;
+    assert!(text.contains("Entry: no match"), "{text}");
+    assert!(!text.contains("exists"), "{text}");
+}
+
+#[tokio::test]
+async fn trace_flow_hint_lists_the_exact_route_first_and_counts_the_rest() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let base = dunce::canonicalize(dir.path()).expect("canonical");
+    let src = base.join("svc").join("src");
+    std::fs::create_dir_all(&src).expect("mkdir");
+    // Declared in file order a, b, c, d: only d is the exact route, a to c are wildcards.
+    for (file, route) in [("a", ":x"), ("b", ":y"), ("c", ":z"), ("d", "create")] {
+        std::fs::write(
+            src.join(format!("{file}.controller.ts")),
+            post_controller(&format!("C{file}"), "orders", route),
+        )
+        .expect("write");
+    }
+    let config =
+        Config::load_from_str("[workspace]\nname = \"tmp\"\nroots = [\"svc\"]\n").expect("config");
+    let state = build_state(config, &base, None);
+    let text = flow_text(&state, "POST /v1/orders/create").await;
+    assert!(text.contains("Entry: no match"), "{text}");
+    assert!(text.contains("`POST /orders/create`"), "{text}");
+    assert!(text.contains("and 1 more exists without"), "{text}");
+}
+
+#[tokio::test]
+async fn trace_flow_route_query_hints_that_django_paths_are_not_read() {
+    let guard = tempfile::tempdir().expect("tempdir");
+    let dir = dunce::canonicalize(guard.path()).expect("canonical");
+    let svc = dir.join("shop");
+    std::fs::create_dir_all(&svc).expect("mkdir");
+    std::fs::write(
+        svc.join("views.py"),
+        "from rest_framework.viewsets import ModelViewSet\n\n\nclass TrayViewSet(ModelViewSet):\n    def create(self, request):\n        pass\n",
+    )
+    .expect("write");
+    let config =
+        Config::load_from_str("[workspace]\nname = \"tmp\"\nroots = [\"shop\"]\n").expect("config");
+    let state = build_state(config, &dir, None);
+    let text = flow_text(&state, "POST /trays").await;
+    assert!(text.contains("Entry: no match"), "{text}");
+    assert!(
+        text.contains("Django paths are not read from `urls.py`: trace the view by name"),
+        "{text}"
+    );
+    // By name, the view is an entry.
+    let by_name = flow_text(&state, "TrayViewSet.create").await;
+    assert!(!by_name.contains("Django paths"), "{by_name}");
+    assert!(by_name.contains("TrayViewSet.create"), "{by_name}");
+}
+
+#[tokio::test]
+async fn trace_flow_route_query_has_no_django_hint_without_view_entries() {
+    let (_guard, state) = orders_state("");
+    let text = flow_text(&state, "POST /trays").await;
+    assert!(text.contains("Entry: no match"), "{text}");
+    assert!(!text.contains("Django"), "{text}");
+}
+
+#[tokio::test]
+async fn the_django_hint_ignores_view_entries_of_test_files_unless_tests_are_included() {
+    let guard = tempfile::tempdir().expect("tempdir");
+    let dir = dunce::canonicalize(guard.path()).expect("canonical");
+    let tests = dir.join("shop").join("tests");
+    std::fs::create_dir_all(&tests).expect("mkdir");
+    std::fs::write(
+        tests.join("test_views.py"),
+        "from rest_framework.views import APIView\n\n\nclass FakeTrayView(APIView):\n    def post(self, request):\n        pass\n",
+    )
+    .expect("write");
+    let config =
+        Config::load_from_str("[workspace]\nname = \"tmp\"\nroots = [\"shop\"]\n").expect("config");
+    let state = build_state(config, &dir, None);
+    let text = flow_text(&state, "POST /trays").await;
+    assert!(text.contains("Entry: no match"), "{text}");
+    assert!(!text.contains("Django"), "{text}");
+    let with_tests = call(
+        &state,
+        "trace_flow",
+        json!({"target": "POST /trays", "include_tests": true}),
+    )
+    .await;
+    assert!(
+        with_tests.contains("trace the view by name (`Class.method`, or the function name for an `@api_view` function)"),
+        "{with_tests}"
+    );
+}

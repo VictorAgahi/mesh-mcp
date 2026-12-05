@@ -432,7 +432,7 @@ pub struct IndexCacheTotals {
     pub errors: u64,
 }
 
-/// Operational metrics read back from the audit database (plan 4 step 4.8). `None`
+/// Operational metrics read back from the audit database. `None`
 /// means the table is absent (database written before these metrics existed).
 #[derive(Debug, Clone, Default)]
 pub struct AuditMetrics {
@@ -993,7 +993,7 @@ impl AuditLogger {
     }
 
     /// Records how long the tool call audited as `entry_seq` took, in microseconds
-    /// (plan 4 step 4.8, read back by `mesh-mcp stats`).
+    /// (read back by `mesh-mcp stats`).
     ///
     /// Operational metrics live in their own tables, outside the SHA-256 chain: they are
     /// measurements, not audit evidence, and folding them into the chain would change the
@@ -1310,7 +1310,7 @@ pub fn parse_timestamp_to_epoch_secs(ts: &str) -> f64 {
 mod tests {
     use super::*;
 
-    /// Plan 4 step 4.8: a database written before the metrics tables existed reports
+    /// A database written before the metrics tables existed reports
     /// every metric as "not recorded" (`None`), never as zero.
     #[test]
     fn read_metrics_on_legacy_db_reports_not_recorded() {

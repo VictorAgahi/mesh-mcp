@@ -10,9 +10,9 @@ use crate::tools::find_dependents::is_indexable_source;
 use crate::tools::smart_search::SearchScope;
 use crate::tools::{McpTool, ToolError, ToolOutput};
 use mesh_core::{
-    AppState, CompactStr, ContractGraph, ContractNode, DependentsMatch, EdgeConfidence,
-    ExcludeMatcher, FilesystemCrawler, NodeKind, RecordedCaller, RepoId, RpcRecordResolver,
-    ValidatedScope,
+    qualified_topic_key, AppState, Broker, CompactStr, ContractGraph, ContractNode,
+    DependentsMatch, EdgeConfidence, ExcludeMatcher, FilesystemCrawler, NodeKind, RecordedCaller,
+    RepoId, RpcRecordResolver, ValidatedScope,
 };
 use mesh_parsers::{AstGuard, FileIndex};
 use schemars::JsonSchema;
@@ -22,6 +22,10 @@ use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+#[path = "diff_mesh_events.rs"]
+mod events;
+use events::{event_report, push_events, EventInput, EventSection};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -49,7 +53,7 @@ pub struct DiffMeshTool;
 
 impl McpTool for DiffMeshTool {
     const NAME: &'static str = "diff_mesh";
-    const DESCRIPTION: &'static str = "Contract-level diff of the working tree (uncommitted edits and untracked files included) against a Git base, per configured root: declarations added, removed or with a changed signature, gRPC services and RPCs, HTTP routes, event producers and consumers per topic, imports and RPC calls; then, from the live graph, the callers and dependents of every removed or changed symbol and RPC (path:line, heuristic or ambiguous rows marked) and the .proto wire-format check of every changed .proto. This is the tool for 'what does my branch change in the mesh / what will this change break'. Body-only edits are counted, never listed. The time budget is about 20 s, checked between files: files, .proto and elements it does not reach are counted and named, never dropped. DO NOT USE to trace one known symbol, RPC or topic (use find_dependents, analyze_grpc or analyze_impact). DO NOT pass a file path or a `--option` as `base`.";
+    const DESCRIPTION: &'static str = "What does my branch change in the mesh, and what will this change break? A contract-level diff of the working tree (uncommitted edits and untracked files included) against a Git base, per configured root: declarations added, removed or with a changed signature, gRPC services and RPCs, HTTP routes, event producers and consumers per topic, imports and RPC calls; per broker-qualified channel (kafka:orders), producers and consumers added or removed, renamed channels, producer-consumer links and one-hop event chains cut or created by the branch; then, from the live graph, the callers and dependents of every removed or changed symbol and RPC (path:line, heuristic or ambiguous rows marked) and the .proto wire-format check of every changed .proto. Body-only edits are counted, never listed. The time budget is about 20 s, checked between files: files, .proto and elements it does not reach are counted and named, never dropped. DO NOT USE to trace one known symbol, RPC or topic (use find_dependents, analyze_grpc or analyze_impact). DO NOT pass a file path or a `--option` as `base`.";
     type Args = DiffMeshArgs;
 
     fn meta(args: &Self::Args) -> Option<&RequestMeta> {
@@ -607,6 +611,11 @@ enum Fact {
 }
 
 impl Fact {
+    /// A topic fact: its signatures hold the brokers of its sites (see `facts_of`).
+    fn is_topic(&self) -> bool {
+        matches!(self, Self::Produces(_) | Self::Consumes(_))
+    }
+
     /// Whether a signature change on both sides is a contract change.
     fn has_signature(&self) -> bool {
         matches!(self, Self::Rpc(..) | Self::Route(_) | Self::Decl(..))
@@ -617,8 +626,9 @@ impl Fact {
             Self::Rpc(kind, n) => format!("{kind} `{n}`"),
             Self::Route(n) => format!("route `{n}`"),
             Self::Decl(kind, n) => format!("{kind} `{n}`"),
-            Self::Produces(t) => format!("produces topic `{t}`"),
-            Self::Consumes(t) => format!("consumes topic `{t}`"),
+            // The fact keeps the raw topic (two secrets are two facts); only the text is redacted.
+            Self::Produces(t) => format!("produces topic `{}`", events::shown_key(t)),
+            Self::Consumes(t) => format!("consumes topic `{}`", events::shown_key(t)),
             Self::Import(t) => format!("import `{t}`"),
             Self::Calls(t) => format!("calls RPC `{t}`"),
             Self::CallsInferred(raw, t) => format!(
@@ -714,62 +724,106 @@ fn facts_of(
         }
     }
     let node = |i: usize| index.nodes.get(i);
+    // The broker a topic site is statically known to talk to (9.0 T7), by position in
+    // `producers` / `consumers`.
+    let producer_broker: HashMap<usize, Broker> = index.producer_brokers.iter().copied().collect();
+    let consumer_broker: HashMap<usize, Broker> = index.consumer_brokers.iter().copied().collect();
     let relations = index
         .producers
         .iter()
-        .map(|(i, t)| (*i, Fact::Produces(t.to_string())))
-        .chain(
-            index
-                .consumers
-                .iter()
-                .map(|(i, t)| (*i, Fact::Consumes(t.to_string()))),
-        )
+        .enumerate()
+        .map(|(p, (i, t))| {
+            (
+                *i,
+                Fact::Produces(t.to_string()),
+                producer_broker.get(&p).copied(),
+            )
+        })
+        .chain(index.consumers.iter().enumerate().map(|(p, (i, t))| {
+            (
+                *i,
+                Fact::Consumes(t.to_string()),
+                consumer_broker.get(&p).copied(),
+            )
+        }))
         .chain(
             index
                 .dependencies
                 .iter()
-                .map(|(i, t)| (*i, Fact::Import(t.to_string()))),
+                .map(|(i, t)| (*i, Fact::Import(t.to_string()), None)),
         )
-        .chain(index.rpc_calls.iter().filter_map(|(i, recorded)| {
-            let inherited = recorded
-                .strip_prefix(mesh_core::RPC_INHERITED_METHOD_PREFIX)
-                .and_then(|raw| {
-                    let (base, rest) = raw.split_once('#')?;
-                    let (field, _) = rest.split_once('.')?;
-                    Some((raw, base, field))
-                });
-            let bound = inherited
-                .is_some_and(|(_, base, field)| resolver.base_binds_client_field(base, field));
-            match resolver.resolve(Some(repo), recorded) {
-                Some(r) if r.method_level && r.target.contains('.') => {
-                    let name = r.declared.map_or(r.target, |d| d.to_string());
-                    match inherited {
-                        // Only the field's name tells (the resolution's own
-                        // rule, `service_from_client_field_name`).
-                        Some((raw, _, _)) if r.confidence != EdgeConfidence::Exact => {
-                            Some((*i, Fact::CallsInferred(raw.to_string(), name)))
+        .chain(
+            index
+                .rpc_calls
+                .iter()
+                .filter_map(|(i, recorded)| {
+                    let inherited = recorded
+                        .strip_prefix(mesh_core::RPC_INHERITED_METHOD_PREFIX)
+                        .and_then(|raw| {
+                            let (base, rest) = raw.split_once('#')?;
+                            let (field, _) = rest.split_once('.')?;
+                            Some((raw, base, field))
+                        });
+                    let bound = inherited.is_some_and(|(_, base, field)| {
+                        resolver.base_binds_client_field(base, field)
+                    });
+                    match resolver.resolve(Some(repo), recorded) {
+                        Some(r) if r.method_level && r.target.contains('.') => {
+                            let name = r.declared.map_or(r.target, |d| d.to_string());
+                            match inherited {
+                                // Only the field's name tells (the resolution's own
+                                // rule, `service_from_client_field_name`).
+                                Some((raw, _, _)) if r.confidence != EdgeConfidence::Exact => {
+                                    Some((*i, Fact::CallsInferred(raw.to_string(), name)))
+                                }
+                                _ => Some((*i, Fact::Calls(name))),
+                            }
                         }
-                        _ => Some((*i, Fact::Calls(name))),
+                        // A service-level client is not a call; a binding, constant
+                        // or handler reference resolves to nothing.
+                        Some(_) => None,
+                        // An inherited field that is not a client (not bound, or bound
+                        // to a plain type, and not named like one) is not a call.
+                        None => inherited
+                            .filter(|_| bound)
+                            .map(|(raw, _, _)| (*i, Fact::CallsUnresolved(raw.to_string()))),
                     }
-                }
-                // A service-level client is not a call; a binding, constant
-                // or handler reference resolves to nothing.
-                Some(_) => None,
-                // An inherited field that is not a client (not bound, or bound
-                // to a plain type, and not named like one) is not a call.
-                None => inherited
-                    .filter(|_| bound)
-                    .map(|(raw, _, _)| (*i, Fact::CallsUnresolved(raw.to_string()))),
-            }
-        }));
-    for (i, fact) in relations {
+                })
+                .map(|(i, fact)| (i, fact, None)),
+        );
+    let topic_kind = |k: NodeKind| {
+        matches!(
+            k,
+            NodeKind::KafkaTopic | NodeKind::EventStream | NodeKind::Queue
+        )
+    };
+    // Declarations only, once per file: a file of thousands of sends is not
+    // rescanned per send.
+    let decls: Vec<&ContractNode> = index.nodes.iter().filter(|d| !topic_kind(d.kind)).collect();
+    for (i, fact, broker) in relations {
         let n = node(i);
         // An import is the file's, not the declaration's that carries it.
         let owner = match fact {
             Fact::Import(_) => None,
-            _ => n.map(|n| n.name.as_str()),
+            // A call-site producer / consumer (9.0) is named after its topic: its
+            // owner is the smallest declaration around the call.
+            _ => n.map(|n| {
+                if !topic_kind(n.kind) {
+                    return n.name.as_str();
+                }
+                decls
+                    .iter()
+                    .filter(|d| d.line_start <= n.line_start && n.line_end <= d.line_end)
+                    .min_by_key(|d| (d.line_end - d.line_start, d.line_start))
+                    .map_or(n.name.as_str(), |d| d.name.as_str())
+            }),
         };
-        add_fact(&mut facts, fact, n.map(|n| n.line_start), None, owner);
+        let entry = add_fact(&mut facts, fact, n.map(|n| n.line_start), None, owner);
+        // The broker rides in the signatures of a topic fact, so moving a site to another
+        // broker is reported as a change while a topic's text stays the one it always was.
+        if let Some(b) = broker {
+            entry.signatures.insert(b.slug().to_string());
+        }
     }
     facts
 }
@@ -809,12 +863,20 @@ fn diff_facts(base: &BTreeMap<Fact, FactVal>, current: &BTreeMap<Fact, FactVal>)
                 base: Some(b.clone()),
                 current: None,
             }),
-            Some(c) if fact.has_signature() && c.signatures != b.signatures => out.push(Change {
-                kind: ChangeKind::Changed,
-                fact: fact.clone(),
-                base: Some(b.clone()),
-                current: Some(c.clone()),
-            }),
+            Some(c)
+                if c.signatures != b.signatures
+                    && (fact.has_signature()
+                        || (fact.is_topic()
+                            && !b.signatures.is_empty()
+                            && !c.signatures.is_empty())) =>
+            {
+                out.push(Change {
+                    kind: ChangeKind::Changed,
+                    fact: fact.clone(),
+                    base: Some(b.clone()),
+                    current: Some(c.clone()),
+                })
+            }
             Some(_) => {}
         }
     }
@@ -1033,6 +1095,7 @@ fn run_with(
     let mut protos: Vec<ProtoInput> = Vec::new();
     // Changed `.proto` files the extraction loop never reached (time budget).
     let mut pending_protos: Vec<String> = Vec::new();
+    let mut events = EventInput::default();
     for (i, c) in changed.iter().enumerate() {
         if Instant::now() >= deadline {
             counters.timed_out = changed[i..].iter().map(|c| c.display.clone()).collect();
@@ -1071,31 +1134,40 @@ fn run_with(
             });
         }
         let mut skipped = None;
-        let mut extract = |side: Side, label: &str| -> BTreeMap<Fact, FactVal> {
-            match side {
-                Side::Absent => BTreeMap::new(),
-                Side::Skipped(why) => {
-                    skipped.get_or_insert_with(|| format!("{label}: {why}"));
-                    BTreeMap::new()
-                }
-                Side::Content(bytes) => match extractor.extract(&c.abs, &bytes, c.repo_id) {
-                    Ok(index) if index.parse_failed => {
-                        skipped.get_or_insert_with(|| format!("{label}: the parse failed"));
-                        BTreeMap::new()
-                    }
-                    Ok(index) => facts_of(&index, &resolver, c.repo_id),
-                    Err(why) => {
+        let mut extract =
+            |side: Side, label: &str| -> (BTreeMap<Fact, FactVal>, Option<FileIndex>) {
+                match side {
+                    Side::Absent => (BTreeMap::new(), None),
+                    Side::Skipped(why) => {
                         skipped.get_or_insert_with(|| format!("{label}: {why}"));
-                        BTreeMap::new()
+                        (BTreeMap::new(), None)
                     }
-                },
-            }
-        };
-        let before = extract(base_side, "base");
-        let after = extract(current_side, "working tree");
+                    Side::Content(bytes) => match extractor.extract(&c.abs, &bytes, c.repo_id) {
+                        Ok(index) if index.parse_failed => {
+                            skipped.get_or_insert_with(|| format!("{label}: the parse failed"));
+                            (BTreeMap::new(), None)
+                        }
+                        Ok(index) => (facts_of(&index, &resolver, c.repo_id), Some(index)),
+                        Err(why) => {
+                            skipped.get_or_insert_with(|| format!("{label}: {why}"));
+                            (BTreeMap::new(), None)
+                        }
+                    },
+                }
+            };
+        let (before, base_index) = extract(base_side, "base");
+        let (after, current_index) = extract(current_side, "working tree");
         let changes = if skipped.is_some() {
+            events.skipped += 1;
             Vec::new()
         } else {
+            events.add(
+                &c.abs,
+                &c.display,
+                base_index,
+                current_index.as_ref(),
+                &snapshot,
+            );
             diff_facts(&before, &after)
         };
         reports.push(FileReport {
@@ -1107,7 +1179,18 @@ fn run_with(
         });
     }
 
-    // 5. Impact from the live graph, and the wire check of every changed .proto.
+    // 5. Events: the base graph (the live one with the changed files at their base version)
+    // against the live graph.
+    let events = event_report(
+        events,
+        &snapshot.contract_graph,
+        &snapshot.config_values,
+        &snapshot.member_table,
+        &view,
+        deadline,
+    );
+
+    // 6. Impact from the live graph, and the wire check of every changed .proto.
     let impact = render_impact(
         &reports,
         &snapshot.contract_graph,
@@ -1168,9 +1251,16 @@ fn run_with(
         }
     }
 
-    // 6. Render.
+    // 7. Render.
     let text = render(
-        &diffs, &failures, &reports, &counters, &impact, &wire, &view,
+        &diffs,
+        &failures,
+        &reports,
+        &counters,
+        events.as_ref(),
+        &impact,
+        &wire,
+        &view,
     );
     Ok(ToolOutput {
         text,
@@ -1271,10 +1361,19 @@ fn push_rows(
     sites: &mut usize,
 ) {
     for (node, how) in rows.iter().take(MAX_IMPACT_ROWS) {
+        // A call-site node is named after its topic: shown through the topic gate.
+        let name = if matches!(
+            node.kind,
+            NodeKind::KafkaTopic | NodeKind::EventStream | NodeKind::Queue
+        ) {
+            events::shown_key(&node.name)
+        } else {
+            node.name.to_string()
+        };
         let _ = writeln!(
             out,
             "- `{}` in `{}:{}` _({how})_",
-            node.name,
+            name,
             clip_path(&view.path(&node.file_path)),
             node.line_start
         );
@@ -1289,7 +1388,8 @@ fn push_rows(
 enum Lookup<'a> {
     Rpc(&'a str, Option<&'a str>),
     Symbol(&'a str),
-    Topic(&'a str, bool),
+    /// A removed site of a topic; its broker when the removed site's was statically known.
+    Topic(&'a str, bool, Option<Broker>),
 }
 
 /// Looks up the impact of removed and changed elements, most important first:
@@ -1333,8 +1433,13 @@ fn render_impact<'g>(
                 {
                     (if removed { 1 } else { 2 }, Lookup::Symbol(name))
                 }
-                Fact::Produces(topic) if removed => (3, Lookup::Topic(topic, true)),
-                Fact::Consumes(topic) if removed => (3, Lookup::Topic(topic, false)),
+                Fact::Produces(topic) if removed => {
+                    (3, Lookup::Topic(topic, true, site_broker(ch.base.as_ref())))
+                }
+                Fact::Consumes(topic) if removed => (
+                    3,
+                    Lookup::Topic(topic, false, site_broker(ch.base.as_ref())),
+                ),
                 _ => continue,
             };
             wanted.push((priority, r, ch, lookup));
@@ -1365,15 +1470,23 @@ fn render_impact<'g>(
                 ch.kind == ChangeKind::Removed,
             ),
             Lookup::Symbol(name) => symbol_impact(graph, name, &r.abs),
-            Lookup::Topic(topic, producer) => topic_impact(graph, topic, *producer, &r.abs),
+            Lookup::Topic(topic, producer, broker) => {
+                topic_impact(graph, topic, *producer, *broker, &r.abs)
+            }
         };
         let what = if ch.kind == ChangeKind::Removed {
             "removed"
         } else {
             "signature changed"
         };
+        // The channel is the broker's: `orders` removed from JMS is not `orders` of Kafka.
+        // Kafka, the historic default, keeps the unqualified heading.
+        let on = match lookup {
+            Lookup::Topic(_, _, Some(b)) if *b != Broker::Kafka => format!(" (on {})", b.slug()),
+            _ => String::new(),
+        };
         let mut item = format!(
-            "\n#### {} {what} — `{}`\n",
+            "\n#### {} {what}{on} — `{}`\n",
             clip_line(&ch.fact.describe()),
             r.display
         );
@@ -1510,9 +1623,13 @@ fn topic_impact<'g>(
     graph: &'g ContractGraph,
     topic: &str,
     producer: bool,
+    broker: Option<Broker>,
     file: &Path,
 ) -> Rows<'g> {
-    let flow = graph.analyze_impact(topic);
+    // The other side on the removed site's own broker; a site of another known broker is not
+    // on this channel (an unknown-broker site is, as `heuristic`).
+    let target = broker.map_or_else(|| topic.to_string(), |b| qualified_topic_key(b, topic));
+    let flow = graph.analyze_impact(&target);
     let (list, role) = if producer {
         (&flow.downstream_consumers, "consumer of the topic")
     } else {
@@ -1534,6 +1651,13 @@ fn topic_impact<'g>(
         rows,
         "no other side of this topic in the live graph (a topic name built at runtime is not seen)",
     )
+}
+
+/// The one broker a topic fact's sites were on, when the fact records exactly one.
+fn site_broker(val: Option<&FactVal>) -> Option<Broker> {
+    let mut brokers = val?.signatures.iter().filter_map(|s| Broker::from_slug(s));
+    let first = brokers.next()?;
+    brokers.next().is_none().then_some(first)
 }
 
 /// Topic rows have no per-row confidence in `ImpactFlow`; a pattern-detected
@@ -1635,9 +1759,9 @@ fn render_change(ch: &Change) -> String {
     line
 }
 
-/// Added / removed / changed counts per fact family. A relation (topic,
-/// import, call) has no signature, so `diff_facts` never reports it changed;
-/// its third slot stays 0 and is not printed.
+/// Added / removed / changed counts per fact family. An import or a call has no
+/// signature, so `diff_facts` never reports it changed; its third slot stays 0 and
+/// is not printed. A topic is changed only when its site moved to another broker.
 #[derive(Default)]
 struct Tally {
     decl: [usize; 3],
@@ -1730,22 +1854,34 @@ fn listed_names<'a>(names: impl Iterator<Item = &'a String>, total: usize) -> St
 /// 2. the wire-format results, within [`WIRE_BUDGET`]: breaking first (full
 ///    report, else its result line), then not checked / not compared, removed,
 ///    clean; what does not fit is collapsed into counts;
-/// 3. the impact rows, with their closing notes reserved;
-/// 4. the per-file sections.
+/// 3. the event changes, within [`events::EVENT_BUDGET`], their notes reserved;
+/// 4. the impact rows, with their closing notes reserved;
+/// 5. the per-file sections.
 ///
 /// Each cut section ends with an "N more ... narrow `scope`" line. A final
 /// clamp cuts at [`OUTPUT_BUDGET`] should the sections ever overrun it; the
 /// sizes above keep it from firing.
+#[allow(clippy::too_many_arguments)]
 fn render(
     diffs: &[RootDiff],
     failures: &[RootFailure],
     reports: &[FileReport],
     counters: &Counters,
+    events: Option<&EventSection>,
     impact: &Impact,
     wire: &[WireEntry],
     view: &RootView<'_>,
 ) -> String {
     let t = tally(reports);
+    // A topic is "changed" only when a site moved to another broker: `~N`, shown when non-zero
+    // so a workspace with no move reads as before.
+    let moved = |n: usize| {
+        if n > 0 {
+            format!(" ~{n}")
+        } else {
+            String::new()
+        }
+    };
     // A `.proto` whose wire check breaks or could not parse a version changed
     // its contract even with no declaration added or removed (a field
     // renumbered): never "body edits only". Not checked stays where its
@@ -1788,13 +1924,13 @@ fn render(
     }
     let _ = writeln!(
         out,
-        "\n**Summary**: {} changed source file(s) — {with_changes} with contract changes, {body_only} body-only, {skipped} skipped. Declarations +{} -{} ~{}; RPCs/services +{} -{} ~{}; routes +{} -{} ~{}; producers +{} -{}; consumers +{} -{}; imports +{} -{}; RPC calls +{} -{}. Wire-format breaking changes: {wire_breaks} in {breaking_protos} `.proto`{}. Impacted call sites / dependents: {}.",
+        "\n**Summary**: {} changed source file(s) — {with_changes} with contract changes, {body_only} body-only, {skipped} skipped. Declarations +{} -{} ~{}; RPCs/services +{} -{} ~{}; routes +{} -{} ~{}; producers +{} -{}{}; consumers +{} -{}{}; imports +{} -{}; RPC calls +{} -{}. Wire-format breaking changes: {wire_breaks} in {breaking_protos} `.proto`{}. Impacted call sites / dependents: {}.",
         reports.len(),
         t.decl[0], t.decl[1], t.decl[2],
         t.rpc[0], t.rpc[1], t.rpc[2],
         t.route[0], t.route[1], t.route[2],
-        t.produces[0], t.produces[1],
-        t.consumes[0], t.consumes[1],
+        t.produces[0], t.produces[1], moved(t.produces[2]),
+        t.consumes[0], t.consumes[1], moved(t.consumes[2]),
         t.imports[0], t.imports[1],
         t.calls[0], t.calls[1],
         if wire_unchecked > 0 {
@@ -1896,7 +2032,12 @@ fn render(
         }
     }
 
-    // 3. Impact rows; the closing notes have their room reserved.
+    // 3. Event changes (9.0 T10), within their own budget.
+    if let Some(section) = events {
+        push_events(&mut out, section, OUTPUT_BUDGET);
+    }
+
+    // 4. Impact rows; the closing notes have their room reserved.
     let notes_len: usize = impact.notes.iter().map(String::len).sum();
     if !impact.items.is_empty() || !impact.notes.is_empty() {
         out.push_str("\n### Impact (live graph)\n");
@@ -1917,7 +2058,7 @@ fn render(
         out.push_str(note);
     }
 
-    // 4. Per-file sections.
+    // 5. Per-file sections.
     let listed: Vec<&FileReport> = reports
         .iter()
         .filter(|r| has_contract_change(r) || r.skipped.is_some())
@@ -2237,7 +2378,7 @@ export class ArchiveEvents {
         // The new producer on a new topic (untracked file).
         assert!(text.contains("#### `events/archive.ts` (added)"), "{text}");
         assert!(
-            text.contains("+ produces topic `user-archived` (L6) in `archived`"),
+            text.contains("+ produces topic `user-archived` (L7) in `archived`"),
             "{text}"
         );
         // The binary file is skipped with the guard's reason; the body-only edit
@@ -2282,6 +2423,136 @@ export class ArchiveEvents {
         assert!(text.contains("`WIRE_FORMAT_BREAKING_CHANGE`"), "{text}");
         assert!(!text.contains("Wire-format breaking changes: 0"), "{text}");
         assert!(text.len() < 48 * 1024);
+    }
+
+    /// 9.0 T7: moving a producer to another broker is a contract change even though the topic
+    /// name is the same, and a topic that stays on one broker reads as before.
+    #[test]
+    fn a_producer_moved_to_another_broker_is_a_change() {
+        let repo = base_repo();
+        repo.git(&["checkout", "-q", "-b", "feature"]);
+        repo.write(
+            "events/producer.ts",
+            r#"import amqp from 'amqplib';
+
+export class UserEvents {
+  async deleted(ch: amqp.Channel, id: string) {
+    ch.sendToQueue('user-deleted', Buffer.from(id));
+  }
+}
+"#,
+        );
+        let state = indexed_state(&repo.root);
+        let out = run_with(&args(None, None), &state, &repo.runner(), Limits::DEFAULT)
+            .expect("diff_mesh ok");
+        let text = &out.text;
+        assert!(
+            text.contains("~ produces topic `user-deleted`")
+                && text.contains("`kafka` → `rabbitmq`"),
+            "{text}"
+        );
+        // The summary counts the moved producer, as the detail lists it.
+        assert!(
+            text.contains("producers +0 -0 ~1; consumers +0 -0;"),
+            "{text}"
+        );
+
+        // The same file with the same broker reports nothing for the topic.
+        repo.write(
+            "events/producer.ts",
+            &TS_PRODUCER.replace(
+                "async deleted(id: string) {",
+                "async deleted(id: string) {\n    const t = 1;",
+            ),
+        );
+        let state = indexed_state(&repo.root);
+        let out = run_with(&args(None, None), &state, &repo.runner(), Limits::DEFAULT)
+            .expect("diff_mesh ok");
+        assert!(
+            !out.text.contains("produces topic `user-deleted`"),
+            "{}",
+            out.text
+        );
+    }
+
+    /// 9.0 T8a: the impact heading of a removed site names its broker when it is not Kafka
+    /// (`orders` removed from JMS is not `orders` of Kafka); a Kafka site keeps the old heading.
+    #[test]
+    fn a_removed_site_of_another_broker_names_its_broker() {
+        const OUT: &str = "package p;\nimport org.springframework.jms.core.JmsTemplate;\npublic class Out {\n    private JmsTemplate jms;\n    void a() { jms.convertAndSend(\"orders\", \"x\"); }\n}\n";
+        let repo = base_repo();
+        repo.write("jms/Out.java", OUT);
+        repo.commit("jms producer");
+        repo.write("jms/Out.java", &OUT.replace("\"orders\"", "\"orders.v2\""));
+        let state = indexed_state(&repo.root);
+        let out = run_with(&args(None, None), &state, &repo.runner(), Limits::DEFAULT)
+            .expect("diff_mesh ok");
+        assert!(
+            out.text
+                .contains("produces topic `orders` removed (on jms)"),
+            "{}",
+            out.text
+        );
+        // The Kafka heading of the same shape is unchanged.
+        assert!(!out.text.contains("(on kafka)"), "{}", out.text);
+    }
+
+    /// 9.0 T8b: the same for a Go site (`orders` removed from NATS is not `orders` of Kafka).
+    #[test]
+    fn a_removed_go_site_of_another_broker_names_its_broker() {
+        const OUT: &str = "package p\nimport \"github.com/nats-io/nats.go\"\nfunc Out(nc *nats.Conn) { nc.Publish(\"orders\", nil) }\n";
+        let repo = base_repo();
+        repo.write("go/out.go", OUT);
+        repo.commit("nats producer");
+        repo.write("go/out.go", &OUT.replace("\"orders\"", "\"orders.v2\""));
+        let state = indexed_state(&repo.root);
+        let out = run_with(&args(None, None), &state, &repo.runner(), Limits::DEFAULT)
+            .expect("diff_mesh ok");
+        assert!(
+            out.text
+                .contains("produces topic `orders` removed (on nats)"),
+            "{}",
+            out.text
+        );
+        assert!(!out.text.contains("(on kafka)"), "{}", out.text);
+    }
+
+    /// 9.0 T8c: the same heading for a Python site (`orders` removed from Redis).
+    #[test]
+    fn a_removed_python_site_of_another_broker_names_its_broker() {
+        const OUT: &str = "import redis\nr = redis.Redis()\n\n\ndef announce():\n    r.publish(\"orders\", \"x\")\n";
+        let repo = base_repo();
+        repo.write("py/out.py", OUT);
+        repo.commit("redis producer");
+        repo.write("py/out.py", &OUT.replace("\"orders\"", "\"orders.v2\""));
+        let state = indexed_state(&repo.root);
+        let out = run_with(&args(None, None), &state, &repo.runner(), Limits::DEFAULT)
+            .expect("diff_mesh ok");
+        assert!(
+            out.text
+                .contains("produces topic `orders` removed (on redis)"),
+            "{}",
+            out.text
+        );
+    }
+
+    /// 9.0 T8d: the same heading for a C# site (`orders` removed from Azure Service Bus).
+    #[test]
+    fn a_removed_csharp_site_of_another_broker_names_its_broker() {
+        const OUT: &str = "using Azure.Messaging.ServiceBus;\n\npublic class Out\n{\n    private readonly ServiceBusClient _client;\n\n    public void Announce()\n    {\n        _client.CreateSender(\"orders\");\n    }\n}\n";
+        let repo = base_repo();
+        repo.write("cs/Out.cs", OUT);
+        repo.commit("service bus producer");
+        repo.write("cs/Out.cs", &OUT.replace("\"orders\"", "\"orders.v2\""));
+        let state = indexed_state(&repo.root);
+        let out = run_with(&args(None, None), &state, &repo.runner(), Limits::DEFAULT)
+            .expect("diff_mesh ok");
+        assert!(
+            out.text
+                .contains("produces topic `orders` removed (on servicebus)"),
+            "{}",
+            out.text
+        );
     }
 
     #[test]
@@ -2906,6 +3177,34 @@ export class UserAdminController extends BaseUserGrpcController {
         repo.write("users/user.grpc-controller.ts", NEST_HANDLER);
         repo.commit("base");
         repo
+    }
+
+    /// A task on an app another file defines is linked on both sides of the comparison: adding
+    /// a second task reports that one, never the task both versions hold.
+    #[test]
+    fn a_task_on_an_imported_celery_app_is_compared_on_both_sides() {
+        const TASKS: &str = "from .conf import app\n\n@app.task\ndef send_mail():\n    pass\n";
+        let repo = TempRepo::new();
+        repo.write(
+            "shop/conf.py",
+            "from celery import Celery\napp = Celery()\n",
+        );
+        repo.write("shop/tasks.py", TASKS);
+        repo.commit("base");
+        repo.write(
+            "shop/tasks.py",
+            &format!("{TASKS}\n\n@app.task\ndef purge_carts():\n    pass\n"),
+        );
+        let state = indexed_state(&repo.root);
+        let out =
+            run_with(&args(Some("main"), None), &state, &repo.runner(), files(20)).expect("diff");
+        let events = out
+            .text
+            .split("### Event changes")
+            .nth(1)
+            .unwrap_or_default();
+        assert!(events.contains("purge_carts"), "{}", out.text);
+        assert!(!events.contains("send_mail"), "{}", out.text);
     }
 
     /// Removing `GetPublicUser`: the subclass call through the inherited

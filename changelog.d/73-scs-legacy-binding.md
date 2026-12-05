@@ -1,0 +1,2 @@
+### Fixed
+- Spring Cloud Stream legacy bindings: `source.output().send(..)` on a `Source` or `Processor` (Java and Kotlin, the `@EnableBinding` style) is a producer on the `output` binding, resolved to its destination in `application.yml`. A directory under `src/main/` is never test code (`kafka.e2e` packages were classed as tests), and the `event_anomalies` header no longer counts test-file sites its rows leave out (it names how many it left out).

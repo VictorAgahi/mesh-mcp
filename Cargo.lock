@@ -641,6 +641,7 @@ version = "8.0.1"
 dependencies = [
  "compact_str",
  "dunce",
+ "libc",
  "mesh-core",
  "regex",
  "schemars",
@@ -685,6 +686,7 @@ dependencies = [
  "num_cpus",
  "path-clean",
  "rayon",
+ "regex",
  "schemars",
  "serde",
  "serde_json",

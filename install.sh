@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # CausalMesh (MeshMCP) — Official 1-Liner Installer
-# Usage: curl -fsSL https://raw.githubusercontent.com/VictorAgahi/causalmesh/main/install.sh | bash
+# Usage: curl -fsSL https://raw.githubusercontent.com/VictorAgahi/mesh-mcp/main/install.sh | bash
 
 set -euo pipefail
 
-REPO="VictorAgahi/causalmesh"
+REPO="VictorAgahi/mesh-mcp"
 VERSION="${MESH_VERSION:-latest}"
+# Release tags are "vX.Y.Z"; "1.0.0" would 404 and silently fall through to a source build.
+VERSION="$(printf %s "$VERSION" | tr '[:upper:]' '[:lower:]')"
+case "$VERSION" in latest|v*) ;; *) VERSION="v${VERSION}" ;; esac
 
 BOLD="\033[1m"
 GREEN="\033[32m"
@@ -62,7 +65,10 @@ esac
 TARGET_TRIPLE="${TARGET_ARCH}-${TARGET_OS}"
 echo -e "✔ Detected target: ${GREEN}${TARGET_TRIPLE}${RESET}"
 
-# 2. Determine download URL
+# 2. Determine download URL. "latest" is GitHub's Latest-flagged release (the newest tagged
+# release, not the rolling build of main); MESH_VERSION=vX.Y.Z pins one. Tags are not ordered
+# by version number here: 1.0.0 replaces 8.0.1 because it was published later, and
+# MESH_VERSION=v8.0.1 reinstalls the old one.
 if [ "$VERSION" = "latest" ]; then
   DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/mesh-mcp-${TARGET_TRIPLE}.${EXT}"
 else
@@ -80,27 +86,51 @@ echo -e "⬇ Downloading CausalMesh from ${CYAN}${DOWNLOAD_URL}${RESET}..."
 
 DOWNLOAD_SUCCESS=0
 try_download() {
-  local url="$1"
+  local url="$1" out="$2"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$url" -o "$TMP_DIR/archive.${EXT}" 2>/dev/null && return 0
+    curl -fsSL "$url" -o "$out" 2>/dev/null && return 0
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$TMP_DIR/archive.${EXT}" "$url" 2>/dev/null && return 0
+    wget -qO "$out" "$url" 2>/dev/null && return 0
   fi
   return 1
 }
 
-if try_download "$DOWNLOAD_URL"; then
+# The checksum comes from the same release as the archive: it catches a corrupt or half-published
+# asset, not a compromised release. No checksum or a wrong one installs nothing.
+verify_checksum() {
+  local url="$1" expected actual
+  if ! try_download "$url.sha256" "$TMP_DIR/checksum"; then
+    echo -e "${RED}✖ No checksum at $url.sha256. Nothing installed.${RESET}"
+    exit 1
+  fi
+  expected="$(awk '{print tolower($1); exit}' "$TMP_DIR/checksum")"
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "$TMP_DIR/archive.${EXT}" | awk '{print $1}')"
+  else
+    actual="$(shasum -a 256 "$TMP_DIR/archive.${EXT}" | awk '{print $1}')"
+  fi
+  if [ "$expected" != "$actual" ]; then
+    echo -e "${RED}✖ SHA-256 mismatch for $url. Nothing installed.${RESET}"
+    echo -e "  expected: $expected\n  actual:   $actual"
+    exit 1
+  fi
+  echo -e "✔ SHA-256 verified"
+}
+
+if try_download "$DOWNLOAD_URL" "$TMP_DIR/archive.${EXT}"; then
   DOWNLOAD_SUCCESS=1
 elif [ "$TARGET_OS" = "unknown-linux-musl" ]; then
   # Fallback to gnu if musl is not found
   GNU_URL="${DOWNLOAD_URL/unknown-linux-musl/unknown-linux-gnu}"
   echo -e "ℹ Trying fallback GNU target: ${CYAN}${GNU_URL}${RESET}..."
-  if try_download "$GNU_URL"; then
+  if try_download "$GNU_URL" "$TMP_DIR/archive.${EXT}"; then
     DOWNLOAD_SUCCESS=1
+    DOWNLOAD_URL="$GNU_URL"
   fi
 fi
 
 if [ "$DOWNLOAD_SUCCESS" -eq 1 ]; then
+  verify_checksum "$DOWNLOAD_URL"
   echo -e "📦 Unpacking binaries into ${INSTALL_DIR}..."
   if [ "$EXT" = "tar.gz" ]; then
     tar -xzf "$TMP_DIR/archive.${EXT}" -C "$TMP_DIR"
@@ -123,11 +153,15 @@ if [ "$DOWNLOAD_SUCCESS" -eq 1 ]; then
     mv "$TMP_DIR/meshd.exe" "$INSTALL_DIR/meshd.exe"
   fi
 else
-  echo -e "${YELLOW}ℹ Precompiled binary release not yet published on GitHub Releases.${RESET}"
+  echo -e "${YELLOW}ℹ No prebuilt binary for ${TARGET_TRIPLE} (${VERSION}) on GitHub Releases.${RESET}"
   if command -v cargo >/dev/null 2>&1; then
+    # A pinned version builds that tag; "latest" builds the default branch (no tag is known here).
+    SRC_REF=()
+    [ "$VERSION" = "latest" ] || SRC_REF=(--tag "$VERSION")
+    echo -e "${YELLOW}⚠ Building from source: no checksum is verified on this path.${RESET}"
     echo -e "⚙ Building and installing locally via Cargo..."
-    cargo install --git "https://github.com/${REPO}.git" mesh-server --bin mesh-mcp --root "$HOME/.local"
-    cargo install --git "https://github.com/${REPO}.git" mesh-daemon --bin meshd --root "$HOME/.local"
+    cargo install --git "https://github.com/${REPO}.git" ${SRC_REF[@]+"${SRC_REF[@]}"} mesh-server --bin mesh-mcp --root "$HOME/.local"
+    cargo install --git "https://github.com/${REPO}.git" ${SRC_REF[@]+"${SRC_REF[@]}"} mesh-daemon --bin meshd --root "$HOME/.local"
   else
     echo -e "${RED}✖ Failed to download release archive from GitHub and Cargo is not installed.${RESET}"
     echo -e "  Please ensure the repository has published release binaries at:"
@@ -144,6 +178,10 @@ if [[ ":$PATH:" != *":$INSTALL_DIR:"* ]]; then
   echo -e "  export PATH=\"\$HOME/.local/bin:\$PATH\""
   echo -e "  (Add the line above to your ~/.bashrc or ~/.zshrc)\n"
 fi
+
+echo -e "${YELLOW}Upgrading?${RESET} A meshd of the previous version keeps running (each version has its own socket)."
+echo -e "  Stop it before restarting your agent: ${BOLD}pkill meshd${RESET} (macOS, Linux)."
+echo ""
 
 echo -e "${CYAN}Next Steps:${RESET}"
 echo -e "  1. From the directory that contains your repositories, generate a config:"

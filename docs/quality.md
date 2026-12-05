@@ -1233,7 +1233,7 @@ order (641 MB), boot is slower here (19.0 s vs 15.3 s, different binary and root
 contract mix, 3 cold runs each, median checked against the `linux` section of `budgets-50k.json`;
 ~440 MB of corpus under `/tmp` on a runner with 86 GB free; the whole job took 3 min). Its
 calibration run was the one `workflow_dispatch`
-[36324854400](https://github.com/VictorAgahi/causalmesh/actions/runs/36324854400), on `513c34d`
+[36324854400](https://github.com/VictorAgahi/mesh-mcp/actions/runs/36324854400), on `513c34d`
 (before the 4.13 `smart_search` merge), runner load1 2.5–3.4:
 
 | variant | boot ms | peak RSS MB | p50 ms | p95 ms | reload ms | budget (1.3 × median) |
@@ -1337,3 +1337,154 @@ Incremental reload (PR7), 30,000-file synthetic workspace, one file edited per r
 build: median reload 289 ms -> 106 ms and median reconcile 181.4 ms -> 2.4 ms. The delta path was
 checked against the full rebuild on 520,000 seeded random-edit stress steps (delta == full each
 time).
+
+
+## 2026-12-03 blind agent init on saleor+novu+vendure
+
+One blind Sonnet agent followed `mesh-mcp agent-guide` on saleor, novu and vendure (binary
+`5f1556c`). Coverage went from 2.2 % to 95.1 % (TOTAL line), but the raw coverage before the
+ignores was 35.6 %: the agent wrote 929 per-line `[[coverage.ignore]]` entries by script.
+
+| Root | Start | Final | Raw (before ignores) | Ignored |
+|---|---|---|---|---|
+| saleor | 25.0 % | 98.3 % | 91.4 % | 9 |
+| novu | 0.0 % | 92.1 % | 34.5 % | 400 |
+| vendure | 0.1 % | 97.0 % | 26.6 % | 520 |
+| TOTAL | 2.2 % | 95.1 % | 35.6 % | 929 entries (928 effective, 1 stale) |
+
+Figures from the init agent's own report. The noise rows of T90 reduce the baseline candidates
+1485 -> 1238 (novu 640 -> 499, vendure 717 -> 611).
+
+`tool_check.py` mention recall on the six tasks, control (no init) against init:
+
+| Task | Control | Init |
+|---|---|---|
+| E1 | .027 | .027 |
+| E2 | .059 | .059 |
+| E3 | .083 | .083 |
+| E4 | .056 | .056 |
+| E5 | 0.348 reported, 0 real (query echo, see note) | 0.348 reported, 0 real (query echo, see note) |
+| E6 | 0 | .385 |
+
+Note on E5: the row names of that task end in the queue name, which the tool prints in its own
+heading ("Impact Matrix for `trigger-handler`"), so all 8 mentions come from that echo and the real
+recall is 0. Verified 2026-12-03: all 10 matching lines of the control output
+(`~/bench-results/eda/tool-check-init/ctrl/E5.md` lines 7-46) are the tool's own headings or "No
+entry matched" lines for the queried name. `tool_check.py` is not changed here.
+
+Only E6 (vendure) moved. Two causes of the flat rest. Ticket 90 gives the agent the means (declared
+candidates, rules, less noise); the recall effect is not measured yet:
+
+1. The generic-verb candidate scan does not see a codebase's own dispatch API (saleor
+   `manager.order_updated(...)` hooks, novu queue wrappers), so the 95.1 % was measured on the
+   wrong denominator. `[[coverage.candidates]]` adds those rows and the guide asks for them first.
+2. Noise classes dominate the candidates (rxjs `.subscribe()`, stream and process lifecycle
+   `.on('data' | 'end' | ...)`, BullMQ worker lifecycle `.on('completed' | 'failed' | ...)`), which
+   pushes an agent to mass-ignore. The table now drops those (JS and TS only), and
+   `[[coverage.ignore_rule]]` replaces per-line entries for a class.
+
+Candidate counts of the scan with and without the noise rows (`.on` lifecycle names unless the
+receiver name holds bus, event, emitter, consumer, subscriber, queue, kafka, broker or channel;
+`.subscribe()` with no argument), same binary and config (`meta/eda.baseline.toml` copied,
+isolated `HOME`). A `.pipe(...).subscribe(fn)` is NOT dropped (vendure `eventBus.ofType(X)` consumers):
+
+| Root | Before | After (dropped as noise) |
+|---|---|---|
+| saleor | 128 | 128 (0) |
+| novu | 640 | 499 (141) |
+| vendure | 717 | 611 (106) |
+| TOTAL | 1485 | 1238 (247) |
+| `examples/` (all example configs, summed) | 314 | 314 (0) |
+
+Config-language gaps the agent hit and that are NOT closed by this ticket: a topic held in a
+variable or a field; a constant-keyed producer against a literal-keyed consumer; `.ofType(X)` to
+`.subscribe(` more than 3 lines apart (the pairing window); `filter(e => e instanceof X)`; saleor
+`getattr` hook dispatch. No claim beyond these numbers.
+
+## 2026-12-04 blind agent init, runs 2 and 3, with the config-language tickets (in-sample)
+
+Binary d669d27 (p9/base after T90 coverage rules, T92 pattern `topic`, T93 `[[engines.calls.dispatch]]`, T94
+`[[engines.calls.mark]]`). Two Sonnet sessions on saleor + novu + vendure that never saw the tasks, expected rows or truth: run 2
+knew only `mesh-mcp agent-guide` (which names none of these systems, guarded by a test) and configured event extraction from the
+starting config; run 3 started from run 2's config and connected entry points to effects (7 dispatch rules, 9 mark rules, 2
+patterns), with a brief that named the kinds of break to look for (mutations, CLI commands, workers as entries; local-receiver and
+registry dispatch; non-publishing worker steps), so run 3 is not a guide-only run. Each run is n = 1. Tool-alone check (`tasks-eda-big/
+tool_check.py`, amended to follow paging; details and the pre-registered criterion in `TOOL_CHECK.md`), strict recall:
+
+| task | control | run 2 (events) | run 3 (+ chains) |
+| :-- | --: | --: | --: |
+| E1 saleor, entry points of ORDER_UPDATED | 0.027 | 0.027 | 0.027 |
+| E2 saleor, entry points of ORDER_FULLY_PAID | 0.059 | 0.059 | 0.588 |
+| E3 saleor, entry points of PRODUCT_VARIANT_OUT_OF_STOCK | 0.083 | 0.083 | 0.333 |
+| E4 saleor, what handle_fully_paid_order sets off | 0.0 | 0.0 | 0.118 |
+| E5 novu, POST /v1/events/trigger to delivery | 0.0 | 0.0 | 0.667 |
+| E6 vendure, feeders of update-search-index | 0.0 | 0.923 | 0.923 |
+
+Run 3 against the pre-registered bar: 1 of 6 passes (E5); E2 and E6 reach recall >= 0.5 but exceed the noise bound (result lines
+per mention 23 and 67), and only 9 of E2's 25 declared entry points are expected rows (table dispatch over-approximates); E1, E3,
+E4 fail. Event coverage (`mesh-mcp coverage`) was 95.9 % after ignores, 45.1 % raw, in both runs. The three
+systems informed the design of the constructs, so this is an in-sample result, not a generalisation claim.
+
+## 2026-12-04 blind agent init, run 4 (guide only), after T95-T97 (in-sample)
+
+Binary f0d0fae (T95 argument-keyed dispatch, T96 reverse "places" view by default past one page, T97 declared leaves and guide
+gaps). One Sonnet session from the starting config, guide only, no break kind named; n = 1. Strict recall (control / run 4):
+E1 0.027 / 0.027, E2 0.059 / 0.588, E3 0.083 / 0.417, E4 0.0 / 0.176, E5 0.0 / 0.0, E6 0.0 / 0.923. Result lines per mention
+for E2 2.6 (control 7) and E6 24.5 (bound 30); declared-entry precision E2 9/9, E3 8/8 (run 3: E2 9/25). Pre-registered bar:
+2 of 6 pass (E2, E6); E5 fails (the worker-to-step link run 3 declared was not found; the route query misses in both runs). In-sample; details in
+`scripts/bench/agent-ab/tasks-eda-big/TOOL_CHECK.md`.
+
+## 2026-12-04 out-of-sample check: immich, guide-only blind init (verdict: does not generalise)
+
+A 4th event-driven system none of the constructs was designed on: immich (TypeScript, NestJS + BullMQ, commit 460389c6, one root).
+Ground truth built blind by a separate agent that never ran or read MeshMCP (6 tasks: entry points of a job and of an event,
+downstream of two jobs, publishers into a queue, consumers of an event; 3-24 rows each); query list, scoring and pass bar written
+before any mesh-mcp run on immich (kept outside the repo with the truth, `~/bench-truth-ood/immich/PREREGISTRATION.md`; same bar as
+`TOOL_CHECK.md`). Binary f0d0fae, the run 4 binary. Control (starting config): strict recall 0 on all six. One Sonnet session, guide
+only, no break kind named: coverage 98.3 % after ignores (87.3 % raw), 12 patterns, 4 candidate rows, 0 dispatch rules, 2 entry marks.
+
+| task | rows | control | blind init | location recall (post hoc) |
+| :-- | --: | --: | --: | --: |
+| T1 entry points enqueuing a job | 19 | 0.0 | 0.0 | 0/19 |
+| T2 downstream of a job | 24 | 0.0 | 0.0 | 21/24 |
+| T3 publishers into a queue | 10 | 0.0 | 0.2 | 5/10 |
+| T4 entry points publishing an event | 23 | 0.0 | 0.087 | 1/23 |
+| T5 downstream of a job | 22 | 0.0 | 0.0 | 22/22 |
+| T6 consumers of an event | 3 | 0.0 | 0.0 | 3/3 |
+
+Pre-registered verdict: 0 of 6 pass, does not generalise (n = 1 system, n = 1 session). Post hoc reading, not part of the verdict:
+the location column (an expected row's path:line, +-1, printed anywhere) suggests the downstream tasks are found by PLACE but not
+by NAME (T6's 3 hits are the consumer rows themselves; with 117-150 KB outputs, part of T2's and T5's hits may be coincidental):
+TypeScript decorator consumers (`@OnEvent`, `@OnJob`) bind at the decorator line and print as `consume:<topic>` with a path:line,
+not attached to the decorated method, so the consumer rows never name the handler `Class.method`; the agent's entry marks name
+such handlers only in reverse traces and only for names its globs matched. Even by place the noise bound fails
+(T6: 1,038 result lines for 3 rows; analyze_impact at depth 5 over a 158-topic graph). Entry-point tasks fail outright: no
+route -> service -> enqueue call path was resolved and the agent declared no dispatch. The in-sample gains of run 4 (E2, E6) did
+not show up on this system.
+
+## 2026-12-04 second out-of-sample check: paperless-ngx, after T98-T103 (verdict: does not generalise)
+
+A 5th system none of the constructs was designed on: paperless-ngx (Python, Celery + Django signals, commit 1d0211b1, one root).
+Same protocol as immich: truth built blind by a separate agent (6 tasks, 83 rows: entry points of a job (x2), downstream of a
+signal and of a scheduled job, enqueue sites of a job, consumers of a signal), query list and pass bar written before any run
+(`~/bench-truth-ood5/paperless-ngx/PREREGISTRATION.md`, outside the repo with the truth). Binary 82484a0 (p9/base after T95-T103).
+One Sonnet session, guide only: coverage 100 % after ignores but 9.7 % raw (475 of 526 candidates ignored, 465 of them Angular
+front-end plumbing), 17 patterns, 3 dispatch rules, 4 entry marks.
+
+| task | rows | control strict recall | blind init strict recall | location recall ctrl / init (post hoc) |
+| :-- | --: | --: | --: | --: |
+| T1 entry points enqueuing `consume_file` | 11 | 0.0 | 0.0 | 2/11 / 2/11 |
+| T2 downstream of the signal `document_consumption_finished` | 18 | 0.0 | 0.444 | 0/18 / 7/18 |
+| T3 enqueue sites ending as `consume_file` | 16 | 0.438 | 0.625 (noise 14.4 > 2 x 5.7) | 2/16 / 14/16 |
+| T4 consumers of `document_updated` | 3 | 0.0 | 0.0 | 0/3 / 0/3 |
+| T5 downstream of the scheduled `process_mail_accounts` | 30 | 0.0 | 0.0 | 0/30 / 0/30 |
+| T6 entry points of `bulk_update_documents` | 5 | 0.0 | 0.0 | 1/5 / 1/5 |
+
+Pre-registered verdict: 0 of 6 pass (T3 reaches recall 0.625 but exceeds the noise bound), does not generalise (n = 1 system,
+n = 1 session). Post hoc reading, not part of the verdict (location hits in 3-36 KB outputs may include coincidences; no declared entry is
+printed in an entry task, so declared-entry precision is moot): Django/DRF routes are not route entries (entry tasks need
+hand-written marks); a signal receiver registered with `signal.connect(handler)` binds (through the agent's pattern) on the
+`.connect(...)` line, not on the handler's definition, so the walk ends there and the handlers' effects are unreachable, and
+`@receiver(...)` receivers are not consumers at all; the walk from the scheduled mail job stops at the job itself (its
+`Handler().method(...)` call is not resolved). The built-in Celery producers bind on the enclosing `def` line,
+so `mesh-mcp coverage` counts few of them as bound before any config.

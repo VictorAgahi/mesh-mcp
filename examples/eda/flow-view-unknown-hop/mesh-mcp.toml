@@ -1,0 +1,14 @@
+# Fixture: a NestJS @EventPattern consumer (broker not recorded) of `orders`, which lives on both
+# Kafka and RabbitMQ, calls a Kafka publisher: a weak first link must stay weak down the chain
+# (9.0 T13 flow view).
+[workspace]
+name = "flow-view-unknown-hop"
+version = "1.0.0"
+roots = ["."]
+exclude_patterns = ["**/node_modules/**"]
+
+[engines.docs]
+enabled = true
+
+[engines.contracts]
+enabled = true

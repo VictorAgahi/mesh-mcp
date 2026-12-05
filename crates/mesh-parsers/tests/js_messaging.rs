@@ -491,7 +491,7 @@ fn nestjs_clients_need_a_client_shaped_receiver() {
 // ---- wiring ---------------------------------------------------------------------------
 
 #[test]
-fn an_interaction_is_attributed_to_the_declaration_that_makes_it() {
+fn a_publish_is_the_call_site_and_a_subscribe_its_declaration() {
     let fi = index(
         "svc/owner.ts",
         "import Redis from 'ioredis';\n\
@@ -500,7 +500,9 @@ fn an_interaction_is_attributed_to_the_declaration_that_makes_it() {
            async listen() { this.sub.subscribe('other'); }\n\
          }\n",
     );
-    let name_of = |i: usize| fi.nodes[i].name.to_string();
+    // 9.0: a publish is the call-site node, at the line of the call (8.0.1 N2 / N9);
+    // a subscribe stays on the declaration that makes it.
+    let name_of = |i: usize| format!("{}@{}", fi.nodes[i].name, fi.nodes[i].line_start);
     let produced: Vec<(String, String)> = fi
         .producers
         .iter()
@@ -511,8 +513,27 @@ fn an_interaction_is_attributed_to_the_declaration_that_makes_it() {
         .iter()
         .map(|(i, t)| (name_of(*i), t.to_string()))
         .collect();
-    assert_eq!(produced, vec![("notify".to_string(), "chan".to_string())]);
-    assert_eq!(consumed, vec![("listen".to_string(), "other".to_string())]);
+    // A one-line method spans exactly the call's lines: it keeps the fact (no line lost).
+    assert_eq!(produced, vec![("notify@3".to_string(), "chan".to_string())]);
+    assert_eq!(
+        consumed,
+        vec![("listen@4".to_string(), "other".to_string())]
+    );
+    let multi = index(
+        "svc/owner2.ts",
+        "import Redis from 'ioredis';\n\
+         export class Notifier {\n\
+           async notify() {\n\
+             await this.redis.publish('chan', 'x');\n\
+           }\n\
+         }\n",
+    );
+    let at: Vec<(String, usize)> = multi
+        .producers
+        .iter()
+        .map(|(i, _)| (multi.nodes[*i].name.to_string(), multi.nodes[*i].line_start))
+        .collect();
+    assert_eq!(at, vec![("chan".to_string(), 4)]);
 }
 
 #[test]
@@ -538,16 +559,22 @@ fn a_redis_producer_and_a_nats_free_consumer_meet_on_one_topic_in_the_graph() {
             .unwrap_or_default()
     };
     let produces = graph.all_edges().iter().any(|e| {
-        e.kind == EdgeKind::Produces && name(e.from) == "notify" && name(e.to) == "orders:created"
+        e.kind == EdgeKind::Produces
+            && graph
+                .get_node(e.from)
+                .is_some_and(|n| n.file_path.ends_with("pub.ts"))
+            && name(e.to) == "orders:created"
     });
     let consumes = graph.all_edges().iter().any(|e| {
-        e.kind == EdgeKind::Consumes && name(e.from) == "orders:created" && name(e.to) == "listen"
+        e.kind == EdgeKind::Consumes
+            && name(e.from) == "orders:created"
+            && graph
+                .get_node(e.to)
+                .is_some_and(|n| n.file_path.ends_with("sub.ts"))
     });
-    assert!(produces, "notify -> orders:created");
-    assert!(consumes, "orders:created -> listen");
+    assert!(produces, "pub.ts -> orders:created");
+    assert!(consumes, "orders:created -> sub.ts");
 }
-
-// ---- review round 1 (PR #82) ------------------------------------------------------------
 
 #[test]
 fn a_nest_hybrid_controller_does_not_turn_responses_and_emitters_into_topics() {
@@ -688,13 +715,22 @@ fn constants_respect_scope_and_mutability() {
          export function h(producer) { const V = process.env.V; producer.send({ topic: V }); }\n\
          export function k(producer) { producer.send({ topic: T }); }\n",
     );
-    // Only `k` sees the module-level `T`; `U` can change; `V` is shadowed.
+    // Only `k` sees the module-level `T`; `U` can change; `V` is shadowed by the local
+    // `const V = process.env.V` (not the module-level `'v-const'`), a config read: its
+    // `${V}` placeholder, resolved against the configuration when the file is folded.
     let sends: Vec<(String, String)> = fi
         .producers
         .iter()
-        .map(|(i, t)| (fi.nodes[*i].name.to_string(), t.to_string()))
+        .map(|(i, t)| (fi.nodes[*i].line_start.to_string(), t.to_string()))
         .collect();
-    assert_eq!(sends, vec![("k".to_string(), "a".to_string())], "{sends:?}");
+    assert_eq!(
+        sends,
+        vec![
+            ("7".to_string(), "${V}".to_string()),
+            ("8".to_string(), "a".to_string())
+        ],
+        "{sends:?}"
+    );
 }
 
 #[test]
@@ -792,8 +828,6 @@ fn a_bull_queue_is_consumed_where_process_is_called() {
     );
     assert_eq!(events(&fi), vec![ev('C', "emails"), ev('P', "emails")]);
 }
-
-// ---- review round 2 (PR #82) ------------------------------------------------------------
 
 /// Runs `f` on a thread with the default 2 MB stack (the indexer's pools use no larger one): an unbounded recursion on a
 /// hostile file would abort the process (SIGABRT), not fail an assertion.
@@ -918,8 +952,6 @@ fn a_for_loop_variable_hides_a_module_constant() {
     );
     assert_eq!(events(&fi), vec![ev('P', "module-level")]);
 }
-
-// ---- review round 3 (PR #82) ------------------------------------------------------------
 
 #[test]
 fn long_expression_chains_in_a_broker_file_stay_linear() {
@@ -1136,4 +1168,124 @@ fn redis_move_spellings_all_link_source_and_destination() {
             "{m}"
         );
     }
+}
+
+// ---- enum-member queue names (9.0 T14) --------------------------------------------------
+
+#[test]
+fn queue_names_given_as_enum_members_are_marked_queue_sites_and_other_names_are_not() {
+    let fi = index(
+        "svc/queues.ts",
+        "import { Processor, InjectQueue } from '@nestjs/bullmq';\n\
+         import { Queue, Worker } from 'bullmq';\n\
+         import { JobQueue, LegacyQueue } from './queues';\n\
+         @Processor(JobQueue.EMAIL) class A {}\n\
+         @Processor({ name: LegacyQueue.EMAIL }) class B {}\n\
+         class S { constructor(@InjectQueue(JobQueue.AUDIT) private q: Queue) {} }\n\
+         const w = new Worker(JobQueue.REPORTS, async () => {});\n\
+         const q = new Queue(JobQueue.REPORTS);\n\
+         export function dyn(name: string) { return new Queue(name); }\n\
+         export function tpl(t: string) { return new Queue(`${t}-jobs`); }\n",
+    );
+    assert_eq!(
+        events(&fi),
+        vec![
+            ev('C', "JobQueue.EMAIL"),
+            ev('C', "JobQueue.REPORTS"),
+            ev('C', "LegacyQueue.EMAIL"),
+            ev('P', "JobQueue.AUDIT"),
+            ev('P', "JobQueue.REPORTS"),
+        ]
+    );
+    // Every member site is a queue site; the runtime names record nothing.
+    assert_eq!(fi.member_sites.len(), 5);
+    assert!(fi.member_sites.iter().all(|m| m.queue));
+    // The imports that bind the members to their declaring file travel with the record.
+    let locals: Vec<&str> = fi.member_imports.iter().map(|i| i.local.as_str()).collect();
+    assert!(
+        locals.contains(&"JobQueue") && locals.contains(&"LegacyQueue"),
+        "{locals:?}"
+    );
+}
+
+#[test]
+fn a_member_naming_a_kafka_topic_keeps_its_member_key() {
+    // Only queues are named by their value: an event or stream member keeps the link it always
+    // had with the same member of another enum (Volontariapp: `Streams.X` and `XEventType.X`).
+    let fi = index(
+        "svc/kafka.ts",
+        "import { Kafka } from 'kafkajs';\nimport { Topics } from './topics';\n\
+         const producer = new Kafka({}).producer();\n\
+         export async function run() { await producer.send({ topic: Topics.ORDER_PLACED }); }\n",
+    );
+    assert_eq!(events(&fi), vec![ev('P', "Topics.ORDER_PLACED")]);
+    assert!(fi.member_sites.is_empty());
+}
+
+#[test]
+fn string_constants_are_recorded_and_capped_visibly() {
+    let mut code = String::from("export enum Big {\n");
+    for i in 0..4100 {
+        code.push_str(&format!("  M{i} = 'q-{i}',\n"));
+    }
+    code.push_str("}\n");
+    let big = index("svc/big.ts", &code);
+    assert!(big.const_capped);
+    assert_eq!(big.const_records().count(), 4000);
+    let small = index("svc/small.ts", "export enum Q {\n  A = 'a-q',\n}\n");
+    assert!(!small.const_capped);
+    assert_eq!(small.const_records().collect::<Vec<_>>(), vec!["Q.A=a-q"]);
+}
+
+#[test]
+fn enum_imports_past_the_cap_are_counted() {
+    let mut code = String::new();
+    for i in 0..600 {
+        code.push_str(&format!("import {{ Q{i} }} from './q{i}';\n"));
+    }
+    let big = index("svc/imports.ts", &code);
+    assert!(big.const_capped);
+    assert_eq!(big.member_imports.len(), 512);
+    let small = index("svc/few.ts", "import { Q1 } from './q1';\n");
+    assert!(!small.const_capped);
+    assert_eq!(small.member_imports.len(), 1);
+}
+
+#[test]
+fn hostile_enums_neither_overflow_the_stack_nor_resolve_a_cycle() {
+    // 3000 members, an alias cycle between enums, a value that is itself placeholder syntax.
+    let mut code = String::from(
+        "export enum A { X = B.Y, Z = '${A.W}', W = '${A.Z}' }\nexport enum B { Y = A.X }\n",
+    );
+    code.push_str("export enum Many {\n");
+    for i in 0..3000 {
+        code.push_str(&format!("  M{i} = 'many-{i}',\n"));
+    }
+    code.push_str("}\n");
+    let fi = on_small_stack(move || index("svc/hostile-enums.ts", &code));
+    assert!(!fi.const_capped);
+    // Only string literals are constants: the aliases record nothing; the placeholder-looking
+    // values are recorded as text and refused when they become entries.
+    let records: Vec<&str> = fi.const_records().collect();
+    assert!(
+        records.contains(&"Many.M2999=many-2999"),
+        "{}",
+        records.len()
+    );
+    assert!(!records
+        .iter()
+        .any(|r| r.starts_with("A.X=") || r.starts_with("B.Y=")));
+    // Placeholder-looking values are refused when they become names.
+    let mut table = mesh_core::MemberTable::default();
+    table.set_file(Path::new("/w/hostile-enums.ts"), 0, "w", fi.const_records());
+    table.rebuild();
+    let imp = [mesh_core::ImportBinding {
+        local: "A".into(),
+        exported: "A".into(),
+        module: "./hostile-enums".into(),
+    }];
+    assert_eq!(
+        table.resolve(Path::new("/w/x.ts"), 0, &imp, "A.Z"),
+        mesh_core::MemberResolution::Unknown
+    );
 }

@@ -1,0 +1,18 @@
+## Flow trace for `NewUserRegisteredIntegrationEvent` (forward)
+*Entry: topic `NewUserRegisteredIntegrationEvent`, 3 entry site(s). Bounds (clamped): event_depth 3, call_depth 6, fan_out 20. Hops: 3; weakest chain confidence: exact.*
+*Places are `F<n>:<line>`, the files under `Files`. A hop runs from an entry site (consumer, route, handler) through resolved calls (`call`: callee declaration, `at` the call site) to a publish; hop 1.2 continues hop 1 through the topic it publishes. Confidence per step: exact / heuristic / ambiguous; a hop is as strong as its weakest step, a chain as its weakest hop. `already traced`: the topic was first reached at another hop (cycle or join). `= S<n>`: the steps of sequence S<n> (same names, topics, confidences) at these places, `|` between steps (`in L`: the enclosing callable's line).*
+
+**Chain ends** at 3 site(s) with no statically resolved onward publish: `Handle` (F1:17), `Handle` (F2:16), `Handle` (F3:16).
+
+Files:
+F1 Administration Application/Members/NewUserRegisteredIntegrationEventHandler.cs
+F2 Meetings Application/Members/CreateMember/NewUserRegisteredIntegrationEventHandler.cs
+F3 Payments Application/Payers/CreatePayer/NewUserRegisteredIntegrationEventHandler.cs
+
+### Hop 1 (level 1, exact; chain exact) S1
+1. consume `NewUserRegisteredIntegrationEvent` at F1:17 [exact]
+-> **Chain end**: no statically resolved publish is reached from here (within call_depth 6); a registry, config or template string may continue it at runtime.
+
+Hop 2 (level 1, exact; chain exact) = S1: F2:16 -> **Chain end**
+
+Hop 3 (level 1, exact; chain exact) = S1: F3:16 -> **Chain end**

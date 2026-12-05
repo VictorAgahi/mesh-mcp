@@ -13,7 +13,7 @@ read only that range).
 | 3 | `crates/mesh-parsers/src/guard.rs` | the guard constants and `parse_with`: chapter 2, step 2 |
 | 4 | `crates/mesh-parsers/src/languages/mod.rs` | `extract_with_config`: the match on language that calls each extractor, and `FileIndex` |
 | 5 | `crates/mesh-parsers/src/languages/swift.rs` | one of the smallest extractors (declarations plus one route idiom); shows the shape of "walk a tree, emit nodes" |
-| 6 | `crates/mesh-core/src/contracts.rs` | `ContractGraph`, `add_node`, `reconcile_edges`: chapter 3 |
+| 6 | `crates/mesh-core/src/contracts/` | `ContractGraph`, `add_node`, `reconcile_edges`: chapter 3 |
 | 7 | `crates/mesh-core/src/state.rs` | `AppState`, `MeshSnapshot`, `install_snapshot`: chapter 5 |
 | 8 | `crates/mesh-server/src/tools/mod.rs` | the `McpTool` trait and `ToolRegistry::invoke`: chapter 4 |
 | 9 | `crates/mesh-server/src/tools/find_dependents.rs` | one small tool end to end: arguments, query, formatting |

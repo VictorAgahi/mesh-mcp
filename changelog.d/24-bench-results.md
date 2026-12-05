@@ -1,0 +1,1 @@
+- Benchmark results log and four precision defects (L18-L21) added to `docs/eda-known-limits.md`; comparison of 8.0.1 and the 9.0.0 candidate on the 16-repository corpus in `scripts/bench/eda/RESULTS.md`.

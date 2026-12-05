@@ -4,7 +4,7 @@
 //! `~/.cache/mesh-mcp/workspaces/<cache_family_id>/index-cache.db`
 //! ([`crate::identity::cache_family_id`]), shared by every worktree and config file of that
 //! repository; a workspace outside Git keeps its own directory named by
-//! [`crate::socket::workspace_id`] (plan 4 step 4.4). The file outlives an upgrade, but a
+//! [`crate::socket::workspace_id`]. The file outlives an upgrade, but a
 //! record is only ever read back by the binary version that wrote it (the version is part
 //! of every key); rows of a version no longer running age out through LRU eviction.
 //!
@@ -22,7 +22,7 @@
 //! elsewhere in the workspace. Caching the pre-numbering per-file fragment sidesteps that
 //! entirely — global `NodeId`s are still (re-)assigned fresh on every fold, cache hit or not.
 //!
-//! **Size bound (step 4.4).** Every database has a byte quota (`[cache] max_size_mb`, 2048 by
+//! **Size bound.** Every database has a byte quota (`[cache] max_size_mb`, 2048 by
 //! default). It is checked when the database is opened and after every [`put_batch`] that
 //! wrote more than [`QUOTA_CHECK_MIN_WRITES`] entries (or left database + WAL over quota, a
 //! stat-only check). Over quota, the least recently used
@@ -82,10 +82,10 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// (so a database written by another layout is dropped and recreated on open instead of
 /// being migrated — this is a disposable cache).
 /// v2: pattern / AsyncAPI / OpenAPI nodes carry their real declaration line instead
-/// of a placeholder `1` (P2 step 3.4 review).
+/// of a placeholder `1`.
 /// v3: one database per workspace, `file_index_access.last_accessed_at` LRU side table,
-/// `auto_vacuum = INCREMENTAL` (plan 4 step 4.4).
-/// v4: `file_index_access.payload_rowid`, the LRU tie-breaker (step 4.4 review).
+/// `auto_vacuum = INCREMENTAL`.
+/// v4: `file_index_access.payload_rowid`, the LRU tie-breaker.
 /// v5: TypeScript module imports attached once to top-level declarations, bare
 /// packages kept (7.0.1).
 /// v6: TypeScript top-level functions/enums/types/consts, re-exports, TSX grammar,
@@ -101,7 +101,94 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// v12: one database per repository (`workspaces/<cache_family_id>/`), shared by its
 /// worktrees; keys hold the root-relative path and the path-derived extraction context,
 /// payloads store root-relative node paths (8.0.0).
-const SCHEMA_VERSION: u8 = 12;
+/// v13: `FileIndex::calls` (9.0 calls layer: callables, call sites, injections, imports,
+/// type heritage), and TypeScript producers / consumers registered on their call-site node.
+/// v14: Java, Go and Python call facts (`CallReceiver::Namespace`, `TypeFact::methods`).
+/// v15: parameters and locals no longer give Python / Go calls on a module or package of the
+/// same name, `CallReceiver::InheritedField`, `FileIndex::calls_skipped_path`.
+/// v16: broker-qualified topic keys (9.0 T7): `FileIndex::producer_brokers` /
+/// `consumer_brokers`, the broker each producer / consumer is statically known to talk to.
+/// v17: SQL producers and consumers (9.0 T5, on top of T7's 16): `.sql` files and the SQL string
+/// literals of TypeScript / JavaScript, Go, Java and Python files register `EventStream` nodes;
+/// `FileIndex::sql_unresolved` / `sql_capped`.
+/// v18: in-process buses and schedules (9.0 T4): `NodeKind::Schedule`, `Broker::InProc`,
+/// `EventStream` nodes for NestJS EventEmitter2 / CQRS and Spring application events,
+/// `FileIndex::inproc_capped`.
+/// v19: config-driven topics (9.0 T6, on top of T4's 18): a producer / consumer topic read from
+/// configuration is recorded as a `${key}` / `${key:default}` placeholder (TypeScript
+/// `process.env` / `ConfigService`, Go `os.Getenv` / viper, Python `os.environ`, Java `@Value`),
+/// resolved when the index is folded; the extractors no longer record the env key itself as a
+/// Go / Python topic.
+/// v20: JVM brokers in Java (9.0 T8a): RabbitMQ, JMS, SQS / SNS, Redis, NATS and Pub/Sub
+/// listeners, producers and consumers (`EventStream` call-site nodes, `Broker::Jms`),
+/// `FileIndex::jvm_brokers_capped`.
+/// v21: enum-member queue names (9.0 T14, after T8a's 20): a BullMQ / Bull queue named by an
+/// imported `Enum.MEMBER` is a `FileIndex::member_sites` entry resolved by declaration against the
+/// workspace's string constants when the index is folded (`FileIndex::member_imports`,
+/// `FileIndex::const_capped`).
+/// v22: a constant a queue name must not be (a token, a URL, a password-shaped value, a member named
+/// like a credential) is no longer recorded in a TypeScript / JavaScript file's `$` records, so it
+/// cannot reach this cache (9.0 T14 review).
+/// v23: Go brokers (9.0 T8b, after the T14 review's 22): RabbitMQ, NATS, Redis, SQS / SNS and
+/// Pub/Sub producers and consumers in Go (`EventStream` call-site nodes),
+/// `FileIndex::go_brokers_capped`.
+/// v24: Python brokers (9.0 T8c, after T8b's 23): RabbitMQ, Redis, NATS, SQS / SNS, Pub/Sub and
+/// Kafka-gap producers and consumers (`EventStream` call-site nodes), the broker of the Kafka calls
+/// whose client is bound in the file, `FileIndex::py_brokers_capped`.
+/// v25: Celery import gate (9.0 T15): a Python `@task` / `@x.task` consumer or `.delay()` producer
+/// is read only when the file's parsed imports bring Celery in; a Locust `@task` no longer is a
+/// consumer.
+/// v26: payload facts (9.0 T11): the payload type of TypeScript / JavaScript and Java producer and
+/// consumer sites where it is statically visible, and the fields of the types each file declares
+/// (`FileIndex::payload`; names, declared types and lines, never a value).
+/// v27: declared producer calls (9.0 T14b, after T11's 26): calls of a helper
+/// `[[engines.contracts.producer_calls]]` names register `EventStream` / `Queue` call-site nodes
+/// and `FileIndex::member_sites`, `FileIndex::declared_unread` / `declared_capped`; the
+/// declaration is part of the config fingerprint.
+/// v28: C# brokers (9.0 T8d, after T14b's 27): MassTransit, NServiceBus and Azure Service Bus
+/// producers and consumers in C# (`EventStream` call-site nodes, `[ServiceBusTrigger]` owners),
+/// sites whose bus the file does not show stay without a broker, `FileIndex::cs_brokers_capped`.
+/// v29: SQL data-modifying CTE (9.0 T19, after T8d's 28): a host literal that begins with a CTE
+/// head (`WITH name AS (..) INSERT INTO outbox ..`) is scanned for its outbox insert.
+/// v30: Java Kafka producers by receiver type (9.0 T21, after T19's 29): a `send` on a variable
+/// typed `KafkaTemplate` / `KafkaOperations` / `KafkaProducer` is a producer under any name, a
+/// `kafka`-named variable of another type is not, `new ProducerRecord<>("t", ..)` and a send in a
+/// constructor are read, a commented-out call is not.
+/// v31: one rule for the default of a `${KEY:default}` topic (9.0 T23, after T21's 30): every
+/// broker and language strips it (Kafka kept a plain-shaped one), `[engines.contracts]
+/// placeholder_defaults = "keep"` opts in; the key is part of the config fingerprint.
+/// v32: Axon Framework (9.0 T27, after T23's 31): Java and Kotlin command and event handlers,
+/// `apply(..)` and gateway / event-bus sends, in-process channels named by the message class.
+/// v33: Spring Cloud Stream binding sites (9.0 T28): `FileIndex` gained `scs`.
+/// v34: MediatR notifications in C# (9.0 T29): `FileIndex` gained `mediatr`.
+/// v35: collection-typed Axon arguments and C# `using` aliases no longer name an event (review of v32 and v34).
+/// v36: Kafka Streams sources and sinks (9.0 T30): `StreamsBuilder.stream` / `table` /
+/// `globalTable` and `KStream.to` / `through` in Java and Kotlin.
+/// v37: a credential-looking literal is no longer a topic name (9.0 T31).
+/// v38: a Kafka Streams `Owner.NAME` whose owner name a file declares twice resolves nothing (9.0 T32).
+/// v39: Celery tasks on an app imported from another file (9.0 T33): `FileIndex` gained `celery`.
+/// v40: no topic for an email address, a generic Python `send` / `publish` without a broker import, or a Spring lifecycle event (L18, L19).
+/// v41: the legacy Spring Cloud Stream `source.output().send(..)` producer on a `Source` / `Processor` (ticket 73); the same ticket changed `is_test_path` (a directory under `src/main/<jvm source root>/` is production).
+/// v42: Python `CFG["section"]["key"]` topics read from a `configparser` mapping are the placeholder `${section.key}` (ticket 71); `.ini` files are read as configuration values.
+/// v43: Spring Kafka `send(record)` through a same-class helper, `DeadLetterPublishingRecoverer` destinations, and no site for a class whose stereotype is commented out (ticket 72).
+/// v44: a Spring Kafka `send` topic read from a block-scoped local is the local only where it is in scope (a same-named local of a sibling block or declared later no longer hides the field), a `@Value` field is read from an anonymous class of the same class, and a dead-letter destination search cut by its node cap counts the file in `files_jvm_brokers_capped` (ticket 78).
+/// v45: the C# `AddDomainEvent` convention is also bound by a MediatR notification handler elsewhere in its repository (ticket 81), where no manifest of the repository names MediatR: `MediatrSource` gained `handler`, project files carry their repository.
+/// v46: a Python name the calling function binds itself no longer reads the module's value (its lone name-shaped, non-credential string literal where a topic is named, else no topic); a triple-quoted string keeps no stray quotes; a credential-named Python constant is no topic (ticket 79). Two-argument sends read a local as the topic only when its own name says topic; a credential word in a constant's name no longer drops a name ending in a topic word.
+/// v47: a C# class named `*Projector` consumes the event of each of its `When(E)` methods, gated like the `AddDomainEvent` convention (ticket 83).
+/// v48: a contract pattern's `file_pattern` accepts brace and comma lists (`*.{ts,tsx}`), which matched no file before (ticket 90).
+/// v49: a contract pattern with a fixed `topic` binds every match to that topic (ticket 92).
+/// v50: Python call sites on a local or a parameter named by an `[[engines.calls.dispatch]]` rule (`CallReceiver::Local`, ticket 93); without a rule the facts are unchanged.
+/// v51: `[[engines.calls.mark]]` entry and sink callables join the calls layer (ticket 94); without a rule the facts and the layer are unchanged.
+/// v52: `[[engines.calls.dispatch]]` argument form (`callee` + `arg`): Python and TypeScript call sites of a matching callee carry `CallFacts::call_args` and `CallReceiver::ArgOnly` (ticket 95); without such a rule the facts are unchanged.
+/// v53: a TypeScript callable's lines start at its first decorator (ticket 98).
+/// v54: one `file_pattern` matcher for every rule kind (ticket 102): `*.ts` is a file-name suffix, no longer a substring of the whole path, so a contract pattern no longer reads a `.py` file under `charts/`; a Celery task's explicit name is the `name=` keyword argument only.
+/// v55: Django and DRF view methods and `@api_view` functions are `HttpEndpoint` entries named `Class.method`, signature `django-view VERB Name` (ticket T104a); files with no `rest_framework` / `django.views` import are unchanged.
+/// v56: Python `Cls().m()` and `x = Cls(); x.m()` call sites carry `CallReceiver::Constructed` / `ConstructedLocal` (ticket 104b).
+/// v57: a Python producer (`.delay` / `.apply_async` on a Celery task, a Kafka-shaped `produce` / `send`) sits on its own node at the line of the method token, named after its topic (`Queue` for Celery, `EventStream` otherwise), instead of on the enclosing function (ticket T104c); `CelerySite` gained `line`.
+/// v58: Django signals (ticket T104d): a `@receiver(sig)` function consumes `sig`, `X.send(sender=..)` produces it and `X.connect(h)` is a consumer site at the `connect` token, all `Broker::InProc`; `CallFacts` gained `entry_refs` (the handler `h` an entry site is anchored on). Files with no `django` import are unchanged.
+/// v59: a Celery canvas signature (`x.s(..)`, `x.si(..)`, `x.signature(..)`) is a producer of task `x` at its own method token, wherever it sits (chain, group, `|`, `link=`, a return); `x.s(..).delay()` stays one site (ticket T105a).
+/// v60: a Celery task decorator `queue="Q"` and a send `apply_async(queue="Q")` / `.set(queue="Q")` / `.signature(.., queue="Q")` record a `&Q=<task>` route in `rpc_calls`, read at query time only; `x.s(..).set(..)` is looked through as a wrapper; `CelerySite` gained `queue` (ticket T105b-1).
+const SCHEMA_VERSION: u8 = 60;
 
 /// How long a cache statement waits for another connection's lock (other processes of the
 /// same workspace share the database) before failing with `SQLITE_BUSY`.
@@ -223,7 +310,7 @@ impl PersistentIndexCache {
     /// Runs `PRAGMA quick_check` on the SQLite database at `path`, which must already
     /// exist (never creates one — a fresh, empty database would trivially pass, and
     /// this must never be the reason one gets created). Used for both this cache and
-    /// `AuditLogger`'s database (plan 4 step 4.7), so it lives here rather than as a
+    /// `AuditLogger`'s database, so it lives here rather than as a
     /// method tied to one or the other. `Ok(true)` is "ok", `Ok(false)` a reported
     /// corruption, `Err` a failure to even open the file (itself a strong corruption
     /// signal).
@@ -292,7 +379,7 @@ impl PersistentIndexCache {
     }
 
     /// Marker file naming the canonical `base_dir` a workspace id's cache
-    /// belongs to (plan 4 step 4.7). `workspace_id` folds in this binary's
+    /// belongs to. `workspace_id` folds in this binary's
     /// version, so upgrading leaves the previous version's directory under
     /// `workspaces/` behind with nothing pointing back to it; `doctor --fix`
     /// reads this marker to recognize "an old-version leftover for the
@@ -994,7 +1081,7 @@ mod tests {
         );
     }
 
-    /// Plan 4 step 4.4 exit criterion: inserting past a 10 MB test quota brings the database
+    /// Inserting past a 10 MB test quota brings the database
     /// (file + WAL) back to at most 80 % of the quota, evicting least recently used entries
     /// first.
     #[cfg(unix)]
@@ -1094,7 +1181,7 @@ mod tests {
         );
     }
 
-    /// Regression (CI flake after step 4.4): 1 500 entries against a 1 MiB quota, the shape
+    /// Regression (CI flake): 1 500 entries against a 1 MiB quota, the shape
     /// of `mesh-server`'s `partially_evicted_cache_indexes_exactly_like_no_cache`. With fixed
     /// 1 000-entry batches, whether one batch reached the 80 % target depended on the payload
     /// size (the absolute paths inside it): a few bytes short and the second batch deleted
@@ -1128,7 +1215,7 @@ mod tests {
         }
     }
 
-    /// Regression (Windows CI flake after step 4.4): a `TRUNCATE` checkpoint waits, through
+    /// Regression (Windows CI flake): a `TRUNCATE` checkpoint waits, through
     /// the busy handler, for every reader of an older snapshot and blocks new writers while
     /// it waits. Run with the 5 s `busy_timeout`, one process's quota check held the write
     /// lock for up to 5 s and another process's cache write (same 5 s budget) gave up with

@@ -84,6 +84,26 @@ pub enum NodeKind {
     /// holds the file's import facts so `find_dependents` can list the file;
     /// it is not a symbol and never a `smart_search` result.
     Module,
+    /// A method or function on a resolved call path between an entry (consumer,
+    /// route) and a producer: derived from the per-file call facts after every
+    /// reconcile (see `contracts::calls`). Like `Module`, never a `smart_search`
+    /// result, and never in the graph's name / file indices.
+    Callable,
+    /// A scheduled method (`@Cron`, `@Interval`, `@Timeout`, `@Scheduled`): a chain entry
+    /// the way an HTTP route is (9.0 ticket T4). Named `Class.method`, spanning the method;
+    /// the schedule expression is the signature.
+    Schedule,
+}
+
+impl NodeKind {
+    /// Whether a node of this kind starts a flow by itself, without a topic: an HTTP route,
+    /// an inbound gRPC handler or a scheduled method.
+    pub const fn is_entry_site(self) -> bool {
+        matches!(
+            self,
+            NodeKind::HttpEndpoint | NodeKind::GrpcMethod | NodeKind::Schedule
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,6 +129,9 @@ pub enum EdgeKind {
     Implements,
     Imports,
     DispatchesTo,
+    /// `Callable` -> `Callable`: an intra-repository call resolved from call facts
+    /// (see `contracts::calls`). Derived after every reconcile, never journaled.
+    Calls,
 }
 
 /// Confidence of a `ContractEdge`'s resolution. The graph is built from
@@ -461,7 +484,7 @@ mod tests {
         );
     }
 
-    /// Regression test for the ultrareview finding on PR #6: an unbounded
+    /// Regression test for a review finding: an unbounded
     /// upward directory walk (no manifest/container match anywhere in a very
     /// deep, all-technical-named ancestry) must terminate promptly rather
     /// than walking indefinitely — 40 nested `src/` segments exceeds the

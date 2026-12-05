@@ -33,7 +33,7 @@ struct RawRpcCall {
     /// (`const client = new XClient(...)`). ts-proto clients are routinely
     /// built once at module level, where no declaration encloses the call
     /// site — dropping those was the whole otel-demo `frontend -> *` recall
-    /// gap (Plan 4 step 4.5). When nothing encloses the construction, the
+    /// gap. When nothing encloses the construction, the
     /// call is attributed instead to every declaration that *references*
     /// the binding (the methods that actually issue the RPCs), never to a
     /// node synthesized for the purpose: a construction whose target turns
@@ -75,7 +75,7 @@ struct HandlerSite {
 }
 
 /// Records per file at most for string constants (a generated constants file).
-const MAX_CONST_RECORDS_PER_FILE: usize = 4000;
+pub(crate) const MAX_CONST_RECORDS_PER_FILE: usize = 4000;
 
 /// Per-file invariants threaded through the recursive `visit_node` walk,
 /// bundled to keep its argument count down.
@@ -204,6 +204,24 @@ impl TypeScriptExtractor {
             ));
         }
         Self::record_string_constants(root, source_bytes, &nodes, rpc_calls);
+        // The imports that bind an `Enum.MEMBER` topic to its declaring file (9.0 T14): passed
+        // through `rpc_calls` and moved into `FileIndex::member_imports` right after extraction.
+        let (member_imports, imports_capped) = js_frameworks::member_imports(root, source_bytes);
+        if imports_capped {
+            rpc_calls.push((
+                0,
+                CompactStr::new(format!("{}|cap|", super::IMPORT_RECORD_PREFIX)),
+            ));
+        }
+        for (local, exported, module) in member_imports {
+            rpc_calls.push((
+                0,
+                CompactStr::new(format!(
+                    "{}{local}|{exported}|{module}",
+                    super::IMPORT_RECORD_PREFIX
+                )),
+            ));
+        }
         nodes
     }
 
@@ -915,7 +933,7 @@ impl TypeScriptExtractor {
             }
             // ts-proto / grpc-js generated clients: `new AdServiceClient(addr, creds)`
             // with `AdServiceClient` imported is a client-construction call
-            // site, recorded like `getService<...>` above (Plan 4 step 4.5).
+            // site, recorded like `getService<...>` above.
             "new_expression" => {
                 if let Some(ctor) = node.child_by_field_name("constructor") {
                     if let Some(service_name) =
@@ -972,6 +990,29 @@ impl TypeScriptExtractor {
             "decorator" => {
                 for fact in js_frameworks::detect_decorator(node, source, &ctx.frameworks) {
                     nodes.push(Self::event_node(ctx, Self::decorated_lines(node), fact));
+                }
+                // `@Saga()`: the `ofType(...)` and `new Command(...)` inside the member.
+                for (lines, fact) in js_frameworks::detect_saga(node, source, &ctx.frameworks) {
+                    nodes.push(Self::event_node(ctx, lines, fact));
+                }
+                // `@Cron('0 * * * *')` on `Class.method`: a chain entry.
+                if let Some(schedule) =
+                    js_frameworks::detect_schedule(node, source, &ctx.frameworks)
+                {
+                    if let Some(name) = Self::scheduled_name(node, source) {
+                        let mut entry = Self::event_node(
+                            ctx,
+                            Self::decorated_lines(node),
+                            js_frameworks::EventFact {
+                                name,
+                                kind: NodeKind::Schedule,
+                                signature: "",
+                                role: js_frameworks::Role::Consume,
+                            },
+                        );
+                        entry.signature = Some(CompactStr::new(schedule));
+                        nodes.push(entry);
+                    }
                 }
             }
             _ => {}
@@ -1236,6 +1277,16 @@ impl TypeScriptExtractor {
             return None;
         }
         Self::module_call_specifier(node, source)
+    }
+
+    /// `Class.method` of the member a schedule decorator decorates: the class is the one
+    /// the member sits in, and a member of an anonymous class is not named.
+    fn scheduled_name(decorator: Node, source: &[u8]) -> Option<String> {
+        let member = js_frameworks::decorated_member(decorator)?;
+        let method = member.child_by_field_name("name")?.utf8_text(source).ok()?;
+        let class = member.parent()?.parent()?;
+        let class = class.child_by_field_name("name")?.utf8_text(source).ok()?;
+        Some(format!("{class}.{method}"))
     }
 
     /// The 1-based line span of what a decorator decorates: the declaration it
@@ -1752,7 +1803,15 @@ impl TypeScriptExtractor {
                         ) else {
                             continue;
                         };
-                        found.push((idx, format!("{name}.{key}={value}")));
+                        // A value that is no name (a token, a URL, a password-shaped word) or a
+                        // member named like a credential is never recorded: not in the graph, not
+                        // in the parse cache (9.0 T14).
+                        if mesh_core::member_consts::constant_is_a_name(
+                            &format!("{name}.{key}"),
+                            &value,
+                        ) {
+                            found.push((idx, format!("{name}.{key}={value}")));
+                        }
                     }
                 }
                 _ => {}
@@ -1815,7 +1874,9 @@ impl TypeScriptExtractor {
         match value.kind() {
             "string" => {
                 if let Some(literal) = Self::extract_value_text(value, source) {
-                    found.push((idx, format!("{path}={literal}")));
+                    if mesh_core::member_consts::constant_is_a_name(path, &literal) {
+                        found.push((idx, format!("{path}={literal}")));
+                    }
                 }
             }
             "object" => {
@@ -2319,6 +2380,8 @@ mod tests {
             &mut rpc_calls,
             &["@GrpcMethod".to_string()],
         );
+        // The import records of member topics are not calls.
+        rpc_calls.retain(|(_, r)| !r.starts_with(crate::languages::IMPORT_RECORD_PREFIX));
         (nodes, rpc_calls)
     }
 
@@ -3232,6 +3295,7 @@ export class UserController {
             &mut rpc_calls,
             &[DEFAULT_GRPC_ANNOTATION.to_string()],
         );
+        rpc_calls.retain(|(_, r)| !r.starts_with(crate::languages::IMPORT_RECORD_PREFIX));
         (nodes, rpc_calls)
     }
 
@@ -3323,7 +3387,7 @@ export default AdGateway();
         graph
     }
 
-    /// Plan 4 step 4.5 — a module-level construction resolving to a declared
+    /// A module-level construction resolving to a declared
     /// service is attributed to the declaration that uses the client
     /// (`listAds`), never to the binding itself. Since 7.0.1 top-level
     /// `const`s are declarations, so `client` is a node — but no call is
@@ -3346,7 +3410,7 @@ export default AdGateway();
         );
     }
 
-    /// Review finding (PR #39): a module-level `new XClient()` that resolves
+    /// Review finding: a module-level `new XClient()` that resolves
     /// to no declared service — an SDK client, react-query's `QueryClient` —
     /// leaves no trace: no `CallsRpc`, no `Imports` edge (its binding is an
     /// ordinary declaration since 7.0.1, nothing more).
@@ -3954,8 +4018,6 @@ export class C {
         );
     }
 
-    // ---- 7.1.4 review round ------------------------------------------------
-
     /// `Enum.MEMBER` from a package that is not indexed must not resolve to an
     /// unrelated constant that happens to be called `MEMBER`.
     #[test]
@@ -4259,8 +4321,6 @@ export class Gw {
             "wrapped"
         );
     }
-
-    // ---- 7.1.4 second review round -----------------------------------------
 
     /// Same method name, different service: a real cross-service call made
     /// from a handler stays a (heuristic) client.

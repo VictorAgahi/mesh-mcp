@@ -315,8 +315,6 @@ fn directories_above_the_workspace_root_are_not_framework_folders() {
     assert_eq!(routes(&ok), r(&["GET /api/x"]));
 }
 
-// ---- review round 2 (PR #84) ------------------------------------------------------------
-
 #[test]
 fn a_route_folder_named_like_a_marker_is_part_of_the_route() {
     let page = "import Link from 'next/link';\nexport default function P() { return null; }\n";

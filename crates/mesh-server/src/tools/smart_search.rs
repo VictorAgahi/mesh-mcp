@@ -80,7 +80,7 @@ const MAX_SNIPPET_LINE_BYTES: usize = 256;
 const DEFAULT_LIMIT: u32 = 20;
 /// Hard ceiling on `limit`: even at the snippet cap, a page stays near the 48 KB budget.
 const MAX_LIMIT: u32 = 100;
-/// Bytes of rendered result entries one page may carry (plan 4 step 4.13). The
+/// Bytes of rendered result entries one page may carry. The
 /// entry count (`limit`) is only the secondary cap. Calibrated on the measured
 /// sizes of a default (`limit` 20) page over the three golden corpora
 /// (`scripts/bench/search_payload.py`, `docs/quality.md` 2026-09-27): every
@@ -178,7 +178,7 @@ fn folded(p: &Path) -> PathBuf {
 }
 
 /// `path.starts_with(prefix)` with the jail's case folding.
-fn starts_with_folded(path: &Path, prefix: &Path) -> bool {
+pub(crate) fn starts_with_folded(path: &Path, prefix: &Path) -> bool {
     folded(path).starts_with(folded(prefix))
 }
 
@@ -199,7 +199,7 @@ pub struct SmartSearchTool;
 
 impl McpTool for SmartSearchTool {
     const NAME: &'static str = "smart_search";
-    const DESCRIPTION: &'static str = "Scans scoped repositories for symbol declarations and decapitated AST signatures. Also finds HTTP routes by `METHOD /path` or `/path` (verb-insensitive, path parameter names ignored, optional configured prefix), listing verb, path, handler, file:line and root. Results are ranked and paginated (`limit`/`offset`); line numbers are original source coordinates. DO NOT USE to map package import hierarchies (use find_dependents).";
+    const DESCRIPTION: &'static str = "Where is this symbol declared, and what is its signature? Scans scoped repositories for symbol declarations and decapitated AST signatures. Also finds HTTP routes by `METHOD /path` or `/path` (verb-insensitive, path parameter names ignored, optional configured prefix), listing verb, path, handler, file:line and root. Results are ranked and paginated (`limit`/`offset`); line numbers are original source coordinates. DO NOT USE to map package import hierarchies (use find_dependents).";
     type Args = SmartSearchArgs;
 
     fn meta(args: &Self::Args) -> Option<&RequestMeta> {
@@ -282,7 +282,7 @@ impl McpTool for SmartSearchTool {
             }
         }
 
-        // Files inside this scope the indexer rejected (plan 4 step 4.1): named in
+        // Files inside this scope the indexer rejected: named in
         // a note appended last, whose size is reserved *before* the page is laid
         // out, so results share `48 KB − note` and the note is never cut.
         // Only source files a search would have covered are named (images,
@@ -378,7 +378,7 @@ impl McpTool for SmartSearchTool {
                 SearchScope::Scoped(scope) => FilesystemCrawler::crawl_scope(
                     scope,
                     &state.config.workspace.exclude_patterns,
-                    Some(8),
+                    Some(state.config.workspace.crawl_depth()),
                 ),
                 SearchScope::Global => Self::crawl_all_roots(state),
             };
@@ -555,7 +555,7 @@ impl SmartSearchTool {
             let mut part = FilesystemCrawler::crawl_scope(
                 &scope,
                 &state.config.workspace.exclude_patterns,
-                Some(8),
+                Some(state.config.workspace.crawl_depth()),
             );
             part.sort();
             files.extend(part.into_iter().filter(|p| seen.insert(p.clone())));
@@ -583,10 +583,15 @@ impl SmartSearchTool {
         let kind_rank: u8 = match node.kind {
             NodeKind::GrpcService | NodeKind::GrpcMethod | NodeKind::HttpEndpoint => 0,
             NodeKind::ProtoMessage | NodeKind::Interface => 1,
-            NodeKind::KafkaTopic | NodeKind::EventStream | NodeKind::Queue | NodeKind::Saga => 2,
+            NodeKind::KafkaTopic
+            | NodeKind::EventStream
+            | NodeKind::Queue
+            | NodeKind::Saga
+            | NodeKind::Schedule => 2,
             NodeKind::PostProcessor => 3,
             NodeKind::ServiceClass => 4,
-            NodeKind::Module => 5,
+            // A `Callable` is never in the graph indices this search reads.
+            NodeKind::Module | NodeKind::Callable => 5,
         };
 
         (match_rank, kind_rank)
@@ -1030,6 +1035,12 @@ impl SmartSearchTool {
     /// space was "not a key"), and masked non-secrets (Volontariapp report):
     /// see [`Self::is_not_a_secret`].
     fn redact_sensitive_line(line: &str, is_code: bool) -> String {
+        // A credential written as a `${key:default}` placeholder default (a connection string,
+        // a token) is shown as `${key}`: the same rule the graph applies to topic names.
+        let masked = mesh_core::config_values::mask_placeholder_defaults(line);
+        // A connection string literal (`Endpoint=sb://h/;SharedAccessKey=...`) is shown masked.
+        let masked = mesh_core::config_values::mask_connection_strings(&masked);
+        let line: &str = &masked;
         let Some(sep_pos) = line.find([':', '=']) else {
             return line.to_string();
         };
@@ -1800,7 +1811,7 @@ mod tests {
         .expect("tool ok")
     }
 
-    /// Plan 4 step 4.1: a 450 KB file inside the scope is named in a note at the
+    /// A 450 KB file inside the scope is named in a note at the
     /// end, next to the other results, and a full page plus the note stays
     /// within 48 KB with neither cut.
     #[tokio::test]
@@ -1966,7 +1977,7 @@ mod tests {
             .await
             .contains("not indexed"));
     }
-    // ── Plan 4 step 4.13: global scope over several roots, default page budget ──
+    // ── Global scope over several roots, default page budget ──
 
     /// `ws/{a,b,c}` declared as three roots, `ws` as the workspace root (the
     /// pilot's layout: the workspace root is only the roots' parent).

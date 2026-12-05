@@ -33,7 +33,7 @@ pub struct SearchDocsTool;
 
 impl McpTool for SearchDocsTool {
     const NAME: &'static str = "search_docs";
-    const DESCRIPTION: &'static str = "Semantic keyword search across Markdown architecture documents (C4, ADRs, RFCs). DO NOT USE to search application source code (use smart_search).";
+    const DESCRIPTION: &'static str = "What do the architecture documents (C4, ADRs, RFCs) say about this concept? Semantic keyword search across their Markdown. DO NOT USE to search application source code (use smart_search).";
     type Args = SearchDocsArgs;
 
     fn meta(args: &Self::Args) -> Option<&RequestMeta> {
@@ -51,6 +51,7 @@ impl McpTool for SearchDocsTool {
         Ok(ToolOutput::text(MarkdownFormatter::format_doc_sections(
             args.query.as_str(),
             &sections,
+            snapshot.doc_index.section_count(),
         )))
     }
 }

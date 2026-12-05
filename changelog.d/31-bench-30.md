@@ -1,0 +1,1 @@
+- Benchmark on 30 repositories (p9/base 35d33bc): 159/1016 production sites without recipes; the support matrix shows figures per corpus group, and its recipe column counts only repositories that have a recipe file.

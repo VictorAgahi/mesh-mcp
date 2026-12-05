@@ -42,7 +42,7 @@ impl ClientCounter {
 /// Polls every `poll_interval` and cancels `token` if no clients have
 /// been connected for `idle_timeout` duration.
 ///
-/// `startup_grace` is a *second*, independent deadline (P2 step 3.3): if no client has
+/// `startup_grace` is a *second*, independent deadline: if no client has
 /// connected at all within `startup_grace` of this call, the daemon shuts down too — this is
 /// the orphaned-daemon guard, distinct from `idle_timeout`'s "had clients, now idle" case.
 /// `mesh-mcp run`'s `ensure_daemon_running` auto-spawns `meshd` ad-hoc (no launchd/systemd

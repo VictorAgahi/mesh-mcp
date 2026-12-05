@@ -1,11 +1,29 @@
 name: MeshMCP Enterprise CI
 
+# Pull-request CI is Linux only (ubuntu-latest). macOS and Windows are looked at by the weekly,
+# non-blocking platforms.yml (platform-only code: QoS / nice, path handling). Jobs run in parallel
+# (no `needs` chain): the wall time of a PR is its slowest job, not the sum of three stages.
 on:
   push:
-    branches: [ "main" ]
+    # p9/base also runs after each merge: it keeps a warm Rust cache for every ticket branch.
+    branches: [ "main", "p9/base" ]
   pull_request:
     # Stacked PRs target a previous milestone branch (p3/…), not main.
     branches: [ "main", "p*/**" ]
+    # A PR that touches only these paths cannot change a Rust result. No branch protection or ruleset
+    # requires a check on main or p9/base, so skipping the workflow blocks no merge.
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "changelog.d/**"
+      - "scripts/bench/eda/**"
+      - "scripts/dev/**"
+      - ".claude/skills/**"
+
+# A new push to the same ref cancels the run still going for it (PRs only: a main push is never cancelled).
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -28,7 +46,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: "Rust Cache"
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@v2.9.3
 
       - name: "Invariant Check: Rustfmt (Code Formatting)"
         run: cargo fmt --all -- --check
@@ -37,16 +55,17 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
   # ============================================================================
-  # 2. Cross-Platform Multi-OS Test Suite (33 Tests)
+  # 2. Test Suite (Linux). cargo-nextest runs each test in its own process and in parallel across
+  #    binaries: 1,731 tests in about 54 s against about 140 s for `cargo test` on 8 cores.
+  #    Doc tests are not run by nextest, so they run separately.
   # ============================================================================
   test-suite:
     name: "Test Suite (${{ matrix.os }})"
-    needs: code-quality
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest]
     steps:
       - name: "Checkout repository"
         uses: actions/checkout@v4
@@ -55,10 +74,18 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: "Rust Cache"
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@v2.9.3
+
+      - name: "Install cargo-nextest"
+        uses: taiki-e/install-action@v2.90.3
+        with:
+          tool: nextest
 
       - name: "Run Workspace Tests (Core, Parsers, Server, Integration)"
-        run: cargo test --workspace --verbose
+        run: cargo nextest run --workspace --no-fail-fast
+
+      - name: "Run Doc Tests"
+        run: cargo test --workspace --doc
 
   # ============================================================================
   # 2b. Determinism Gate (idempotence invariants I1-I3, P0 steps 1.1-1.5)
@@ -70,12 +97,11 @@ jobs:
   # fully deterministic as of P0 step 1.5. A regression here is a real bug.
   determinism:
     name: "Determinism Gate (${{ matrix.os }})"
-    needs: test-suite
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     steps:
       - name: "Checkout repository"
         uses: actions/checkout@v4
@@ -84,7 +110,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: "Rust Cache"
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@v2.9.3
 
       - name: "Compile Release Binary"
         run: cargo build --release -p mesh-server
@@ -97,12 +123,11 @@ jobs:
   # ============================================================================
   release-smoke-test:
     name: "Release Build & Doctor Verification (${{ matrix.os }})"
-    needs: test-suite
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     steps:
       - name: "Checkout repository"
         uses: actions/checkout@v4
@@ -111,7 +136,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: "Rust Cache"
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@v2.9.3
 
       - name: "Compile Release Binary with Thin LTO & mimalloc"
         run: cargo build --workspace --release
@@ -146,13 +171,8 @@ jobs:
       - name: "Checkout repository"
         uses: actions/checkout@v4
 
-      - name: "Setup Node.js"
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
-      - name: "Validate NPM Runner Syntax (bin/mesh-mcp.js)"
-        run: node -c bin/mesh-mcp.js
+      - name: "Installer verifies the release checksum"
+        run: bash scripts/test_install.sh
 
       - name: "Validate Systemd Service Unit Syntax"
         run: |
