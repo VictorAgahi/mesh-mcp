@@ -27,6 +27,12 @@
 //! chain rooted at an imported name. A local variable, a parameter, `self.x` or a name assigned in
 //! the file is not read.
 //!
+//! A canvas signature `x.s(..)` / `x.si(..)` / `x.signature(..)` whose `x` passes the same gate is a
+//! producer of `x` at its own method token, wherever it sits (an argument of `chain` / `group` /
+//! `chord`, an operand of `|`, `link=`, a return, an assignment); a signature sent on the spot
+//! (`x.s(..).delay()`) is the one site of the `delay`. Not read: `app.signature("name")` and
+//! `send_task("name")` with a string name.
+//!
 //! An `app` imported from a module with neither word (`from proj.config import app`) is decided
 //! across files: [`CeleryGate::pending_app`] names the import, [`CeleryGate::apps`] the apps this
 //! file defines, and `mesh_core::CeleryTable` joins them.

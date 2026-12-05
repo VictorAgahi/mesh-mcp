@@ -954,14 +954,31 @@ impl PythonExtractor {
     // Native event producer/consumer detection
 
     /// The 1-based row of the method token of a `recv.method(...)` call, and whether the method
-    /// is a Celery `delay` / `apply_async`.
+    /// is a Celery `delay` / `apply_async` / `s` / `si` / `signature`.
     fn method_token(call: Node, source: &[u8]) -> Option<(usize, bool)> {
         let method = call
             .child_by_field_name("function")
             .filter(|f| f.kind() == "attribute")?
             .child_by_field_name("attribute")?;
-        let queue = matches!(method.utf8_text(source).ok()?, "delay" | "apply_async");
+        let queue = matches!(
+            method.utf8_text(source).ok()?,
+            "delay" | "apply_async" | "s" | "si" | "signature"
+        );
         Some((method.start_position().row + 1, queue))
+    }
+
+    /// Is this call the receiver of a `.delay(..)` / `.apply_async(..)` call, which then owns the site?
+    fn is_sent_here(call: Node, source: &[u8]) -> bool {
+        call.parent()
+            .filter(|p| p.kind() == "attribute")
+            .filter(|p| p.child_by_field_name("object").map(|o| o.id()) == Some(call.id()))
+            .filter(|p| {
+                p.child_by_field_name("attribute")
+                    .and_then(|a| a.utf8_text(source).ok())
+                    .is_some_and(|m| matches!(m, "delay" | "apply_async"))
+            })
+            .and_then(|p| p.parent())
+            .is_some_and(|g| g.kind() == "call")
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1000,9 +1017,18 @@ impl PythonExtractor {
                 };
 
                 match method {
-                    "delay" | "apply_async" => {
+                    "delay" | "apply_async" | "s" | "si" | "signature" => {
+                        // A signature (`x.s(..)`, `x.si(..)`, `x.signature(..)`) is a producer of
+                        // its own wherever it sits (chain, group, `|`, `link=`, a return). The
+                        // `x.s(..).delay()` shape is the `delay` call's one site, and a wrapper
+                        // on a wrapper is read at its innermost one.
+                        let signature = matches!(method, "s" | "si" | "signature");
                         match func
                             .child_by_field_name("object")
+                            .filter(|o| {
+                                !signature
+                                    || (o.kind() != "call" && !Self::is_sent_here(node, source))
+                            })
                             .and_then(|o| celery.producer_task(o, source))
                         {
                             Some((task, None)) => {
