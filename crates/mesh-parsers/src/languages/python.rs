@@ -123,8 +123,9 @@ fn queue_keyword(args: Node, source: &[u8]) -> Option<CompactStr> {
 /// `.set(..)` / `.signature(..)` / `.subtask(..)` the send is chained on. A `queue=` that is no
 /// usable literal gives the [`routed_elsewhere`] marker. A `.delay(queue=..)` passes `queue` to
 /// the TASK and routes nothing. A signature that is no send of its own (it sits in a canvas:
-/// `chain(x.s(1).set(queue=..), ..)`) is routed by what it carries: any `queue=` on it, on its
-/// `.signature(..)` or on a `.set(..)` above it, usable or not, is the marker.
+/// `chain(x.s(1).set(queue=..), ..)`) is routed by what it carries: any `queue=` on its
+/// `.signature(..)` or on a `.set(..)` above it, usable or not, is the marker. The keywords of
+/// `x.s(..)` / `x.si(..)` are task kwargs: never a route, never the marker.
 fn send_queue(call: Node, source: &[u8]) -> Option<CompactStr> {
     let func = call.child_by_field_name("function")?;
     let method = func
@@ -137,7 +138,8 @@ fn send_queue(call: Node, source: &[u8]) -> Option<CompactStr> {
     if matches!(method, "s" | "si" | "signature") {
         // The site is a signature itself, in a canvas.
         let mut cur = call;
-        let mut routed = own.is_some();
+        // `s(.., queue=..)` / `si(..)` hand `queue` to the task: no routing option.
+        let mut routed = method == "signature" && own.is_some();
         while let Some(attr) = cur
             .parent()
             .filter(|p| p.kind() == "attribute")
@@ -171,8 +173,7 @@ fn send_queue(call: Node, source: &[u8]) -> Option<CompactStr> {
             .and_then(|a| queue_keyword(a, source));
         match wrapper {
             "set" | "signature" | "subtask" if queue.is_some() => return queue,
-            // `s(.., queue=..)` hands `queue` to the task: whether it also routes is unknown.
-            "s" | "si" if queue.is_some() => return Some(routed_elsewhere()),
+            // `s(.., queue=..)` hands `queue` to the task: it routes nothing.
             "set" | "signature" | "subtask" | "s" | "si" => {}
             _ => return None,
         }

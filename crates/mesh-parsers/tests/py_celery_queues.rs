@@ -132,7 +132,7 @@ def go():
 
 // A `queue=` that is no usable literal routes the send somewhere the decorator route must not
 // claim: the text-free marker `&=<task>` (no queue key matches it), never the refused text.
-// lines: 3 and 9 pass `queue` to the task or name another keyword: nothing recorded
+// lines: 3, 4 and 9 pass `queue` to the task (`delay`, `s`) or name another keyword: nothing recorded
 #[test]
 fn a_queue_that_is_no_usable_literal_is_the_routed_elsewhere_marker() {
     let code = "from farm.tasks import run
@@ -149,14 +149,8 @@ def go(q):
     let marker = |line| r("&=run", line);
     assert_eq!(
         routes(code),
-        vec![
-            marker(4),
-            marker(5),
-            marker(6),
-            marker(7),
-            marker(8),
-            marker(10)
-        ]
+        // lines 4 and 10: `run.s(.., queue=..)` is a task kwarg, no route and no marker
+        vec![marker(5), marker(6), marker(7), marker(8)]
     );
 }
 

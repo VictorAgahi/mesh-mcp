@@ -360,13 +360,20 @@ def odd_c():
 
 def odd_d():
     chain(bake_loaf.s(1).set(queue=\"proofing\"), glaze.s()).apply_async()
+
+def kept_e():
+    chain(bake_loaf.s(1, queue=\"x\"), glaze.s()).apply_async()
 "
     );
     let (_tmp, root) = workspace(false, &[("odd.py", odd.as_str())]);
     let state = state_for(&root);
     let out = text(&state, "analyze_impact", json!({"target": "ovens"})).await;
-    assert!(!out.contains("odd.py"), "{out}");
-    assert_eq!(rows(&out, "producer").len(), 4, "{out}");
+    for line in ["odd.py:7", "odd.py:10", "odd.py:13", "odd.py:16"] {
+        assert!(!out.contains(line), "{line}\n{out}");
+    }
+    // `s(1, queue=..)` is a task kwarg: that canvas send stays on the decorator queue.
+    assert_eq!(rows(&out, "producer").len(), 5, "{out}");
+    assert!(out.contains("odd.py:19"), "{out}");
     // They are still producers of the task itself.
     let task = text(&state, "analyze_impact", json!({"target": "bake_loaf"})).await;
     for line in ["odd.py:7", "odd.py:10", "odd.py:13", "odd.py:16"] {
