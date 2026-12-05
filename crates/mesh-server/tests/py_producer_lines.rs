@@ -242,3 +242,64 @@ def start():
         );
     }
 }
+
+/// 9.0 T105a: a task enqueued only through a canvas signature (`chain(step_one.si(..))` built by
+/// `Handler.start`, `.delay()`ed by the view) has a producer, so the reverse trace reaches the
+/// builder and the view instead of ending at "no producer".
+#[tokio::test]
+async fn a_task_enqueued_through_a_canvas_is_traced_back_to_its_builder_and_view() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    std::fs::write(
+        root.join("tasks.py"),
+        "from celery import shared_task
+
+@shared_task
+def step_one(n):
+    pass
+",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("handler.py"),
+        "from celery import chain
+from tasks import step_one
+
+class Handler:
+    def start(self, a):
+        return chain(step_one.si(a))
+",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("views.py"),
+        "from django.views import View
+from handler import Handler
+
+class KickView(View):
+    def post(self, request):
+        Handler().start(1).delay()
+",
+    )
+    .unwrap();
+    let state = state_for(&root);
+    let rows = producer_rows(&text(&state, "analyze_impact", json!({"target": "step_one"})).await);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].contains("`handler.py:6`") && rows[0].ends_with("| `start` |"),
+        "{rows:?}"
+    );
+    let out = text(
+        &state,
+        "trace_flow",
+        json!({"target": "step_one", "direction": "reverse"}),
+    )
+    .await;
+    assert!(
+        out.contains("produce `step_one` at `handler.py:6`, in `Handler.start`"),
+        "{out}"
+    );
+    assert!(out.contains("called by `KickView.post`"), "{out}");
+    assert!(out.contains("route `KickView.post`"), "{out}");
+    assert!(!out.contains("no statically resolved entry"), "{out}");
+}
