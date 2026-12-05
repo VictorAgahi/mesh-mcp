@@ -655,6 +655,9 @@ impl ContractGraph {
                 .get(given.as_str())
                 .is_some_and(|ids| ids.contains(&site));
             match carried.iter().find(|(id, _)| *id == site) {
+                Some((_, task)) if !direct && routes.by_pattern.contains(&site) => {
+                    CompactStr::new(format!("{task} (queue {given}, task_routes)"))
+                }
                 Some((_, task)) if !direct => CompactStr::new(format!("{task} (queue {given})")),
                 _ => self.wildcard_entry_label(site, direction, given),
             }

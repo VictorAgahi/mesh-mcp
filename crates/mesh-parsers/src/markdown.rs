@@ -827,9 +827,14 @@ impl MarkdownFormatter {
         }
         if matrix.queue_routes {
             header.push_str(&format!(
-                "*Celery queue `{}`: tasks routed by `queue=` on the task decorator or on a send are listed (`Via` names the task). A task routed another way (a router function or class, `task_default_queue`, `send_task`, a non-literal queue name, a canvas) is not.*\n",
+                "*Celery queue `{}`: tasks routed by `queue=` on the task decorator or on a send are listed (`Via` names the task), and by a literal `task_routes` dict. A task routed another way (a router function or class, `task_default_queue`, `send_task`, a non-literal queue name, a canvas) is not.*\n",
                 matrix.target
             ));
+        }
+        if matrix.queue_patterns {
+            header.push_str(
+                "*A literal `task_routes` dict names this queue: its keys are matched against each task's dotted name, and the rows that come from it are `heuristic`. For one settings file the name is the task file's path made relative to each ancestor directory of the settings file that also holds the task file (up to the workspace root), plus the function: `mysite/settings.py` names `polls/tasks.py::vote` `polls.tasks.vote`, `shop/proj/settings.py` names `shop/billing/tasks.py::charge` `billing.tasks.charge` and `shop.billing.tasks.charge`. A regex key, a router function or class, a non-literal dict and a `name=` without a dot are not read: an empty list here is not proof that no task is routed to this queue. Celery's order between `task_routes` and a decorator's own `queue=` is not encoded, so a task with both is listed under both queues.*\n",
+            );
         }
         if let Some(note) = Self::contains_only_note(&matrix.target, &matrix.contains_only) {
             header.push_str(&note);
@@ -1350,6 +1355,7 @@ mod tests {
             hidden_rows: 0,
             wildcard_cut: false,
             queue_routes: false,
+            queue_patterns: false,
             contains_only: Vec::new(),
             rows: nodes
                 .iter()
@@ -1751,6 +1757,8 @@ mod tests {
             via_keys: Default::default(),
             wildcard_cut: false,
             queue_tasks: Default::default(),
+            queue_patterns: Default::default(),
+            queue_known: false,
             contains_only: Vec::new(),
             files_scanned: 1248,
         };
