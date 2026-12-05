@@ -32,12 +32,21 @@ fn glob_matches(pattern: &str, name: &str) -> bool {
     rest.ends_with(last)
 }
 
-/// The names Celery may know the task `func` (a Celery task consumer of `task`) by: its declared
-/// `name=` override (a dotted key the decorator gave, not the function name), else
-/// `<module>.<function>` for every dotted module the file may be (each suffix of `modules`, its
-/// path below the root without extension: the source root is not known). A consumer of another
-/// topic key (a Kafka `subscribe` inside the task) is no name of the task. Lowercase.
-fn task_names(func: &str, task: &str, modules: &[String], declared: bool) -> Vec<String> {
+/// The names a `task_routes` key of the settings file `settings` may use for the task of `node`
+/// (consumer of `task`): its declared `name=` (a dotted name the decorator gave), else the task
+/// file's path made relative to each ancestor directory of the settings file that also holds the
+/// task file (up to the workspace `root` when known), dotted, plus `.function` (`mysite/settings.py`
+/// and `polls/tasks.py` give `polls.tasks.vote`; `shop/proj/settings.py` and `shop/billing/tasks.py`
+/// give `billing.tasks.charge` and `shop.billing.tasks.charge`). A consumer of another topic key
+/// (a Kafka `subscribe` inside the task) is no name of the task. Lowercase.
+fn task_names(
+    settings: &Path,
+    root: Option<&Path>,
+    node: &ContractNode,
+    task: &str,
+    declared: bool,
+) -> Vec<String> {
+    let func = node.name.to_lowercase();
     if task != func {
         return if declared {
             vec![task.to_string()]
@@ -45,21 +54,26 @@ fn task_names(func: &str, task: &str, modules: &[String], declared: bool) -> Vec
             Vec::new()
         };
     }
-    let end = modules.len() - usize::from(modules.last().is_some_and(|m| m == "__init__"));
-    (0..end)
-        .map(|i| format!("{}.{func}", modules[i..end].join(".")))
+    let file = node.file_path.with_extension("");
+    settings
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| root.is_none_or(|r| dir.starts_with(r)))
+        .filter_map(|dir| file.strip_prefix(dir).ok())
+        .filter_map(|below| {
+            let mut modules: Vec<String> = below
+                .components()
+                .filter_map(|c| match c {
+                    std::path::Component::Normal(s) => Some(s.to_string_lossy().to_lowercase()),
+                    _ => None,
+                })
+                .collect();
+            if modules.last().is_some_and(|m| m == "__init__") {
+                modules.pop();
+            }
+            (!modules.is_empty()).then(|| format!("{}.{func}", modules.join(".")))
+        })
         .collect()
-}
-
-/// A Celery task consumer a `task_routes` pattern may name (see [`ContractGraph::queue_routes`]).
-struct TaskSite {
-    repo: RepoId,
-    /// The file lies under a known workspace root (`modules` is then relative to it).
-    rooted: bool,
-    /// The file's path below its root, lowercase, without extension.
-    modules: Vec<String>,
-    /// The names Celery may know the task by (see [`task_names`]).
-    names: Vec<String>,
 }
 
 impl QueueRoutes {
@@ -1097,7 +1111,7 @@ impl ContractGraph {
                 .collect();
             // Only a Celery task (a `Queue` node of a .py file) under its OWN task name is a
             // candidate: a topic a task also consumes (a Kafka `subscribe`) is no task name.
-            let mut tasks: Vec<(&CompactStr, NodeId, TaskSite)> = Vec::new();
+            let mut tasks: Vec<(&CompactStr, NodeId, &ContractNode, bool)> = Vec::new();
             for (task, ids) in &self.topic_consumers {
                 for id in ids {
                     let Some(node) = self.nodes.get(id).filter(|n| {
@@ -1106,70 +1120,22 @@ impl ContractGraph {
                     }) else {
                         continue;
                     };
-                    let (rooted, modules) = self.root_relative(node);
-                    let names = task_names(
-                        &node.name.to_lowercase(),
-                        task,
-                        &modules,
-                        declared.contains(&(*id, task.to_string())),
-                    );
-                    if !names.is_empty() {
-                        let site = TaskSite {
-                            repo: node.repo_id,
-                            rooted,
-                            modules,
-                            names,
-                        };
-                        tasks.push((task, *id, site));
-                    }
+                    let declared = declared.contains(&(*id, task.to_string()));
+                    tasks.push((task, *id, node, declared));
                 }
             }
             tasks.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
-            // Every settings file of the workspace (whatever queue it names): (repo, under a
-            // root, first path segment below it when it sits in a directory).
-            let mut homes: HashMap<NodeId, (RepoId, bool, Option<String>)> = HashMap::new();
-            for (id, ..) in &patterns {
-                if let (false, Some(n)) = (homes.contains_key(id), self.nodes.get(id)) {
-                    let (rooted, below) = self.root_relative(n);
-                    homes.insert(
-                        *id,
-                        (
-                            n.repo_id,
-                            rooted,
-                            (below.len() >= 2).then(|| below[0].clone()),
-                        ),
-                    );
-                }
-            }
-            let dirs: HashSet<(RepoId, &str)> = homes
-                .values()
-                .filter_map(|(repo, rooted, first)| {
-                    first.as_deref().filter(|_| *rooted).map(|f| (*repo, f))
-                })
-                .collect();
             for settings_node in settings {
-                let Some((home_repo, home_rooted, home_first)) = homes.get(&settings_node) else {
+                let Some(home) = self.nodes.get(&settings_node) else {
                     continue;
                 };
+                let root = self.root_of(home);
                 let rules: Vec<&(NodeId, String, String)> = patterns
                     .iter()
                     .filter(|(id, ..)| *id == settings_node)
                     .collect();
-                for (task, id, site) in &tasks {
-                    // Within one repo a task is claimed by the settings files that share its first
-                    // path segment (`shop/proj/settings.py` -> `shop/`); when none does (`mysite/`
-                    // settings beside `polls/`, `config/settings/` beside `myapp/`, a `tasks.py` at
-                    // the root) every settings file of the repo applies.
-                    let task_dir = (site.modules.len() >= 2).then(|| site.modules[0].as_str());
-                    let scoped = site.repo == *home_repo
-                        && (!(*home_rooted && site.rooted)
-                            || task_dir.is_none_or(|d| {
-                                !dirs.contains(&(site.repo, d)) || home_first.as_deref() == Some(d)
-                            }));
-                    if !scoped {
-                        continue;
-                    }
-                    let names = &site.names;
+                for (task, id, node, declared) in &tasks {
+                    let names = task_names(&home.file_path, root, node, task, *declared);
                     let wins = |glob: bool| {
                         rules.iter().find(|(_, _, p)| {
                             p.contains('*') == glob && names.iter().any(|n| glob_matches(p, n))
@@ -1210,12 +1176,11 @@ impl ContractGraph {
         routes
     }
 
-    /// Whether `node` lies under a known workspace root, and its path below that root (the root
-    /// of its own `repo_id`, else the most specific one), lowercase, without extension. With no
-    /// root known the whole path is given (never used to scope a route).
-    fn root_relative(&self, node: &ContractNode) -> (bool, Vec<String>) {
+    /// The workspace root `node` lies under: the one of its own `repo_id`, else the most
+    /// specific one (none when the graph knows no roots).
+    fn root_of(&self, node: &ContractNode) -> Option<&Path> {
         let roots = &self.mark_roots;
-        let root = roots
+        roots
             .get(usize::from(node.repo_id))
             .filter(|r| node.file_path.starts_with(r))
             .or_else(|| {
@@ -1223,19 +1188,8 @@ impl ContractGraph {
                     .iter()
                     .filter(|r| node.file_path.starts_with(r))
                     .max_by_key(|r| r.components().count())
-            });
-        let below = root
-            .and_then(|r| node.file_path.strip_prefix(r).ok())
-            .unwrap_or(&node.file_path);
-        let modules = below
-            .with_extension("")
-            .components()
-            .filter_map(|c| match c {
-                std::path::Component::Normal(s) => Some(s.to_string_lossy().to_lowercase()),
-                _ => None,
             })
-            .collect();
-        (root.is_some(), modules)
+            .map(|r| r.as_path())
     }
 
     /// The wildcard side of a subject (9.0 T19). A concrete `norm_target` (`kitchen.accepted`) is

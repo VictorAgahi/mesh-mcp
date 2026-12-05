@@ -613,7 +613,90 @@ async fn a_queue_only_task_routes_names_says_so_when_no_task_matches() {
     assert!(rows(&out, "consumer").is_empty(), "{out}");
     assert!(out.contains("an empty list here is not proof"), "{out}");
     assert!(
-        out.contains("or every task of the repo when no settings file shares"),
+        out.contains("relative to each ancestor directory of the settings file"),
         "{out}"
     );
+}
+
+#[tokio::test]
+async fn a_key_names_a_task_by_its_path_below_the_settings_ancestors_in_either_order() {
+    let task = |name: &str| {
+        format!(
+            "from celery import shared_task
+
+@shared_task
+def {name}():
+    pass
+"
+        )
+    };
+    let (vote, ship, rootjob) = (task("vote"), task("ship"), task("rootjob"));
+    // `tasks.*` is no suffix of `polls/tasks.py` or `shop2/tasks.py`: only the root's own
+    // `tasks.py` is `tasks.rootjob`, whichever key comes first; `tasks.ship` is no `shop2/tasks.py`.
+    for settings in [
+        "CELERY_TASK_ROUTES = {
+    \"polls.tasks.*\": {\"queue\": \"pollq\"},
+    \"tasks.*\": {\"queue\": \"topq\"},
+    \"tasks.ship\": {\"queue\": \"shipq\"},
+}
+",
+        "CELERY_TASK_ROUTES = {
+    \"tasks.*\": {\"queue\": \"topq\"},
+    \"tasks.ship\": {\"queue\": \"shipq\"},
+    \"polls.tasks.*\": {\"queue\": \"pollq\"},
+}
+",
+    ] {
+        let (_tmp, root) = workspace(&[
+            ("mysite/settings.py", settings),
+            ("polls/tasks.py", vote.as_str()),
+            ("shop2/tasks.py", ship.as_str()),
+            ("tasks.py", rootjob.as_str()),
+        ]);
+        let state = state_for(&root);
+        for (queue, want) in [
+            ("pollq", vec!["vote@polls/tasks.py"]),
+            ("topq", vec!["rootjob@tasks.py"]),
+            ("shipq", vec![]),
+        ] {
+            let out = text(&state, "analyze_impact", json!({"target": queue})).await;
+            assert_eq!(consumer_files(&out), want, "{queue}\n{settings}\n{out}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_service_below_the_root_and_a_src_layout_are_named_from_the_settings_ancestors() {
+    let task = |name: &str| {
+        format!(
+            "from celery import shared_task
+
+@shared_task
+def {name}():
+    pass
+"
+        )
+    };
+    let routes = |pattern: &str, queue: &str| {
+        format!("CELERY_TASK_ROUTES = {{\"{pattern}\": {{\"queue\": \"{queue}\"}}}}\n")
+    };
+    let (mono, src) = (task("invoice"), task("render"));
+    let (r_mono, r_src) = (
+        routes("billing.tasks.*", "monoq"),
+        routes("app.tasks.*", "srcq"),
+    );
+    let (_tmp, root) = workspace(&[
+        ("services/shop/proj/settings.py", r_mono.as_str()),
+        ("services/shop/billing/tasks.py", mono.as_str()),
+        ("src/proj/settings.py", r_src.as_str()),
+        ("src/app/tasks.py", src.as_str()),
+    ]);
+    let state = state_for(&root);
+    for (queue, want) in [
+        ("monoq", "invoice@services/shop/billing/tasks.py"),
+        ("srcq", "render@src/app/tasks.py"),
+    ] {
+        let out = text(&state, "analyze_impact", json!({"target": queue})).await;
+        assert_eq!(consumer_files(&out), [want], "{queue}\n{out}");
+    }
 }
