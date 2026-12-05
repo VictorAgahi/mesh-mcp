@@ -339,3 +339,54 @@ def go():
     let out = text(&state, "analyze_impact", json!({"target": "ovens"})).await;
     assert_eq!(rows(&out, "producer").len(), 4, "{out}");
 }
+
+#[tokio::test]
+async fn a_send_routed_to_another_queue_is_not_listed_on_the_decorator_queue() {
+    let canary = ["amqp://svc", ":pw9@broker"].concat();
+    let odd = format!(
+        "from celery import chain
+from bakery.tasks import bake_loaf, glaze
+
+QNAME = \"proofing\"
+
+def odd_a():
+    bake_loaf.apply_async(args=[1], queue=QNAME)
+
+def odd_b():
+    bake_loaf.s(1).set(queue=QNAME).apply_async()
+
+def odd_c():
+    bake_loaf.apply_async(queue=\"{canary}\")
+
+def odd_d():
+    chain(bake_loaf.s(1).set(queue=\"proofing\"), glaze.s()).apply_async()
+"
+    );
+    let (_tmp, root) = workspace(false, &[("odd.py", odd.as_str())]);
+    let state = state_for(&root);
+    let out = text(&state, "analyze_impact", json!({"target": "ovens"})).await;
+    assert!(!out.contains("odd.py"), "{out}");
+    assert_eq!(rows(&out, "producer").len(), 4, "{out}");
+    // They are still producers of the task itself.
+    let task = text(&state, "analyze_impact", json!({"target": "bake_loaf"})).await;
+    for line in ["odd.py:7", "odd.py:10", "odd.py:13", "odd.py:16"] {
+        assert!(task.contains(line), "{line}\n{task}");
+    }
+    assert!(!out.contains("pw9") && !task.contains("pw9"), "{out}{task}");
+}
+
+#[tokio::test]
+async fn a_queue_named_like_its_task_keeps_the_task_name_on_its_trace() {
+    let (_tmp, root) = workspace(false, &[]);
+    let state = state_for(&root);
+    for direction in ["reverse", "forward"] {
+        let out = text(
+            &state,
+            "trace_flow",
+            json!({"target": "send_mail", "direction": direction}),
+        )
+        .await;
+        assert!(out.contains("send_mail"), "{direction}\n{out}");
+        assert!(!out.contains("(queue send_mail)"), "{direction}\n{out}");
+    }
+}

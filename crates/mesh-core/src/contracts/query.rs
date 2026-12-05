@@ -932,7 +932,9 @@ impl ContractGraph {
     /// the task's producers but the sends that route themselves elsewhere (a send's own `queue=`
     /// wins over the decorator's). A record on a producer of its task is a send route: it lists
     /// that send and every consumer of the task. A record on neither (an app never proved) is
-    /// ignored. Sorted by task, then node; a node is listed once.
+    /// ignored. A record with an empty queue (`&=t`) names no queue: a send whose `queue=` is not a
+    /// usable literal is routed elsewhere as far as the decorator route is concerned. Sorted by
+    /// task, then node; a node is listed once.
     pub(super) fn queue_routes(&self, key: &str) -> QueueRoutes {
         // (node, queue key, task key) of every record, then the queue a send names itself.
         let records: Vec<(NodeId, String, String)> = self
@@ -943,7 +945,8 @@ impl ContractGraph {
                 Some((*id, normalize_topic_key(queue), normalize_topic_key(task)))
             })
             .collect();
-        if !records.iter().any(|(_, q, _)| q == key) {
+        // The empty queue is the marker of a send routed elsewhere: it is no queue to ask for.
+        if key.is_empty() || !records.iter().any(|(_, q, _)| q == key) {
             return QueueRoutes::default();
         }
         let on = |map: &HashMap<CompactStr, Vec<NodeId>>, task: &str, id: NodeId| {

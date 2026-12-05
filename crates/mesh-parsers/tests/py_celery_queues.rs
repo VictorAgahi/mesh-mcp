@@ -130,8 +130,11 @@ def go():
     );
 }
 
+// A `queue=` that is no usable literal routes the send somewhere the decorator route must not
+// claim: the text-free marker `&=<task>` (no queue key matches it), never the refused text.
+// lines: 3 and 9 pass `queue` to the task or name another keyword: nothing recorded
 #[test]
-fn a_queue_the_task_receives_or_no_send_reads_is_no_route() {
+fn a_queue_that_is_no_usable_literal_is_the_routed_elsewhere_marker() {
     let code = "from farm.tasks import run
 def go(q):
     run.delay(queue='ovens')
@@ -143,7 +146,40 @@ def go(q):
     run.apply_async(args=[1], queue_name='ovens')
     run.s(3).apply_async(link=run.s(queue='ovens'))
 ";
-    assert_eq!(routes(code), Vec::new());
+    let marker = |line| r("&=run", line);
+    assert_eq!(
+        routes(code),
+        vec![
+            marker(4),
+            marker(5),
+            marker(6),
+            marker(7),
+            marker(8),
+            marker(10)
+        ]
+    );
+}
+
+// lines: 5 a variable on apply_async, 6 a variable on a set before apply_async, 7 a literal on a
+// set of a signature in a canvas (no terminal send of its own), 8 a signature with none
+#[test]
+fn a_send_with_another_queue_is_marked_in_each_form() {
+    let code = "from celery import chain
+from farm.tasks import bake_loaf, glaze
+QNAME = 'x'
+def go():
+    bake_loaf.apply_async(args=[1], queue=QNAME)
+    bake_loaf.s(1).set(queue=QNAME).apply_async()
+    chain(bake_loaf.s(1).set(queue='proofing'), glaze.s()).apply_async()
+";
+    assert_eq!(
+        routes(code),
+        vec![
+            r("&=bake_loaf", 5),
+            r("&=bake_loaf", 6),
+            r("&=bake_loaf", 7)
+        ]
+    );
 }
 
 #[test]
@@ -187,7 +223,8 @@ def go():
 "
     );
     let fi = extract("src/farm/views.py", &code);
-    assert_eq!(routes_of(&fi), Vec::new());
+    // the send is marked as routed elsewhere; the refused text is stored nowhere
+    assert_eq!(routes_of(&fi), vec![r("&=run", 9)]);
     let cached = serde_json::to_string(&fi).unwrap();
     assert!(!cached.contains("pw9"), "{cached}");
 }

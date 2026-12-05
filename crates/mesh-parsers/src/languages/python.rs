@@ -95,37 +95,85 @@ fn usable_queue(queue: String) -> Option<CompactStr> {
         .then(|| CompactStr::new(queue))
 }
 
-/// The queue a send routes to: `queue=` of its own `apply_async`, else the outermost literal
-/// `queue=` of a `.set(..)` / `.signature(..)` / `.subtask(..)` the send is chained on. A
-/// `.delay(queue=..)` and an `x.s(queue=..)` pass `queue` to the TASK, they route nothing.
+/// The marker of a send whose `queue=` is present but names no usable literal: the record
+/// `&=<task>` matches no queue, and tells the decorator route the send is routed elsewhere. The
+/// refused text is never stored.
+fn routed_elsewhere() -> CompactStr {
+    CompactStr::default()
+}
+
+/// What a `queue=` keyword of `args` says: the usable literal, or [`routed_elsewhere`] when it
+/// is present but is a variable, an f-string, empty or credential-shaped.
+fn queue_keyword(args: Node, source: &[u8]) -> Option<CompactStr> {
+    let mut cursor = args.walk();
+    let present = args.named_children(&mut cursor).any(|arg| {
+        arg.kind() == "keyword_argument"
+            && arg
+                .child_by_field_name("name")
+                .is_some_and(|n| n.utf8_text(source) == Ok("queue"))
+    });
+    present.then(|| {
+        PythonExtractor::keyword_literal(args, source, "queue")
+            .and_then(usable_queue)
+            .unwrap_or_else(routed_elsewhere)
+    })
+}
+
+/// The queue a send routes to: `queue=` of its own `apply_async`, else the outermost `queue=` of a
+/// `.set(..)` / `.signature(..)` / `.subtask(..)` the send is chained on. A `queue=` that is no
+/// usable literal gives the [`routed_elsewhere`] marker. A `.delay(queue=..)` passes `queue` to
+/// the TASK and routes nothing. A signature that is no send of its own (it sits in a canvas:
+/// `chain(x.s(1).set(queue=..), ..)`) is routed by what it carries: any `queue=` on it, on its
+/// `.signature(..)` or on a `.set(..)` above it, usable or not, is the marker.
 fn send_queue(call: Node, source: &[u8]) -> Option<CompactStr> {
     let func = call.child_by_field_name("function")?;
     let method = func
         .child_by_field_name("attribute")?
         .utf8_text(source)
         .ok()?;
-    if method == "apply_async" {
-        if let Some(queue) = call
-            .child_by_field_name("arguments")
-            .and_then(|a| PythonExtractor::keyword_literal(a, source, "queue"))
+    let own = call
+        .child_by_field_name("arguments")
+        .and_then(|a| queue_keyword(a, source));
+    if matches!(method, "s" | "si" | "signature") {
+        // The site is a signature itself, in a canvas.
+        let mut cur = call;
+        let mut routed = own.is_some();
+        while let Some(attr) = cur
+            .parent()
+            .filter(|p| p.kind() == "attribute")
+            .filter(|p| p.child_by_field_name("object").map(|o| o.id()) == Some(cur.id()))
+            .filter(|p| {
+                p.child_by_field_name("attribute")
+                    .and_then(|a| a.utf8_text(source).ok())
+                    == Some("set")
+            })
         {
-            return usable_queue(queue);
+            let Some(set_call) = attr.parent().filter(|g| g.kind() == "call") else {
+                break;
+            };
+            routed |= set_call
+                .child_by_field_name("arguments")
+                .and_then(|a| queue_keyword(a, source))
+                .is_some();
+            cur = set_call;
         }
+        return routed.then(routed_elsewhere);
+    }
+    if method == "apply_async" && own.is_some() {
+        return own;
     }
     let mut obj = func.child_by_field_name("object")?;
     while obj.kind() == "call" {
         let f = obj.child_by_field_name("function")?;
         let wrapper = f.child_by_field_name("attribute")?.utf8_text(source).ok()?;
+        let queue = obj
+            .child_by_field_name("arguments")
+            .and_then(|a| queue_keyword(a, source));
         match wrapper {
-            "set" | "signature" | "subtask" => {
-                if let Some(queue) = obj
-                    .child_by_field_name("arguments")
-                    .and_then(|a| PythonExtractor::keyword_literal(a, source, "queue"))
-                {
-                    return usable_queue(queue);
-                }
-            }
-            "s" | "si" => {}
+            "set" | "signature" | "subtask" if queue.is_some() => return queue,
+            // `s(.., queue=..)` hands `queue` to the task: whether it also routes is unknown.
+            "s" | "si" if queue.is_some() => return Some(routed_elsewhere()),
+            "set" | "signature" | "subtask" | "s" | "si" => {}
             _ => return None,
         }
         obj = f.child_by_field_name("object")?;

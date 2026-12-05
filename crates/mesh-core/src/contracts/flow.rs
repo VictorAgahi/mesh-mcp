@@ -20,6 +20,7 @@
 //! output never depends on hash iteration order. `analyze_impact` past depth 1
 //! is computed from the same engine ([`ContractGraph::analyze_impact_with_depth`]).
 
+use super::query::QueueRoutes;
 use super::*;
 use crate::config::MarkRole;
 use std::collections::VecDeque;
@@ -626,6 +627,7 @@ impl ContractGraph {
         direction: FlowDirection,
         queried: &HashSet<NodeId>,
         given: &CompactStr,
+        routes: &QueueRoutes,
     ) -> CompactStr {
         let hubs = match direction {
             FlowDirection::Forward => idx.consumes.get(&site),
@@ -643,7 +645,19 @@ impl ContractGraph {
         names.sort_unstable();
         names.dedup();
         if names.is_empty() {
-            self.wildcard_entry_label(site, direction, given)
+            // A site on `given` only as a Celery queue route (9.0 T105b) reads `task (queue
+            // given)`; a site registered on `given` itself keeps the name.
+            let (carried, registered) = match direction {
+                FlowDirection::Forward => (&routes.consumers, &self.topic_consumers),
+                FlowDirection::Reverse => (&routes.producers, &self.topic_producers),
+            };
+            let direct = registered
+                .get(given.as_str())
+                .is_some_and(|ids| ids.contains(&site));
+            match carried.iter().find(|(id, _)| *id == site) {
+                Some((_, task)) if !direct => CompactStr::new(format!("{task} (queue {given})")),
+                _ => self.wildcard_entry_label(site, direction, given),
+            }
         } else {
             CompactStr::new(names.join(", "))
         }
@@ -659,15 +673,6 @@ impl ContractGraph {
         direction: FlowDirection,
         given: &CompactStr,
     ) -> CompactStr {
-        // A site on `given` only as a Celery queue route (9.0 T105b) reads `task (queue given)`.
-        let routes = self.queue_routes(given);
-        let carried = match direction {
-            FlowDirection::Forward => &routes.consumers,
-            FlowDirection::Reverse => &routes.producers,
-        };
-        if let Some((_, task)) = carried.iter().find(|(id, _)| *id == site) {
-            return CompactStr::new(format!("{task} (queue {given})"));
-        }
         let (map, concrete_target) = match direction {
             FlowDirection::Forward => (&self.topic_consumers, !is_subject_pattern(given)),
             FlowDirection::Reverse => (&self.topic_producers, is_subject_pattern(given)),
@@ -1278,6 +1283,11 @@ impl ContractGraph {
         let mut hidden = 0;
         let mut limits = Vec::new();
         let mut seen_entries: HashSet<NodeId> = HashSet::new();
+        // Once per trace: the Celery routes of the queried name, for the entry labels.
+        let routes = entry_topic
+            .as_ref()
+            .map(|t| self.queue_routes(t))
+            .unwrap_or_default();
         let mut queue: VecDeque<Pending<'g>> = VecDeque::new();
         let mut entries = Vec::new();
         let mut entries_more = 0;
@@ -1299,7 +1309,7 @@ impl ContractGraph {
                     slot: 0,
                     topic: entry_topic
                         .as_ref()
-                        .map(|t| self.entry_label(idx, s.id, direction, &seen_topics, t)),
+                        .map(|t| self.entry_label(idx, s.id, direction, &seen_topics, t, &routes)),
                 });
             }
         }
