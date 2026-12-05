@@ -6,6 +6,60 @@ use super::*;
 pub(super) struct QueueRoutes {
     pub producers: Vec<(NodeId, CompactStr)>,
     pub consumers: Vec<(NodeId, CompactStr)>,
+    /// The sites above that only a `task_routes` pattern carries (matched by name: heuristic).
+    pub by_pattern: HashSet<NodeId>,
+    /// The queue is named by a `task_routes` entry (so it is a known queue, whatever it carries).
+    pub known: bool,
+}
+
+/// Whether `name` is `pattern`, where `*` stands for any run of characters (a `task_routes` key).
+fn glob_matches(pattern: &str, name: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let Some(mut rest) = name.strip_prefix(parts.next().unwrap_or_default()) else {
+        return false;
+    };
+    if !pattern.contains('*') {
+        return rest.is_empty();
+    }
+    let mut middle: Vec<&str> = parts.collect();
+    let last = middle.pop().unwrap_or_default();
+    for part in middle {
+        let Some(at) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[at + part.len()..];
+    }
+    rest.ends_with(last)
+}
+
+/// The names Celery may know the task `func` (a Celery task consumer of `task`) by: its declared
+/// `name=` override (a dotted key the decorator gave, not the function name), else
+/// `<module>.<function>` for every dotted module the file may be (each suffix of `modules`, its
+/// path below the root without extension: the source root is not known). A consumer of another
+/// topic key (a Kafka `subscribe` inside the task) is no name of the task. Lowercase.
+fn task_names(func: &str, task: &str, modules: &[String], declared: bool) -> Vec<String> {
+    if task != func {
+        return if declared {
+            vec![task.to_string()]
+        } else {
+            Vec::new()
+        };
+    }
+    let end = modules.len() - usize::from(modules.last().is_some_and(|m| m == "__init__"));
+    (0..end)
+        .map(|i| format!("{}.{func}", modules[i..end].join(".")))
+        .collect()
+}
+
+/// A Celery task consumer a `task_routes` pattern may name (see [`ContractGraph::queue_routes`]).
+struct TaskSite {
+    repo: RepoId,
+    /// The file lies under a known workspace root (`modules` is then relative to it).
+    rooted: bool,
+    /// The file's path below its root, lowercase, without extension.
+    modules: Vec<String>,
+    /// The names Celery may know the task by (see [`task_names`]).
+    names: Vec<String>,
 }
 
 impl QueueRoutes {
@@ -766,7 +820,8 @@ impl ContractGraph {
         };
         let exact = self.topic_producers.contains_key(norm_target.as_str())
             || self.topic_consumers.contains_key(norm_target.as_str())
-            || !routes.is_empty();
+            || !routes.is_empty()
+            || routes.known;
         let key_matches = |key: &str| {
             if exact {
                 key == norm_target
@@ -831,6 +886,8 @@ impl ContractGraph {
         // A Celery queue is no topic: the sites its routes carry join the lists here, each told
         // by the task it carries, and never reach a registry pair or an edge.
         let mut queue_tasks = BTreeMap::new();
+        let mut queue_patterns = BTreeSet::new();
+        let queue_known = routes.known;
         for (sites, listed) in [
             (&routes.producers, &mut upstream_producers),
             (&routes.consumers, &mut downstream_consumers),
@@ -840,6 +897,9 @@ impl ContractGraph {
                     if !listed.iter().any(|n| n.id == *id) {
                         listed.push(node);
                         queue_tasks.insert(*id, task.clone());
+                        if routes.by_pattern.contains(id) {
+                            queue_patterns.insert(*id);
+                        }
                     }
                 }
             }
@@ -922,6 +982,8 @@ impl ContractGraph {
             via_keys,
             wildcard_cut,
             queue_tasks,
+            queue_patterns,
+            queue_known,
             contains_only,
             files_scanned: self.file_to_nodes.len(),
         }
@@ -936,23 +998,44 @@ impl ContractGraph {
     /// usable literal is routed elsewhere as far as the decorator route is concerned. Sorted by
     /// task, then node; a node is listed once.
     pub(super) fn queue_routes(&self, key: &str) -> QueueRoutes {
-        // (node, queue key, task key) of every record, then the queue a send names itself.
-        let records: Vec<(NodeId, String, String)> = self
-            .rpc_calls
-            .iter()
-            .filter_map(|(id, r)| {
-                let (queue, task) = r.strip_prefix(CELERY_QUEUE_PREFIX)?.split_once('=')?;
-                Some((*id, normalize_topic_key(queue), normalize_topic_key(task)))
-            })
-            .collect();
+        // (node, queue key, task key) of every route record (`&Q=task`), then the queue a send
+        // names itself; and (settings node, queue key, lowercase pattern) of every `&Q~pattern`,
+        // in source order.
+        let mut records: Vec<(NodeId, String, String)> = Vec::new();
+        let mut patterns: Vec<(NodeId, String, String)> = Vec::new();
+        // `&~name`: the task on this node declared that `name=` (a name of its own).
+        let mut declared: HashSet<(NodeId, String)> = HashSet::new();
+        for (id, r) in &self.rpc_calls {
+            let Some(body) = r.strip_prefix(CELERY_QUEUE_PREFIX) else {
+                continue;
+            };
+            match body.split_once(['=', '~']) {
+                Some((queue, task)) if body[queue.len()..].starts_with('=') => {
+                    records.push((*id, normalize_topic_key(queue), normalize_topic_key(task)));
+                }
+                Some(("", name)) => {
+                    declared.insert((*id, name.to_lowercase()));
+                }
+                Some((queue, pattern)) => {
+                    patterns.push((*id, normalize_topic_key(queue), pattern.to_lowercase()));
+                }
+                None => {}
+            }
+        }
         // The empty queue is the marker of a send routed elsewhere: it is no queue to ask for.
-        if key.is_empty() || !records.iter().any(|(_, q, _)| q == key) {
+        if key.is_empty()
+            || !(records.iter().any(|(_, q, _)| q == key)
+                || patterns.iter().any(|(_, q, _)| q == key))
+        {
             return QueueRoutes::default();
         }
         let on = |map: &HashMap<CompactStr, Vec<NodeId>>, task: &str, id: NodeId| {
             map.get(task).is_some_and(|ids| ids.contains(&id))
         };
-        let mut routes = QueueRoutes::default();
+        let mut routes = QueueRoutes {
+            known: patterns.iter().any(|(_, q, _)| q == key),
+            ..QueueRoutes::default()
+        };
         let mut mine: Vec<&(NodeId, String, String)> =
             records.iter().filter(|(_, q, _)| q == key).collect();
         mine.sort_by(|a, b| (&a.2, a.0).cmp(&(&b.2, b.0)));
@@ -986,11 +1069,152 @@ impl ContractGraph {
                 }
             }
         }
-        for sites in [&mut routes.producers, &mut routes.consumers] {
-            let mut seen = HashSet::new();
-            sites.retain(|(id, _)| seen.insert(*id));
+        let dedupe = |routes: &mut QueueRoutes| {
+            for sites in [&mut routes.producers, &mut routes.consumers] {
+                let mut seen = HashSet::new();
+                sites.retain(|(id, _)| seen.insert(*id));
+            }
+        };
+        dedupe(&mut routes);
+        // `task_routes` patterns of the queue: in each settings file a task takes the first
+        // exact key naming it, else the first glob matching it; the queue it names carries the
+        // task. A send's own `queue=` (or its marker) still wins, as for a decorator route; the
+        // decorator's own `queue=` is not compared (Celery's precedence is not encoded), so a task
+        // with both is listed under both queues.
+        let mut settings: Vec<NodeId> = patterns
+            .iter()
+            .filter(|(_, q, _)| q == key)
+            .map(|(id, ..)| *id)
+            .collect();
+        settings.sort_unstable();
+        settings.dedup();
+        if !settings.is_empty() {
+            let direct: HashSet<NodeId> = routes
+                .producers
+                .iter()
+                .chain(&routes.consumers)
+                .map(|(id, _)| *id)
+                .collect();
+            // Only a Celery task (a `Queue` node of a .py file) under its OWN task name is a
+            // candidate: a topic a task also consumes (a Kafka `subscribe`) is no task name.
+            let mut tasks: Vec<(&CompactStr, NodeId, TaskSite)> = Vec::new();
+            for (task, ids) in &self.topic_consumers {
+                for id in ids {
+                    let Some(node) = self.nodes.get(id).filter(|n| {
+                        n.kind == NodeKind::Queue
+                            && n.file_path.extension().is_some_and(|e| e == "py")
+                    }) else {
+                        continue;
+                    };
+                    let (rooted, modules) = self.root_relative(node);
+                    let names = task_names(
+                        &node.name.to_lowercase(),
+                        task,
+                        &modules,
+                        declared.contains(&(*id, task.to_string())),
+                    );
+                    if !names.is_empty() {
+                        let site = TaskSite {
+                            repo: node.repo_id,
+                            rooted,
+                            modules,
+                            names,
+                        };
+                        tasks.push((task, *id, site));
+                    }
+                }
+            }
+            tasks.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+            for settings_node in settings {
+                let Some(home) = self
+                    .nodes
+                    .get(&settings_node)
+                    .map(|n| (n.repo_id, self.root_relative(n)))
+                else {
+                    continue;
+                };
+                let (home_repo, (home_rooted, home_modules)) = home;
+                let rules: Vec<&(NodeId, String, String)> = patterns
+                    .iter()
+                    .filter(|(id, ..)| *id == settings_node)
+                    .collect();
+                for (task, id, site) in &tasks {
+                    // A settings file routes the tasks of its own root and, below the root, of its
+                    // own top-level directory (`shop/proj/settings.py` -> `shop/`).
+                    let scoped = site.repo == home_repo
+                        && (!(home_rooted && site.rooted)
+                            || home_modules.len() < 2
+                            || (site.modules.len() >= 2 && site.modules[0] == home_modules[0]));
+                    if !scoped {
+                        continue;
+                    }
+                    let names = &site.names;
+                    let wins = |glob: bool| {
+                        rules.iter().find(|(_, _, p)| {
+                            p.contains('*') == glob && names.iter().any(|n| glob_matches(p, n))
+                        })
+                    };
+                    if wins(false)
+                        .or_else(|| wins(true))
+                        .is_none_or(|(_, q, _)| q != key)
+                    {
+                        continue;
+                    }
+                    let task_key = (*task).clone();
+                    routes.consumers.push((*id, task_key.clone()));
+                    for p in self
+                        .topic_producers
+                        .get(task.as_str())
+                        .into_iter()
+                        .flatten()
+                    {
+                        let elsewhere = records
+                            .iter()
+                            .any(|(n, q, t)| n == p && t == task.as_str() && q != key);
+                        if !elsewhere {
+                            routes.producers.push((*p, task_key.clone()));
+                        }
+                    }
+                }
+            }
+            dedupe(&mut routes);
+            routes.by_pattern = routes
+                .producers
+                .iter()
+                .chain(&routes.consumers)
+                .map(|(id, _)| *id)
+                .filter(|id| !direct.contains(id))
+                .collect();
         }
         routes
+    }
+
+    /// Whether `node` lies under a known workspace root, and its path below that root (the root
+    /// of its own `repo_id`, else the most specific one), lowercase, without extension. With no
+    /// root known the whole path is given (never used to scope a route).
+    fn root_relative(&self, node: &ContractNode) -> (bool, Vec<String>) {
+        let roots = &self.mark_roots;
+        let root = roots
+            .get(usize::from(node.repo_id))
+            .filter(|r| node.file_path.starts_with(r))
+            .or_else(|| {
+                roots
+                    .iter()
+                    .filter(|r| node.file_path.starts_with(r))
+                    .max_by_key(|r| r.components().count())
+            });
+        let below = root
+            .and_then(|r| node.file_path.strip_prefix(r).ok())
+            .unwrap_or(&node.file_path);
+        let modules = below
+            .with_extension("")
+            .components()
+            .filter_map(|c| match c {
+                std::path::Component::Normal(s) => Some(s.to_string_lossy().to_lowercase()),
+                _ => None,
+            })
+            .collect();
+        (root.is_some(), modules)
     }
 
     /// The wildcard side of a subject (9.0 T19). A concrete `norm_target` (`kitchen.accepted`) is
@@ -1532,6 +1756,10 @@ impl ContractGraph {
                     Some(task) => self.async_match_confidence(node, &task.to_lowercase()),
                     None => self.async_match_confidence(node, &target_lc),
                 };
+                if flow.queue_patterns.contains(&node.id) {
+                    // Linked by a `task_routes` pattern on the task's dotted name.
+                    confidence = Self::weakest(confidence, EdgeConfidence::Heuristic);
+                }
                 if via_key.is_some() {
                     // Linked by pattern, not by registration on the target.
                     confidence = Self::weakest(confidence, EdgeConfidence::Heuristic);
@@ -1612,7 +1840,8 @@ impl ContractGraph {
             event_only_in_tests,
             hidden_rows,
             wildcard_cut: flow.wildcard_cut,
-            queue_routes: !flow.queue_tasks.is_empty(),
+            queue_routes: !flow.queue_tasks.is_empty() || flow.queue_known,
+            queue_patterns: !flow.queue_patterns.is_empty(),
             contains_only: flow.contains_only.clone(),
         }
     }

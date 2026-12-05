@@ -169,7 +169,7 @@ impl McpTool for TraceFlowTool {
         let snapshot = state.snapshot();
         let graph = &snapshot.contract_graph;
         let target = args.target.trim();
-        if target.is_empty() {
+        if mesh_core::normalize_topic_key(target).is_empty() {
             return Err((-32602, "`target` must not be empty".to_string()));
         }
         let include_tests = args.include_tests.unwrap_or(false);

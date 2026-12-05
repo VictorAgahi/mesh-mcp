@@ -484,6 +484,9 @@ impl FileIndex {
                 self.producers.push((at, site.topic));
             } else {
                 node.kind = NodeKind::Queue;
+                if let Some(record) = python::declared_name_record(&node.name, &site.topic) {
+                    self.rpc_calls.push((at, record));
+                }
                 if let Some(queue) = &site.queue {
                     self.rpc_calls
                         .push((at, python::queue_record(queue, &site.topic)));
