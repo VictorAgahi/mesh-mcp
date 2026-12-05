@@ -132,6 +132,26 @@ class Handler:
 }
 
 #[test]
+fn a_signature_by_task_name_on_an_app_is_no_producer() {
+    let code = "import celery
+from celery import current_app
+from proj.celery import app
+from proj.config import conf_app
+from farm.tasks import run
+
+def go(name):
+    celery.signature('farm.run')
+    current_app.signature('farm.run')
+    app.signature('farm.run', args=(1,)).delay()
+    conf_app.signature('farm.run')
+    app.signature(name)
+    run.signature((1,), queue='q')
+";
+    // only the task's own signature (line 13) is a site
+    assert_eq!(producers(code), vec![q("run", 13)]);
+}
+
+#[test]
 fn a_signature_on_a_task_of_an_unnamed_app_waits_for_the_cross_file_join() {
     // `app` comes from a module with neither `celery` nor `tasks`: decided across files, so the
     // site is parked (not a producer yet), once per signature and not for the sent shape.

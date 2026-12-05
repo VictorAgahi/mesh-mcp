@@ -30,8 +30,11 @@
 //! A canvas signature `x.s(..)` / `x.si(..)` / `x.signature(..)` whose `x` passes the same gate is a
 //! producer of `x` at its own method token, wherever it sits (an argument of `chain` / `group` /
 //! `chord`, an operand of `|`, `link=`, a return, an assignment); a signature sent on the spot
-//! (`x.s(..).delay()`) is the one site of the `delay`. Not read: `app.signature("name")` and
-//! `send_task("name")` with a string name.
+//! (`x.s(..).delay()`) is the one site of the `delay`. Not read: `x.signature("name")` with a
+//! string literal first argument, an app imported from a `celery` module or `current_app`
+//! (`app.signature(name)`), and `send_task("name")`. Known limit: `.signature(..)` on any other
+//! imported object (`signer.signature(v)`) reads as a producer, like `.delay`, with a higher
+//! collision risk.
 //!
 //! An `app` imported from a module with neither word (`from proj.config import app`) is decided
 //! across files: [`CeleryGate::pending_app`] names the import, [`CeleryGate::apps`] the apps this
@@ -409,6 +412,43 @@ impl CeleryGate {
         matches!(last, "task" | "shared_task") && self.base_is_celery(&segs[0])
     }
 
+    /// Is this `x.signature(..)` call a signature BY TASK NAME (`app.signature("farm.run")`): a
+    /// string literal first argument (a task's own takes an args tuple), or an app receiver?
+    pub(crate) fn signature_by_name(&self, call: Node, src: &[u8]) -> bool {
+        let Some(func) = call.child_by_field_name("function") else {
+            return false;
+        };
+        let string_first = call
+            .child_by_field_name("arguments")
+            .and_then(|args| {
+                args.named_children(&mut args.walk())
+                    .find(|a| a.kind() != "comment")
+            })
+            .is_some_and(|a| matches!(a.kind(), "string" | "concatenated_string"));
+        string_first
+            || func
+                .child_by_field_name("object")
+                .is_some_and(|o| self.is_app(o, src))
+    }
+
+    /// Is `object` a Celery app another file or the library provides: rooted at a name imported
+    /// from a module named `celery` (`import celery`, `from proj.celery import app`) or at
+    /// `current_app`? Its `.signature("name")` builds a signature by task name, which is no task
+    /// `x.signature(..)`. shortcut: an app imported from a module with another name
+    /// (`from proj.config import app`) is told apart only by the string-literal argument.
+    pub(crate) fn is_app(&self, object: Node, src: &[u8]) -> bool {
+        let Some(segs) = Self::path(object, src) else {
+            return false;
+        };
+        self.names.get(&segs[0]).is_some_and(|i| {
+            i.name.as_deref() == Some("current_app")
+                || i.module
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|m| m.eq_ignore_ascii_case("celery"))
+        })
+    }
+
     /// The task a `<object>.delay(...)` / `.apply_async(...)` publishes to, when `object` is a
     /// Celery task by the producer rule; `x.s(...)` / `.si(...)` / `.signature(...)` wrappers are
     /// looked through.
@@ -420,11 +460,10 @@ impl CeleryGate {
         let mut obj = object;
         while obj.kind() == "call" {
             let f = obj.child_by_field_name("function")?;
+            let wrapper = compact(f.child_by_field_name("attribute")?, src);
             if f.kind() != "attribute"
-                || !matches!(
-                    compact(f.child_by_field_name("attribute")?, src).as_str(),
-                    "s" | "si" | "signature" | "subtask"
-                )
+                || !matches!(wrapper.as_str(), "s" | "si" | "signature" | "subtask")
+                || (wrapper == "signature" && self.signature_by_name(obj, src))
             {
                 return None;
             }

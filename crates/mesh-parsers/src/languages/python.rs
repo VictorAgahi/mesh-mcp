@@ -1027,7 +1027,10 @@ impl PythonExtractor {
                             .child_by_field_name("object")
                             .filter(|o| {
                                 !signature
-                                    || (o.kind() != "call" && !Self::is_sent_here(node, source))
+                                    || (o.kind() != "call"
+                                        && !Self::is_sent_here(node, source)
+                                        && !(method == "signature"
+                                            && celery.signature_by_name(node, source)))
                             })
                             .and_then(|o| celery.producer_task(o, source))
                         {
