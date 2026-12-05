@@ -228,7 +228,10 @@ async fn the_rows_say_which_task_and_are_heuristic_with_a_note() {
             .any(|p| p.contains("`task glaze`")),
         "{out}"
     );
-    assert!(out.contains("literal `task_routes` pattern"), "{out}");
+    assert!(
+        out.contains("A literal `task_routes` dict names this queue"),
+        "{out}"
+    );
     assert!(
         out.contains("a task with both is listed under both queues"),
         "{out}"
@@ -517,4 +520,100 @@ def carry():
     // A queue a `task_routes` entry names is a known queue: no substring note, an empty answer.
     assert!(!out.contains("No topic or Celery queue is named"), "{out}");
     assert!(out.contains("Celery queue `glaze_ic`"), "{out}");
+}
+
+#[tokio::test]
+async fn settings_beside_the_apps_route_them_when_no_settings_file_shares_their_directory() {
+    let task = |name: &str| {
+        format!(
+            "from celery import shared_task
+
+@shared_task
+def {name}():
+    pass
+"
+        )
+    };
+    let routes = |pattern: &str, queue: &str| {
+        format!("CELERY_TASK_ROUTES = {{\"{pattern}\": {{\"queue\": \"{queue}\"}}}}\n")
+    };
+    let send = |module: &str, name: &str| {
+        format!(
+            "from {module} import {name}
+
+def go():
+    {name}.delay()
+"
+        )
+    };
+    let (vote, sync_user, ping) = (task("vote"), task("sync_user"), task("ping"));
+    let (r_poll, r_user, r_root) = (
+        routes("polls.tasks.*", "pollq"),
+        routes("myapp.users.tasks.*", "userq"),
+        routes("tasks.ping", "rootq"),
+    );
+    let (s_poll, s_user, s_root) = (
+        send("polls.tasks", "vote"),
+        send("myapp.users.tasks", "sync_user"),
+        send("tasks", "ping"),
+    );
+    let (_tmp, root) = workspace(&[
+        // django-admin startproject: settings and apps are siblings under the root.
+        ("mysite/settings.py", r_poll.as_str()),
+        ("polls/tasks.py", vote.as_str()),
+        ("polls/views.py", s_poll.as_str()),
+        // cookiecutter-django: `config/settings/base.py` beside `myapp/users/tasks.py`.
+        ("config/settings/base.py", r_user.as_str()),
+        ("myapp/users/tasks.py", sync_user.as_str()),
+        ("myapp/users/views.py", s_user.as_str()),
+        // A task at the top level of the root, settings in a directory.
+        ("confdir/settings.py", r_root.as_str()),
+        ("tasks.py", ping.as_str()),
+        ("caller.py", s_root.as_str()),
+    ]);
+    let state = state_for(&root);
+    for (queue, task, file, view) in [
+        ("pollq", "vote", "polls/tasks.py", "polls/views.py"),
+        (
+            "userq",
+            "sync_user",
+            "myapp/users/tasks.py",
+            "myapp/users/views.py",
+        ),
+        ("rootq", "ping", "tasks.py", "caller.py"),
+    ] {
+        let out = text(&state, "analyze_impact", json!({"target": queue})).await;
+        assert_eq!(consumer_files(&out), [format!("{task}@{file}")], "{out}");
+        let producers = rows(&out, "producer");
+        assert_eq!(producers.len(), 1, "{out}");
+        assert!(producers[0].contains(&format!("`{view}:")), "{out}");
+    }
+    // A task of `bakery/` (which has settings of its own) is not routed by the other settings.
+    let out = text(&state, "analyze_impact", json!({"target": "frosting"})).await;
+    assert_eq!(
+        consumer_files(&out),
+        ["fold_dough@bakery/pastry.py", "glaze@bakery/tasks.py"],
+        "{out}"
+    );
+}
+
+#[tokio::test]
+async fn a_queue_only_task_routes_names_says_so_when_no_task_matches() {
+    let settings = "CELERY_TASK_ROUTES = {\"nothing.here.*\": {\"queue\": \"glaze_ic\"}}\n";
+    let (_tmp, root) = workspace(&[("confdir/settings.py", settings)]);
+    let state = state_for(&root);
+    for tool in ["analyze_impact", "trace_flow"] {
+        let out = text(&state, tool, json!({"target": "glaze_ic"})).await;
+        assert!(
+            !out.contains("No topic or Celery queue is named"),
+            "{tool}\n{out}"
+        );
+    }
+    let out = text(&state, "analyze_impact", json!({"target": "glaze_ic"})).await;
+    assert!(rows(&out, "consumer").is_empty(), "{out}");
+    assert!(out.contains("an empty list here is not proof"), "{out}");
+    assert!(
+        out.contains("or every task of the repo when no settings file shares"),
+        "{out}"
+    );
 }

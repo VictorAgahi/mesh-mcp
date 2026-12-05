@@ -833,7 +833,7 @@ impl MarkdownFormatter {
         }
         if matrix.queue_patterns {
             header.push_str(
-                "*Some of those rows come from a literal `task_routes` pattern, matched against the task's dotted name (the module path is guessed from the file path): they are `heuristic`. A settings file routes the tasks of its own root and top-level directory only (no per-app scope below that). Celery's order between `task_routes` and a decorator's own `queue=` is not encoded, so a task with both is listed under both queues.*\n",
+                "*A literal `task_routes` dict names this queue: its keys are matched against each task's dotted name (the module path is guessed from the file path below its root), and the rows that come from it are `heuristic`. Within a repo, a settings file routes the tasks whose first path segment it shares (`shop/proj/settings.py` -> `shop/...`), or every task of the repo when no settings file shares that segment (`mysite/settings.py` beside `polls/`). A regex key, a router function or class, a non-literal dict and a `name=` without a dot are not read: an empty list here is not proof that no task is routed to this queue. Celery's order between `task_routes` and a decorator's own `queue=` is not encoded, so a task with both is listed under both queues.*\n",
             );
         }
         if let Some(note) = Self::contains_only_note(&matrix.target, &matrix.contains_only) {

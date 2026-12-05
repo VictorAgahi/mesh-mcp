@@ -1125,26 +1125,47 @@ impl ContractGraph {
                 }
             }
             tasks.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+            // Every settings file of the workspace (whatever queue it names): (repo, under a
+            // root, first path segment below it when it sits in a directory).
+            let mut homes: HashMap<NodeId, (RepoId, bool, Option<String>)> = HashMap::new();
+            for (id, ..) in &patterns {
+                if let (false, Some(n)) = (homes.contains_key(id), self.nodes.get(id)) {
+                    let (rooted, below) = self.root_relative(n);
+                    homes.insert(
+                        *id,
+                        (
+                            n.repo_id,
+                            rooted,
+                            (below.len() >= 2).then(|| below[0].clone()),
+                        ),
+                    );
+                }
+            }
+            let dirs: HashSet<(RepoId, &str)> = homes
+                .values()
+                .filter_map(|(repo, rooted, first)| {
+                    first.as_deref().filter(|_| *rooted).map(|f| (*repo, f))
+                })
+                .collect();
             for settings_node in settings {
-                let Some(home) = self
-                    .nodes
-                    .get(&settings_node)
-                    .map(|n| (n.repo_id, self.root_relative(n)))
-                else {
+                let Some((home_repo, home_rooted, home_first)) = homes.get(&settings_node) else {
                     continue;
                 };
-                let (home_repo, (home_rooted, home_modules)) = home;
                 let rules: Vec<&(NodeId, String, String)> = patterns
                     .iter()
                     .filter(|(id, ..)| *id == settings_node)
                     .collect();
                 for (task, id, site) in &tasks {
-                    // A settings file routes the tasks of its own root and, below the root, of its
-                    // own top-level directory (`shop/proj/settings.py` -> `shop/`).
-                    let scoped = site.repo == home_repo
-                        && (!(home_rooted && site.rooted)
-                            || home_modules.len() < 2
-                            || (site.modules.len() >= 2 && site.modules[0] == home_modules[0]));
+                    // Within one repo a task is claimed by the settings files that share its first
+                    // path segment (`shop/proj/settings.py` -> `shop/`); when none does (`mysite/`
+                    // settings beside `polls/`, `config/settings/` beside `myapp/`, a `tasks.py` at
+                    // the root) every settings file of the repo applies.
+                    let task_dir = (site.modules.len() >= 2).then(|| site.modules[0].as_str());
+                    let scoped = site.repo == *home_repo
+                        && (!(*home_rooted && site.rooted)
+                            || task_dir.is_none_or(|d| {
+                                !dirs.contains(&(site.repo, d)) || home_first.as_deref() == Some(d)
+                            }));
                     if !scoped {
                         continue;
                     }
@@ -1841,7 +1862,7 @@ impl ContractGraph {
             hidden_rows,
             wildcard_cut: flow.wildcard_cut,
             queue_routes: !flow.queue_tasks.is_empty() || flow.queue_known,
-            queue_patterns: !flow.queue_patterns.is_empty(),
+            queue_patterns: !flow.queue_patterns.is_empty() || flow.queue_known,
             contains_only: flow.contains_only.clone(),
         }
     }
