@@ -1,0 +1,261 @@
+//! 9.0 T105b-1: a literal Celery `queue=` on a task decorator or on a send is recorded as a
+//! `&<queue>=<task>` route (never an edge) on the node of the task or of the send. Hand-written
+//! Python with invented names, through the real dispatch (`PolyglotIndexer`).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use mesh_core::NodeKind;
+use mesh_parsers::languages::PolyglotIndexer;
+use mesh_parsers::FileIndex;
+use std::path::Path;
+
+fn extract(path: &str, code: &str) -> FileIndex {
+    let fi = PolyglotIndexer::extract(Path::new(path), code, 0);
+    assert!(!fi.parse_failed, "must parse");
+    fi
+}
+
+/// `(record, line of its node)` of every queue route, sorted by line then record.
+fn routes_of(fi: &FileIndex) -> Vec<(String, usize)> {
+    let mut v: Vec<_> = fi
+        .rpc_calls
+        .iter()
+        .filter(|(_, r)| r.starts_with('&'))
+        .map(|(i, r)| (r.to_string(), fi.nodes[*i].line_start))
+        .collect();
+    v.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+    v
+}
+
+fn routes(code: &str) -> Vec<(String, usize)> {
+    routes_of(&extract("src/farm/views.py", code))
+}
+
+fn r(record: &str, line: usize) -> (String, usize) {
+    (record.to_string(), line)
+}
+
+// lines: 1 import, 3-5 bake, 7-9 pack (name= override), 11-13 shared, 15-17 positional only
+#[test]
+fn a_decorator_queue_keyword_is_a_route_on_the_task() {
+    let code = "from celery import Celery, shared_task
+app = Celery('farm')
+@app.task(queue='ovens')
+def bake(n):
+    pass
+
+@app.task(name='farm.pack.v2', queue='boxes')
+def pack(n):
+    pass
+
+@shared_task(bind=True, queue=\"crates\")
+def stack(self):
+    pass
+";
+    assert_eq!(
+        routes(code),
+        vec![
+            r("&ovens=bake", 4),
+            r("&boxes=farm.pack.v2", 8),
+            r("&crates=stack", 12),
+        ]
+    );
+}
+
+#[test]
+fn a_decorator_queue_that_is_not_a_plain_literal_is_no_route() {
+    let code = "from celery import Celery
+app = Celery('farm')
+QUEUE = 'ovens'
+
+@app.task(queue=QUEUE)
+def a(): pass
+
+@app.task(queue=f'oven_{1}')
+def b(): pass
+
+@app.task('ovens')
+def c(): pass
+
+@app.task(queue_name='ovens')
+def d(): pass
+
+@app.task(options={'queue': 'ovens'})
+def e(): pass
+
+@app.task(queue='')
+def f(): pass
+
+@app.task(queue='a=b')
+def g(): pass
+
+@app.task(queue='a~b')
+def h(): pass
+";
+    assert_eq!(routes(code), Vec::new());
+}
+
+#[test]
+fn a_queue_keyword_on_a_decorator_that_is_no_celery_task_is_no_route() {
+    // invoke's `@task` has no Celery import: no consumer, so no route either
+    let code = "from invoke import task
+
+@task(queue='ovens')
+def tidy(c):
+    pass
+";
+    assert_eq!(routes(code), Vec::new());
+}
+
+// lines: 3 own apply_async queue, 4 set on a signature, 5 signature options, 6 queue of the send
+// wins over the set, 7 outermost set wins
+#[test]
+fn a_send_with_a_literal_queue_is_a_route_on_its_own_site() {
+    let code = "from farm.tasks import run, walk
+def go():
+    run.apply_async(args=[1], queue='ovens')
+    walk.s(2).set(queue='crates').apply_async()
+    walk.signature((3,), queue='boxes').apply_async()
+    run.s(4).set(queue='boxes').apply_async(queue='ovens')
+    walk.s(5).set(queue='boxes').set(queue='crates').delay()
+";
+    assert_eq!(
+        routes(code),
+        vec![
+            r("&ovens=run", 3),
+            r("&crates=walk", 4),
+            r("&boxes=walk", 5),
+            r("&ovens=run", 6),
+            r("&crates=walk", 7),
+        ]
+    );
+}
+
+#[test]
+fn a_queue_the_task_receives_or_no_send_reads_is_no_route() {
+    let code = "from farm.tasks import run
+def go(q):
+    run.delay(queue='ovens')
+    run.s(1, queue='ovens')
+    run.s(2).set(queue='ovens')
+    run.apply_async(queue=q)
+    run.apply_async(queue=f'o_{q}')
+    run.apply_async(queue='')
+    run.apply_async(args=[1], queue_name='ovens')
+    run.s(3).apply_async(link=run.s(queue='ovens'))
+";
+    assert_eq!(routes(code), Vec::new());
+}
+
+#[test]
+fn a_set_in_the_chain_does_not_make_a_second_producer() {
+    let code = "from farm.tasks import run
+def go():
+    run.s(1).set(queue='ovens').apply_async()
+    run.s(2).set(countdown=3)
+";
+    let fi = extract("src/farm/views.py", code);
+    let mut sites: Vec<_> = fi
+        .producers
+        .iter()
+        .map(|(i, t)| (t.to_string(), fi.nodes[*i].kind, fi.nodes[*i].line_start))
+        .collect();
+    sites.sort_by_key(|s| s.2);
+    // line 3 is the one site of the sent signature; line 4 is a signature of its own
+    assert_eq!(
+        sites,
+        vec![
+            ("run".to_string(), NodeKind::Queue, 3),
+            ("run".to_string(), NodeKind::Queue, 4),
+        ]
+    );
+    assert_eq!(routes_of(&fi), vec![r("&ovens=run", 3)]);
+}
+
+#[test]
+fn a_credential_shaped_queue_is_no_route_and_reaches_no_cache_field() {
+    let canary = ["amqp://svc", ":pw9@broker"].concat();
+    let code = format!(
+        "from celery import Celery
+from farm.tasks import run
+app = Celery('farm')
+
+@app.task(queue='{canary}')
+def a(): pass
+
+def go():
+    run.apply_async(queue='{canary}')
+"
+    );
+    let fi = extract("src/farm/views.py", &code);
+    assert_eq!(routes_of(&fi), Vec::new());
+    let cached = serde_json::to_string(&fi).unwrap();
+    assert!(!cached.contains("pw9"), "{cached}");
+}
+
+// ---- an app another file defines ----------------------------------------------------------
+
+fn linked(files: &[(&str, &str)], at: &str) -> FileIndex {
+    let mut table = mesh_core::CeleryTable::default();
+    let indexes: Vec<(&str, FileIndex)> = files
+        .iter()
+        .map(|(path, code)| (*path, extract(path, code)))
+        .collect();
+    for (path, index) in &indexes {
+        table.set_file(
+            Path::new(path),
+            mesh_core::CeleryFile::from_source(&index.celery),
+        );
+    }
+    let (path, index) = indexes
+        .into_iter()
+        .find(|(path, _)| *path == at)
+        .expect("file");
+    let mut index = index;
+    index.link_celery(&table, Path::new(path));
+    index
+}
+
+const CONFIG: &str = "from celery import Celery\napp = Celery('farm')\n";
+
+#[test]
+fn a_route_waits_for_the_app_another_file_defines() {
+    let tasks = "from farm.config import app
+
+@app.task(queue='ovens')
+def bake(n):
+    pass
+
+def go():
+    bake.apply_async(queue='ovens')
+";
+    let files = [("w/farm/config.py", CONFIG), ("w/farm/tasks.py", tasks)];
+    // not linked yet: nothing is a task, so nothing is recorded
+    assert_eq!(routes_of(&extract("w/farm/tasks.py", tasks)), Vec::new());
+    let linked = linked(&files, "w/farm/tasks.py");
+    assert_eq!(
+        routes_of(&linked),
+        vec![r("&ovens=bake", 4), r("&ovens=bake", 8)]
+    );
+    // the route sits on the consumer and on the producer node it names
+    for (i, rec) in linked.rpc_calls.iter().filter(|(_, r)| r.starts_with('&')) {
+        let on = |pairs: &[(usize, compact_str::CompactString)]| {
+            pairs.iter().any(|(n, t)| n == i && t == "bake")
+        };
+        assert!(on(&linked.consumers) || on(&linked.producers), "{rec}");
+    }
+}
+
+#[test]
+fn an_app_no_file_defines_leaves_no_route() {
+    let tasks = "from farm.config import app
+
+@app.task(queue='ovens')
+def bake(n):
+    pass
+";
+    let linked = linked(
+        &[("w/farm/config.py", "x = 1\n"), ("w/farm/tasks.py", tasks)],
+        "w/farm/tasks.py",
+    );
+    assert_eq!(routes_of(&linked), Vec::new());
+}

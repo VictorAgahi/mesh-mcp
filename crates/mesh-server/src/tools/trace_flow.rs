@@ -252,6 +252,11 @@ impl McpTool for TraceFlowTool {
         .collect();
         // Counted with the gap notes, so the page budget includes it.
         gaps.extend(prefix_hint.map(|hint| format!("\n*{hint}*\n")));
+        // The target names no topic or queue: the rows are on topics that contain it.
+        gaps.extend(MarkdownFormatter::contains_only_note(
+            target,
+            &trace.contains_only,
+        ));
         let clash_note = if kind == EntryKind::Topic || kind == EntryKind::Auto {
             crate::tools::analyze_impact::literal_clash_note(graph, target)
         } else {

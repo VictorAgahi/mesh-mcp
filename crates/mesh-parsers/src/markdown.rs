@@ -825,6 +825,15 @@ impl MarkdownFormatter {
                 "*{by_pattern} row(s) are linked by a wildcard (`Via` names it): a subscription such as `kitchen.*` hears the concrete subject, a wildcard target is fed by the concrete subjects it covers. Matched by pattern, so `heuristic`; a Kafka or queue consumer and a site of another known broker are not linked.*\n"
             ));
         }
+        if matrix.queue_routes {
+            header.push_str(&format!(
+                "*Celery queue `{}`: tasks routed by `queue=` on the task decorator or on a send are listed (`Via` names the task). A task routed another way (a router function or class, `task_default_queue`, `send_task`, a non-literal queue name, a canvas) is not.*\n",
+                matrix.target
+            ));
+        }
+        if let Some(note) = Self::contains_only_note(&matrix.target, &matrix.contains_only) {
+            header.push_str(&note);
+        }
         if matrix.wildcard_cut {
             header.push_str(&format!(
                 "**Wildcard producers cut**: more than {} concrete producers match this pattern; the rest are not listed. Query a concrete subject to see its producers.\n",
@@ -917,6 +926,19 @@ impl MarkdownFormatter {
             .take(limit.max(1))
         {
             let via = match (&row.via_key, row.via) {
+                // A site a Celery queue route carries: the task it carries, then where it sits.
+                _ if row.queue_task.is_some() => {
+                    let task = row.queue_task.as_deref().unwrap_or_default();
+                    let task = Self::code_cell(&format!(
+                        "task {}",
+                        crate::flow_graph::shown_topic_text(&graph.topic_display(task))
+                    ));
+                    match (row.via.map(|v| &v.name), &row.handler) {
+                        (Some(v), _) => format!("{task}, in {}", Self::code_cell(v)),
+                        (None, Some(h)) => format!("{task}, in {}", Self::code_cell(h)),
+                        (None, None) => task,
+                    }
+                }
                 (Some(k), _) => {
                     let wildcard = Self::code_cell(&format!(
                         "wildcard {}",
@@ -1202,6 +1224,29 @@ impl MarkdownFormatter {
             .join("/")
     }
 
+    /// The line a substring match prints (9.0 T105b): the target names no topic and no Celery
+    /// queue, so the rows are on the topics whose key merely contains it. `None` for an exact
+    /// match. Shared by `analyze_impact` and `trace_flow`.
+    pub fn contains_only_note(target: &str, keys: &[mesh_core::CompactStr]) -> Option<String> {
+        if keys.is_empty() {
+            return None;
+        }
+        let shown: Vec<String> = keys
+            .iter()
+            .take(3)
+            .map(|k| format!("`{}`", crate::flow_graph::shown_topic_text(k)))
+            .collect();
+        let more = match keys.len().saturating_sub(3) {
+            0 => String::new(),
+            n => format!(", +{n} more"),
+        };
+        Some(format!(
+            "\n**No topic or Celery queue is named `{}`**: the rows below are on topics whose name contains it ({}{more}). Query one by its full name.\n",
+            crate::flow_graph::shown_topic_text(target),
+            shown.join(", ")
+        ))
+    }
+
     /// An inline-code table cell: `|` escaped, line breaks flattened, and a
     /// backtick fence longer than any run inside the text.
     fn code_cell(text: &str) -> String {
@@ -1304,6 +1349,8 @@ mod tests {
             event_only_in_tests: false,
             hidden_rows: 0,
             wildcard_cut: false,
+            queue_routes: false,
+            contains_only: Vec::new(),
             rows: nodes
                 .iter()
                 .map(|n| mesh_core::ImpactRow {
@@ -1319,6 +1366,7 @@ mod tests {
                     broker: None,
                     channel_named: false,
                     via_key: None,
+                    queue_task: None,
                     handler: None,
                 })
                 .collect(),
@@ -1702,6 +1750,8 @@ mod tests {
             call_linked_producers: Vec::new(),
             via_keys: Default::default(),
             wildcard_cut: false,
+            queue_tasks: Default::default(),
+            contains_only: Vec::new(),
             files_scanned: 1248,
         };
         let out = MarkdownFormatter::format_impact_flow(&empty_flow);

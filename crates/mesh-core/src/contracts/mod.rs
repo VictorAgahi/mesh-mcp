@@ -223,6 +223,12 @@ pub const CONST_VALUE_PREFIX: char = '$';
 /// prefixed with `?`, a missing service is empty). Resolved against [`CONST_VALUE_PREFIX`]
 /// records when the graph is reconciled. Never becomes an edge by itself.
 pub const HANDLER_REF_PREFIX: char = '@';
+/// Not a call: a Celery queue route (9.0 T105b), `&<queue>=<task topic>`, on the node of a task
+/// decorator (`@app.task(queue="Q")`: Q carries the task) or of one send
+/// (`t.apply_async(queue="Q")`: Q carries this send). Read at query time only, as an alias of
+/// the queue name: the queue is no topic, so no edge or registry pair joins its sites (a hub
+/// would chain every producer on Q to every consumer on Q). Never becomes an edge by itself.
+pub const CELERY_QUEUE_PREFIX: char = '&';
 
 /// A parsed [`HANDLER_REF_PREFIX`] record.
 struct HandlerRef<'a> {
@@ -382,6 +388,13 @@ pub struct ImpactFlow<'g> {
     /// A wildcard target matched more concrete producers than [`MAX_WILDCARD_PRODUCERS`]: the rest
     /// are not listed.
     pub wildcard_cut: bool,
+    /// Sites listed because a Celery queue route carries them (9.0 T105b), each with the task it
+    /// carries: a task routed to the target queue by its decorator, a send routed there by
+    /// `queue=`. A site registered on the target itself is not in the map.
+    pub queue_tasks: BTreeMap<NodeId, CompactStr>,
+    /// The target named no topic and no Celery queue, so the rows are on the topics whose key
+    /// merely contains it (sorted keys; empty for an exact or wildcard match).
+    pub contains_only: Vec<CompactStr>,
     /// Number of source files in the index searched during this flow trace.
     pub files_scanned: usize,
 }
@@ -464,6 +477,9 @@ pub struct ImpactRow<'g> {
     /// The wildcard the row is linked through (9.0 T19): the subscription that covers a concrete
     /// target, or the concrete subject a wildcard target covers. `None` for a direct match.
     pub via_key: Option<CompactStr>,
+    /// The task a Celery queue route links the row to (9.0 T105b): `ovens` lists the producers
+    /// of the tasks the queue carries, and says which task each is. `None` for a direct match.
+    pub queue_task: Option<CompactStr>,
     /// A consumer row's handler (`Class.method`): the callable its site is attached to, or,
     /// when that handler reaches no publish and was not kept, the one the file's facts say
     /// holds the site. `None` at module level or on a class-level decorator.
@@ -506,6 +522,10 @@ pub struct ImpactMatrix<'g> {
     pub hidden_rows: usize,
     /// See [`ImpactFlow::wildcard_cut`].
     pub wildcard_cut: bool,
+    /// The rows come in part from Celery queue routes (see [`ImpactFlow::queue_tasks`]).
+    pub queue_routes: bool,
+    /// See [`ImpactFlow::contains_only`].
+    pub contains_only: Vec<CompactStr>,
 }
 
 /// In-memory graph of polyglot architecture contracts and dependencies.

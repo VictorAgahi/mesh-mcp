@@ -1,6 +1,19 @@
 use super::resolve::contains_ignore_ascii_case;
 use super::*;
 
+/// The sites a Celery queue carries, each with its task key (see [`ContractGraph::queue_routes`]).
+#[derive(Default)]
+pub(super) struct QueueRoutes {
+    pub producers: Vec<(NodeId, CompactStr)>,
+    pub consumers: Vec<(NodeId, CompactStr)>,
+}
+
+impl QueueRoutes {
+    pub(super) fn is_empty(&self) -> bool {
+        self.producers.is_empty() && self.consumers.is_empty()
+    }
+}
+
 /// Whether a wildcard subject names something besides its wildcards (`payments.*` does, `*` and
 /// `>` do not): a pattern of wildcards alone covers every subject and so proves nothing about one.
 fn has_literal_token(key: &str) -> bool {
@@ -746,8 +759,14 @@ impl ContractGraph {
         // A topic whose key *is* the target wins over topics merely containing
         // it: `EVENT_CREATED` must not pull in `WS_EVENT_CREATED_FEEDBACK`.
         // Substring matching remains the fallback when no key is exact.
+        let routes = if broker_filter.is_none() {
+            self.queue_routes(&norm_target)
+        } else {
+            QueueRoutes::default()
+        };
         let exact = self.topic_producers.contains_key(norm_target.as_str())
-            || self.topic_consumers.contains_key(norm_target.as_str());
+            || self.topic_consumers.contains_key(norm_target.as_str())
+            || !routes.is_empty();
         let key_matches = |key: &str| {
             if exact {
                 key == norm_target
@@ -755,6 +774,18 @@ impl ContractGraph {
                 key.contains(norm_target.as_str())
             }
         };
+        let mut contains_only: Vec<CompactStr> = if exact {
+            Vec::new()
+        } else {
+            self.topic_producers
+                .keys()
+                .chain(self.topic_consumers.keys())
+                .filter(|k| k.contains(norm_target.as_str()))
+                .cloned()
+                .collect()
+        };
+        contains_only.sort();
+        contains_only.dedup();
         let mut upstream_producers = Vec::new();
         let mut topics = Vec::new();
         let mut downstream_consumers = Vec::new();
@@ -794,6 +825,23 @@ impl ContractGraph {
                         })
                         .filter_map(|id| self.nodes.get(id)),
                 );
+            }
+        }
+
+        // A Celery queue is no topic: the sites its routes carry join the lists here, each told
+        // by the task it carries, and never reach a registry pair or an edge.
+        let mut queue_tasks = BTreeMap::new();
+        for (sites, listed) in [
+            (&routes.producers, &mut upstream_producers),
+            (&routes.consumers, &mut downstream_consumers),
+        ] {
+            for (id, task) in sites {
+                if let Some(node) = self.nodes.get(id) {
+                    if !listed.iter().any(|n| n.id == *id) {
+                        listed.push(node);
+                        queue_tasks.insert(*id, task.clone());
+                    }
+                }
             }
         }
 
@@ -873,8 +921,73 @@ impl ContractGraph {
             call_linked_producers: Vec::new(),
             via_keys,
             wildcard_cut,
+            queue_tasks,
+            contains_only,
             files_scanned: self.file_to_nodes.len(),
         }
+    }
+
+    /// The Celery queue routes of `key` (see [`CELERY_QUEUE_PREFIX`]). A record on a consumer of
+    /// its task is a decorator route: the queue carries the task, so it lists that consumer and
+    /// the task's producers but the sends that route themselves elsewhere (a send's own `queue=`
+    /// wins over the decorator's). A record on a producer of its task is a send route: it lists
+    /// that send and every consumer of the task. A record on neither (an app never proved) is
+    /// ignored. Sorted by task, then node; a node is listed once.
+    pub(super) fn queue_routes(&self, key: &str) -> QueueRoutes {
+        // (node, queue key, task key) of every record, then the queue a send names itself.
+        let records: Vec<(NodeId, String, String)> = self
+            .rpc_calls
+            .iter()
+            .filter_map(|(id, r)| {
+                let (queue, task) = r.strip_prefix(CELERY_QUEUE_PREFIX)?.split_once('=')?;
+                Some((*id, normalize_topic_key(queue), normalize_topic_key(task)))
+            })
+            .collect();
+        if !records.iter().any(|(_, q, _)| q == key) {
+            return QueueRoutes::default();
+        }
+        let on = |map: &HashMap<CompactStr, Vec<NodeId>>, task: &str, id: NodeId| {
+            map.get(task).is_some_and(|ids| ids.contains(&id))
+        };
+        let mut routes = QueueRoutes::default();
+        let mut mine: Vec<&(NodeId, String, String)> =
+            records.iter().filter(|(_, q, _)| q == key).collect();
+        mine.sort_by(|a, b| (&a.2, a.0).cmp(&(&b.2, b.0)));
+        for (id, _, task) in mine {
+            let task_key = CompactStr::new(task);
+            if on(&self.topic_consumers, task, *id) {
+                routes.consumers.push((*id, task_key.clone()));
+                for p in self
+                    .topic_producers
+                    .get(task.as_str())
+                    .into_iter()
+                    .flatten()
+                {
+                    let elsewhere = records
+                        .iter()
+                        .any(|(n, q, t)| n == p && t == task && q != key);
+                    if !elsewhere {
+                        routes.producers.push((*p, task_key.clone()));
+                    }
+                }
+            }
+            if on(&self.topic_producers, task, *id) {
+                routes.producers.push((*id, task_key.clone()));
+                for c in self
+                    .topic_consumers
+                    .get(task.as_str())
+                    .into_iter()
+                    .flatten()
+                {
+                    routes.consumers.push((*c, task_key.clone()));
+                }
+            }
+        }
+        for sites in [&mut routes.producers, &mut routes.consumers] {
+            let mut seen = HashSet::new();
+            sites.retain(|(id, _)| seen.insert(*id));
+        }
+        routes
     }
 
     /// The wildcard side of a subject (9.0 T19). A concrete `norm_target` (`kitchen.accepted`) is
@@ -1296,6 +1409,7 @@ impl ContractGraph {
                 broker: None,
                 channel_named: false,
                 via_key: None,
+                queue_task: None,
                 handler: None,
             });
         }
@@ -1409,7 +1523,12 @@ impl ContractGraph {
                     &site_masks,
                 );
                 let via_key = flow.via_keys.get(&node.id).cloned();
-                let mut confidence = self.async_match_confidence(node, &target_lc);
+                let queue_task = flow.queue_tasks.get(&node.id).cloned();
+                // A site a queue route carries is registered on its TASK, not on the queue.
+                let mut confidence = match &queue_task {
+                    Some(task) => self.async_match_confidence(node, &task.to_lowercase()),
+                    None => self.async_match_confidence(node, &target_lc),
+                };
                 if via_key.is_some() {
                     // Linked by pattern, not by registration on the target.
                     confidence = Self::weakest(confidence, EdgeConfidence::Heuristic);
@@ -1423,6 +1542,7 @@ impl ContractGraph {
                     broker,
                     channel_named: broker.is_some() && self.named_after_channel(node),
                     via_key,
+                    queue_task,
                     handler,
                 });
             }
@@ -1489,6 +1609,8 @@ impl ContractGraph {
             event_only_in_tests,
             hidden_rows,
             wildcard_cut: flow.wildcard_cut,
+            queue_routes: !flow.queue_tasks.is_empty(),
+            contains_only: flow.contains_only.clone(),
         }
     }
 

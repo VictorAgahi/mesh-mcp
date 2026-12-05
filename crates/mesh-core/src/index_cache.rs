@@ -187,7 +187,8 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// v57: a Python producer (`.delay` / `.apply_async` on a Celery task, a Kafka-shaped `produce` / `send`) sits on its own node at the line of the method token, named after its topic (`Queue` for Celery, `EventStream` otherwise), instead of on the enclosing function (ticket T104c); `CelerySite` gained `line`.
 /// v58: Django signals (ticket T104d): a `@receiver(sig)` function consumes `sig`, `X.send(sender=..)` produces it and `X.connect(h)` is a consumer site at the `connect` token, all `Broker::InProc`; `CallFacts` gained `entry_refs` (the handler `h` an entry site is anchored on). Files with no `django` import are unchanged.
 /// v59: a Celery canvas signature (`x.s(..)`, `x.si(..)`, `x.signature(..)`) is a producer of task `x` at its own method token, wherever it sits (chain, group, `|`, `link=`, a return); `x.s(..).delay()` stays one site (ticket T105a).
-const SCHEMA_VERSION: u8 = 59;
+/// v60: a Celery task decorator `queue="Q"` and a send `apply_async(queue="Q")` / `.set(queue="Q")` / `.signature(.., queue="Q")` record a `&Q=<task>` route in `rpc_calls`, read at query time only; `x.s(..).set(..)` is looked through as a wrapper; `CelerySite` gained `queue` (ticket T105b-1).
+const SCHEMA_VERSION: u8 = 60;
 
 /// How long a cache statement waits for another connection's lock (other processes of the
 /// same workspace share the database) before failing with `SQLITE_BUSY`.

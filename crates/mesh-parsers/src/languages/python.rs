@@ -79,6 +79,58 @@ pub(crate) struct CallSite {
     pub queue: bool,
     /// A Django `signal.send(sender=..)`: an in-process site, not a stream.
     pub signal: bool,
+    /// The queue a literal `queue=` routes this send to (9.0 T105b), see [`send_queue`].
+    pub queue_name: Option<CompactStr>,
+}
+
+/// The `rpc_calls` record of a Celery queue route ([`mesh_core::CELERY_QUEUE_PREFIX`]).
+pub(crate) fn queue_record(queue: &str, task: &str) -> CompactStr {
+    CompactStr::new(format!("{}{queue}={task}", mesh_core::CELERY_QUEUE_PREFIX))
+}
+
+/// A `queue=` value worth a route record: a name that is no credential-shaped literal and holds
+/// neither separator of the record (`=`) nor of the `~` pattern form.
+fn usable_queue(queue: String) -> Option<CompactStr> {
+    (!queue.is_empty() && !queue.contains(['=', '~']) && !literal_is_credential(&queue))
+        .then(|| CompactStr::new(queue))
+}
+
+/// The queue a send routes to: `queue=` of its own `apply_async`, else the outermost literal
+/// `queue=` of a `.set(..)` / `.signature(..)` / `.subtask(..)` the send is chained on. A
+/// `.delay(queue=..)` and an `x.s(queue=..)` pass `queue` to the TASK, they route nothing.
+fn send_queue(call: Node, source: &[u8]) -> Option<CompactStr> {
+    let func = call.child_by_field_name("function")?;
+    let method = func
+        .child_by_field_name("attribute")?
+        .utf8_text(source)
+        .ok()?;
+    if method == "apply_async" {
+        if let Some(queue) = call
+            .child_by_field_name("arguments")
+            .and_then(|a| PythonExtractor::keyword_literal(a, source, "queue"))
+        {
+            return usable_queue(queue);
+        }
+    }
+    let mut obj = func.child_by_field_name("object")?;
+    while obj.kind() == "call" {
+        let f = obj.child_by_field_name("function")?;
+        let wrapper = f.child_by_field_name("attribute")?.utf8_text(source).ok()?;
+        match wrapper {
+            "set" | "signature" | "subtask" => {
+                if let Some(queue) = obj
+                    .child_by_field_name("arguments")
+                    .and_then(|a| PythonExtractor::keyword_literal(a, source, "queue"))
+                {
+                    return usable_queue(queue);
+                }
+            }
+            "s" | "si" => {}
+            _ => return None,
+        }
+        obj = f.child_by_field_name("object")?;
+    }
+    None
 }
 
 /// The node of a producer call, named after its topic as `py_brokers::apply` and the TypeScript
@@ -151,6 +203,12 @@ pub(crate) fn apply_call_sites(sites: Vec<CallSite>, out: &mut FileIndex) {
         };
         out.nodes.push(node);
         out.producers[site.producer].0 = out.nodes.len() - 1;
+        if let (Some(queue), Some((_, topic))) =
+            (&site.queue_name, out.producers.get(site.producer))
+        {
+            let record = queue_record(queue, topic);
+            out.rpc_calls.push((out.nodes.len() - 1, record));
+        }
         if site.signal {
             out.node_brokers.push((out.nodes.len() - 1, Broker::InProc));
         }
@@ -523,6 +581,7 @@ impl PythonExtractor {
                 let mut kind = NodeKind::ServiceClass;
                 let mut celery_task_name: Option<String> = None;
                 let mut pending_task = None;
+                let mut task_queue: Option<CompactStr> = None;
                 let mut route: Option<(String, String)> = None;
                 let mut decorators: Vec<Node> = Vec::new();
                 // Check decorators (supporting multiple stacked decorators, e.g. @app.get + @login_required)
@@ -533,10 +592,14 @@ impl PythonExtractor {
                             kind = NodeKind::Queue;
                             celery_task_name = Self::celery_task_name_override(dec_node, source)
                                 .or_else(|| Some(func_name.to_string()));
+                            task_queue = Self::decorator_keyword_string(dec_node, source, "queue")
+                                .and_then(usable_queue);
                         } else if let Some(app) = celery.pending_app(dec_node, source) {
                             let task = Self::celery_task_name_override(dec_node, source)
                                 .unwrap_or_else(|| func_name.to_string());
                             pending_task = Some((app, task));
+                            task_queue = Self::decorator_keyword_string(dec_node, source, "queue")
+                                .and_then(usable_queue);
                         } else if (dec_text.contains("@app.")
                             || dec_text.contains("@router.")
                             || dec_text.contains("@api_router."))
@@ -616,6 +679,9 @@ impl PythonExtractor {
                     .then(|| format!("django receiver {}: {first_line}", receiver_sig.join(", ")));
                 let idx = nodes.len();
                 if let Some(task_name) = celery_task_name {
+                    if let Some(queue) = &task_queue {
+                        rpc_calls.push((idx, queue_record(queue, &task_name)));
+                    }
                     consumers.push((idx, CompactStr::new(task_name)));
                 } else if let Some((app, task)) = pending_task {
                     waiting.push(CelerySite {
@@ -625,6 +691,7 @@ impl PythonExtractor {
                         node: idx as u32,
                         line: 0,
                         topic: CompactStr::new(task),
+                        queue: task_queue,
                     });
                 }
 
@@ -698,16 +765,23 @@ impl PythonExtractor {
                         }
                     }
                     if let Some((line, queue)) = Self::method_token(node, source) {
+                        let queue_name = if queue {
+                            send_queue(node, source)
+                        } else {
+                            None
+                        };
                         tags.sites
                             .extend((p0..producers.len()).map(|producer| CallSite {
                                 producer,
                                 line,
                                 queue,
                                 signal,
+                                queue_name: queue_name.clone(),
                             }));
                         // A producer waiting on an imported app gets its node when it links.
                         for site in waiting[w0..].iter_mut().filter(|s| s.producer) {
                             site.line = line as u32;
+                            site.queue = queue_name.clone();
                         }
                     }
                     if let Some(Claim::Broker(b)) = claim {
@@ -969,16 +1043,28 @@ impl PythonExtractor {
 
     /// Is this call the receiver of a `.delay(..)` / `.apply_async(..)` call, which then owns the site?
     fn is_sent_here(call: Node, source: &[u8]) -> bool {
-        call.parent()
-            .filter(|p| p.kind() == "attribute")
-            .filter(|p| p.child_by_field_name("object").map(|o| o.id()) == Some(call.id()))
-            .filter(|p| {
-                p.child_by_field_name("attribute")
-                    .and_then(|a| a.utf8_text(source).ok())
-                    .is_some_and(|m| matches!(m, "delay" | "apply_async"))
-            })
-            .and_then(|p| p.parent())
-            .is_some_and(|g| g.kind() == "call")
+        // `x.s(..).set(..).apply_async()`: `set` hands the signature on (9.0 T105b).
+        let mut cur = call;
+        loop {
+            let Some(attr) = cur
+                .parent()
+                .filter(|p| p.kind() == "attribute")
+                .filter(|p| p.child_by_field_name("object").map(|o| o.id()) == Some(cur.id()))
+            else {
+                return false;
+            };
+            let Some(grand) = attr.parent().filter(|g| g.kind() == "call") else {
+                return false;
+            };
+            match attr
+                .child_by_field_name("attribute")
+                .and_then(|a| a.utf8_text(source).ok())
+            {
+                Some("delay" | "apply_async") => return true,
+                Some("set") => cur = grand,
+                _ => return false,
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1044,6 +1130,7 @@ impl PythonExtractor {
                                 node: enclosing as u32,
                                 line: 0,
                                 topic: CompactStr::new(task),
+                                queue: None,
                             }),
                             None => {}
                         }
@@ -1196,15 +1283,25 @@ impl PythonExtractor {
     /// is a plain string literal. `queue_name="q"`, a positional string or a `name` inside another
     /// argument's value are not it.
     fn celery_task_name_override(dec_node: Node, source: &[u8]) -> Option<String> {
+        Self::decorator_keyword_string(dec_node, source, "name")
+    }
+
+    /// The value of the `key=` KEYWORD argument of a decorator call when it is a plain string
+    /// literal (9.0 T105b: also the `queue=` of a task decorator).
+    fn decorator_keyword_string(dec_node: Node, source: &[u8], key: &str) -> Option<String> {
         let mut dc = dec_node.walk();
         let call = dec_node
             .named_children(&mut dc)
             .find(|c| c.kind() == "call")?;
-        let args = call.child_by_field_name("arguments")?;
+        Self::keyword_literal(call.child_by_field_name("arguments")?, source, key)
+    }
+
+    /// The plain string literal a `key=` keyword argument of `args` holds.
+    fn keyword_literal(args: Node, source: &[u8], key: &str) -> Option<String> {
         let mut cursor = args.walk();
         let value = args.named_children(&mut cursor).find_map(|arg| {
-            let key = arg.child_by_field_name("name")?;
-            (arg.kind() == "keyword_argument" && key.utf8_text(source) == Ok("name"))
+            let name = arg.child_by_field_name("name")?;
+            (arg.kind() == "keyword_argument" && name.utf8_text(source) == Ok(key))
                 .then(|| arg.child_by_field_name("value"))
                 .flatten()
         })?;

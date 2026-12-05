@@ -462,7 +462,10 @@ impl CeleryGate {
             let f = obj.child_by_field_name("function")?;
             let wrapper = compact(f.child_by_field_name("attribute")?, src);
             if f.kind() != "attribute"
-                || !matches!(wrapper.as_str(), "s" | "si" | "signature" | "subtask")
+                || !matches!(
+                    wrapper.as_str(),
+                    "s" | "si" | "signature" | "subtask" | "set"
+                )
                 || (wrapper == "signature" && self.signature_by_name(obj, src))
             {
                 return None;

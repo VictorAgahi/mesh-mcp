@@ -32,6 +32,10 @@ pub struct CelerySite {
     #[serde(default)]
     pub line: u32,
     pub topic: CompactStr,
+    /// The queue a literal `queue=` routes this task (decorator) or this send to (9.0 T105b):
+    /// `FileIndex::link_celery` records it once the site is a consumer / producer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<CompactStr>,
 }
 
 /// What a Python file tells about Celery apps before the other files are known.

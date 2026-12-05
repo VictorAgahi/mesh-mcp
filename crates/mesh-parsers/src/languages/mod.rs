@@ -476,9 +476,18 @@ impl FileIndex {
                     self.nodes.push(call);
                     self.nodes.len() - 1
                 };
+                // A send on the enclosing node (line 0) names no site of its own: no route.
+                if let (Some(queue), true) = (&site.queue, site.line != 0) {
+                    self.rpc_calls
+                        .push((at, python::queue_record(queue, &site.topic)));
+                }
                 self.producers.push((at, site.topic));
             } else {
                 node.kind = NodeKind::Queue;
+                if let Some(queue) = &site.queue {
+                    self.rpc_calls
+                        .push((at, python::queue_record(queue, &site.topic)));
+                }
                 self.consumers.push((at, site.topic));
             }
         }

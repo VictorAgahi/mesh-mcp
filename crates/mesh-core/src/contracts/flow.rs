@@ -255,6 +255,8 @@ pub struct FlowTrace<'g> {
     pub capped: bool,
     /// Entry sites left out past `fan_out`.
     pub entries_more: usize,
+    /// See [`ImpactFlow::contains_only`]: the target is no topic nor Celery queue.
+    pub contains_only: Vec<CompactStr>,
 }
 
 impl FlowTrace<'_> {
@@ -394,6 +396,7 @@ impl ContractGraph {
     ) -> FlowTrace<'_> {
         let mut entry = entry;
         let mut matched = None;
+        let mut contains_only = Vec::new();
         if let FlowEntry::Auto(t) | FlowEntry::Topic(t) = entry {
             let flow = self.analyze_impact(t);
             let any = !(flow.topics.is_empty()
@@ -408,6 +411,7 @@ impl ContractGraph {
                 };
             } else {
                 entry = FlowEntry::Topic(t);
+                contains_only = flow.contains_only.clone();
                 matched = Some(flow);
             }
         }
@@ -472,6 +476,7 @@ impl ContractGraph {
         );
         trace.target = CompactStr::new(target);
         trace.entry_kind = kind;
+        trace.contains_only = contains_only;
         trace
     }
 
@@ -654,6 +659,15 @@ impl ContractGraph {
         direction: FlowDirection,
         given: &CompactStr,
     ) -> CompactStr {
+        // A site on `given` only as a Celery queue route (9.0 T105b) reads `task (queue given)`.
+        let routes = self.queue_routes(given);
+        let carried = match direction {
+            FlowDirection::Forward => &routes.consumers,
+            FlowDirection::Reverse => &routes.producers,
+        };
+        if let Some((_, task)) = carried.iter().find(|(id, _)| *id == site) {
+            return CompactStr::new(format!("{task} (queue {given})"));
+        }
         let (map, concrete_target) = match direction {
             FlowDirection::Forward => (&self.topic_consumers, !is_subject_pattern(given)),
             FlowDirection::Reverse => (&self.topic_producers, is_subject_pattern(given)),
@@ -1537,6 +1551,7 @@ impl ContractGraph {
             hidden,
             capped,
             entries_more,
+            contains_only: Vec::new(),
         }
     }
 
