@@ -349,7 +349,10 @@ fn the_other_names_and_the_conf_form_are_read_a_wrong_name_is_not() {
 #[test]
 fn a_non_literal_dict_or_a_credential_shaped_queue_or_pattern_records_nothing() {
     let canary = ["amqp://svc", ":pw9@broker"].concat();
+    // Made only of name characters, so only the credential check refuses it.
+    let token = ["ghp", "_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"].concat();
     for code in [
+        format!("CELERY_TASK_ROUTES = {{'{token}': {{'queue': 'q'}}}}\n"),
         "CELERY_TASK_ROUTES = build()\n".to_string(),
         "CELERY_TASK_ROUTES = dict(a={'queue': 'q'})\n".to_string(),
         "CELERY_TASK_ROUTES = ROUTES\nROUTES = {'a.*': {'queue': 'q'}}\n".to_string(),
