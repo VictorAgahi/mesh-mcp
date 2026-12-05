@@ -185,7 +185,8 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// v55: Django and DRF view methods and `@api_view` functions are `HttpEndpoint` entries named `Class.method`, signature `django-view VERB Name` (ticket T104a); files with no `rest_framework` / `django.views` import are unchanged.
 /// v56: Python `Cls().m()` and `x = Cls(); x.m()` call sites carry `CallReceiver::Constructed` / `ConstructedLocal` (ticket 104b).
 /// v57: a Python producer (`.delay` / `.apply_async` on a Celery task, a Kafka-shaped `produce` / `send`) sits on its own node at the line of the method token, named after its topic (`Queue` for Celery, `EventStream` otherwise), instead of on the enclosing function (ticket T104c); `CelerySite` gained `line`.
-const SCHEMA_VERSION: u8 = 57;
+/// v58: Django signals (ticket T104d): a `@receiver(sig)` function consumes `sig`, `X.send(sender=..)` produces it and `X.connect(h)` is a consumer site at the `connect` token, all `Broker::InProc`; `CallFacts` gained `entry_refs` (the handler `h` an entry site is anchored on). Files with no `django` import are unchanged.
+const SCHEMA_VERSION: u8 = 58;
 
 /// How long a cache statement waits for another connection's lock (other processes of the
 /// same workspace share the database) before failing with `SQLITE_BUSY`.

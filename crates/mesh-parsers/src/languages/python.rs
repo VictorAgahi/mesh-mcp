@@ -1,6 +1,7 @@
 use super::py_brokers::{self, Claim};
 use super::py_calls::bind_locals;
 use super::py_celery::CeleryGate;
+use super::py_signals;
 use super::py_views::DjangoViews;
 use super::FileIndex;
 use mesh_core::member_consts::{
@@ -61,6 +62,9 @@ pub struct PythonRelations {
     /// The producers that sit on a call, each with the line of its `delay` / `apply_async` /
     /// `produce` token (9.0 T104c); see [`apply_call_sites`].
     pub(crate) call_sites: Vec<CallSite>,
+    /// `(index into consumers, row of the connect token)` of each `signal.connect(handler)`
+    /// (9.0 T104d); see [`apply_signal_consumers`].
+    pub(crate) connects: Vec<(usize, usize)>,
 }
 
 /// A producer call: the node it is attributed to moves from the enclosing function (whose def
@@ -73,6 +77,8 @@ pub(crate) struct CallSite {
     pub line: usize,
     /// `delay` / `apply_async` (a Celery queue) rather than a stream `produce` / `send`.
     pub queue: bool,
+    /// A Django `signal.send(sender=..)`: an in-process site, not a stream.
+    pub signal: bool,
 }
 
 /// The node of a producer call, named after its topic as `py_brokers::apply` and the TypeScript
@@ -82,6 +88,26 @@ pub(crate) fn call_site_node(
     topic: CompactStr,
     line: usize,
     queue: bool,
+) -> ContractNode {
+    site_node(
+        template,
+        topic,
+        line,
+        queue,
+        if queue {
+            "python celery producer call"
+        } else {
+            "python stream producer call"
+        },
+    )
+}
+
+fn site_node(
+    template: &ContractNode,
+    topic: CompactStr,
+    line: usize,
+    queue: bool,
+    signature: &str,
 ) -> ContractNode {
     ContractNode {
         id: 0,
@@ -96,11 +122,7 @@ pub(crate) fn call_site_node(
         line_end: line,
         package: template.package.clone(),
         repo_id: template.repo_id,
-        signature: Some(CompactStr::new(if queue {
-            "python celery producer call"
-        } else {
-            "python stream producer call"
-        })),
+        signature: Some(CompactStr::new(signature)),
         docstring: None,
     }
 }
@@ -116,9 +138,46 @@ pub(crate) fn apply_call_sites(sites: Vec<CallSite>, out: &mut FileIndex) {
         let Some((_, topic)) = out.producers.get(site.producer) else {
             continue;
         };
-        let node = call_site_node(&template, topic.clone(), site.line, site.queue);
+        let node = if site.signal {
+            site_node(
+                &template,
+                topic.clone(),
+                site.line,
+                false,
+                "django signal send",
+            )
+        } else {
+            call_site_node(&template, topic.clone(), site.line, site.queue)
+        };
         out.nodes.push(node);
         out.producers[site.producer].0 = out.nodes.len() - 1;
+        if site.signal {
+            out.node_brokers.push((out.nodes.len() - 1, Broker::InProc));
+        }
+    }
+}
+
+/// Registers the node of each `signal.connect(handler)` in `out`: a consumer site named after the
+/// signal at the line of the `connect` token, the in-process site `CallFacts::entry_refs` anchors
+/// on the handler. The function that registers it keeps no consumer.
+pub(crate) fn apply_signal_consumers(sites: &[(usize, usize)], out: &mut FileIndex) {
+    let Some(template) = out.nodes.first().cloned() else {
+        return;
+    };
+    for &(consumer, line) in sites {
+        let Some((_, topic)) = out.consumers.get(consumer) else {
+            continue;
+        };
+        let node = site_node(
+            &template,
+            topic.clone(),
+            line,
+            false,
+            "django signal connect",
+        );
+        out.nodes.push(node);
+        out.consumers[consumer].0 = out.nodes.len() - 1;
+        out.node_brokers.push((out.nodes.len() - 1, Broker::InProc));
     }
 }
 
@@ -303,6 +362,7 @@ impl PythonExtractor {
         let brokers = py_brokers::scan(tree, content);
         let celery = CeleryGate::scan(tree, source_bytes);
         let django = DjangoViews::scan(tree, source_bytes);
+        let signals = py_signals::Signals::scan(tree, source_bytes);
         let mut tags = BrokerTags::default();
         Self::visit_node(
             root,
@@ -321,7 +381,9 @@ impl PythonExtractor {
             &brokers,
             &celery,
             &django,
+            &signals,
             &mut tags,
+            &mut relations.connects,
             &mut relations.celery.sites,
             &Scope {
                 names: HashMap::new(),
@@ -377,7 +439,9 @@ impl PythonExtractor {
         brokers: &py_brokers::Scan,
         celery: &CeleryGate,
         django: &DjangoViews,
+        signals: &py_signals::Signals,
         tags: &mut BrokerTags,
+        connects: &mut Vec<(usize, usize)>,
         waiting: &mut Vec<CelerySite>,
         locals: &Scope,
         depth: usize,
@@ -524,6 +588,32 @@ impl PythonExtractor {
                     }
                 }
 
+                // `@receiver(sig, sender=M)`: a consumer of `sig` on this function. A decorator
+                // met twice (the parent's children and the previous siblings) counts once.
+                let mut receiver_sig: Vec<String> = Vec::new();
+                if signals.django() {
+                    let mut seen: Vec<usize> = Vec::new();
+                    for dec in &decorators {
+                        if seen.contains(&dec.start_byte()) {
+                            continue;
+                        }
+                        seen.push(dec.start_byte());
+                        for r in py_signals::receivers(*dec, source) {
+                            tags.consumers.push((consumers.len(), Broker::InProc));
+                            consumers.push((nodes.len(), CompactStr::new(&r.topic)));
+                            // The signature is source text the credential gate does not rewrite:
+                            // a credential-shaped signal name stays out of it (the topic is refused).
+                            if !literal_is_credential(&r.topic) {
+                                receiver_sig.push(match r.sender {
+                                    Some(s) => format!("{} sender={s}", r.topic),
+                                    None => r.topic,
+                                });
+                            }
+                        }
+                    }
+                }
+                let signal_sig = (!receiver_sig.is_empty())
+                    .then(|| format!("django receiver {}: {first_line}", receiver_sig.join(", ")));
                 let idx = nodes.len();
                 if let Some(task_name) = celery_task_name {
                     consumers.push((idx, CompactStr::new(task_name)));
@@ -559,7 +649,7 @@ impl PythonExtractor {
                     package: package_name.clone(),
                     repo_id,
                     signature: Some(CompactStr::new(
-                        route_sig.or(view_sig).unwrap_or(first_line),
+                        route_sig.or(view_sig).or(signal_sig).unwrap_or(first_line),
                     )),
                     docstring: None,
                 });
@@ -569,12 +659,15 @@ impl PythonExtractor {
             }
             "call" => {
                 let idx = enclosing.unwrap_or(0);
-                if !nodes.is_empty() {
+                {
                     let claim = brokers.claim(node);
                     let (p0, c0, w0) = (producers.len(), consumers.len(), waiting.len());
                     // A call `py_brokers` reads (another broker) or knows is no producer (a
-                    // class of this file) is not the shape-based Kafka reader's.
-                    if matches!(claim, None | Some(Claim::Broker(Broker::Kafka))) {
+                    // class of this file) is not the shape-based Kafka reader's. With no node yet
+                    // the call has none to attach to; a signal site does not need one.
+                    if !nodes.is_empty()
+                        && matches!(claim, None | Some(Claim::Broker(Broker::Kafka)))
+                    {
                         Self::detect_event_call(
                             node,
                             source,
@@ -589,12 +682,28 @@ impl PythonExtractor {
                             claim.is_some(),
                         );
                     }
+                    // A Django signal: `X.send(sender=..)` produces, `X.connect(h)` consumes.
+                    let mut signal = false;
+                    if claim.is_none() && producers.len() == p0 {
+                        if let Some(topic) = py_signals::send_call(node, source, signals) {
+                            signal = true;
+                            tags.producers.push((producers.len(), Broker::InProc));
+                            producers.push((idx, CompactStr::new(topic)));
+                        } else if let Some(connect) =
+                            py_signals::connect_call(node, source, signals)
+                        {
+                            tags.consumers.push((consumers.len(), Broker::InProc));
+                            connects.push((consumers.len(), connect.line));
+                            consumers.push((idx, CompactStr::new(connect.topic)));
+                        }
+                    }
                     if let Some((line, queue)) = Self::method_token(node, source) {
                         tags.sites
                             .extend((p0..producers.len()).map(|producer| CallSite {
                                 producer,
                                 line,
                                 queue,
+                                signal,
                             }));
                         // A producer waiting on an imported app gets its node when it links.
                         for site in waiting[w0..].iter_mut().filter(|s| s.producer) {
@@ -646,7 +755,9 @@ impl PythonExtractor {
                 brokers,
                 celery,
                 django,
+                signals,
                 tags,
+                connects,
                 waiting,
                 child_locals,
                 depth + 1,

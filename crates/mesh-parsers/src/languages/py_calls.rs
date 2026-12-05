@@ -22,8 +22,9 @@
 use super::call_support::{
     collect_sites, collect_sites_with_args, is_ident, prune_unused, read_call_args, Shadows,
 };
+use super::py_signals;
 use super::ts_calls::{text, walk, Builder, MAX_DECLS_PER_FILE};
-use mesh_core::{ArgGate, CallFacts, CallReceiver, CompactStr, TypeFact, TypeFactKind};
+use mesh_core::{ArgGate, CallFacts, CallReceiver, CompactStr, EntryRef, TypeFact, TypeFactKind};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Tree};
 
@@ -538,6 +539,68 @@ pub fn extract(tree: &Tree, source: &[u8], receivers: &[String], gate: &ArgGate)
             )
         },
     );
+
+    // `signal.connect(handler)` (Django): the entry site the registration makes is anchored on
+    // `handler`, not on the function that registers it. Every such registration is recorded, one
+    // that names nothing as `ArgOnly`: the site is then anchored on nothing, never on `ready()`.
+    // shortcut: a handler name rebound locally, and `self.method` handlers, are not followed.
+    let signals = py_signals::Signals::scan(tree, source);
+    if signals.django() {
+        let mut capped = false;
+        let mut refs = Vec::new();
+        walk(root, &mut |node| {
+            if node.kind() != "call" {
+                return;
+            }
+            let Some(c) = py_signals::connect_call(node, source, &signals) else {
+                return;
+            };
+            let name = |n: Node| text(n, source).map(CompactStr::new);
+            let (callee, receiver) = match c.handler.kind() {
+                "identifier" => {
+                    let n = text(c.handler, source).unwrap_or_default();
+                    if functions.contains(n) {
+                        (CompactStr::new(n), CallReceiver::ImportedSymbol)
+                    } else if free.contains(n) {
+                        (CompactStr::new(n), CallReceiver::SameModule)
+                    } else {
+                        (CompactStr::new(n), CallReceiver::ArgOnly)
+                    }
+                }
+                "attribute" => {
+                    let callee = c
+                        .handler
+                        .child_by_field_name("attribute")
+                        .and_then(name)
+                        .unwrap_or_default();
+                    let module = c
+                        .handler
+                        .child_by_field_name("object")
+                        .filter(|o| o.kind() == "identifier")
+                        .and_then(|o| text(o, source))
+                        .filter(|m| modules.contains(*m));
+                    match module {
+                        Some(m) => (callee, CallReceiver::Namespace(CompactStr::new(m))),
+                        None => (callee, CallReceiver::ArgOnly),
+                    }
+                }
+                _ => (CompactStr::default(), CallReceiver::ArgOnly),
+            };
+            Builder::push_capped(
+                &mut refs,
+                EntryRef {
+                    line: c.line as u32,
+                    topic: CompactStr::new(&c.topic),
+                    callee,
+                    receiver,
+                },
+                MAX_DECLS_PER_FILE,
+                &mut capped,
+            );
+        });
+        b.facts.entry_refs = refs;
+        b.facts.capped |= capped;
+    }
 
     prune_unused(&mut b);
     b.facts.shrink_to_fit();
