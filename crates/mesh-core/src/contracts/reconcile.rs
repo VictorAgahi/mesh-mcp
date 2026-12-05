@@ -657,6 +657,7 @@ impl ContractGraph {
             CLIENT_FIELD_BINDING_PREFIX,
             CONST_VALUE_PREFIX,
             HANDLER_REF_PREFIX,
+            CELERY_QUEUE_PREFIX,
         ])
     }
 

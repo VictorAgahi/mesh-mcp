@@ -151,6 +151,60 @@ def go(name):
     assert_eq!(producers(code), vec![q("run", 13)]);
 }
 
+// lines: 1-2 imports, 4 def, 5 the sent signature, 6 a signature of its own
+#[test]
+fn a_task_defined_in_a_celery_named_module_keeps_its_signature() {
+    let code = "from proj.celery import debug_task
+from myapp.celery import tasks
+
+def go():
+    debug_task.signature((1,)).delay()
+    tasks.run.signature((1,))
+";
+    assert_eq!(producers(code), vec![q("debug_task", 5), q("run", 6)]);
+}
+
+// lines: 1-3 imports, 5 def, 6 and 7 apps (no producer), 8 a task of a celery module, 9 a task
+// of another module, 10 a task named `app`
+#[test]
+fn an_app_is_told_by_its_name_and_its_module_together() {
+    let code = "from proj.celery import celery_app, app, job
+from proj.tasks import cleanup_celery_results, app as tasks_app
+from farm.tasks import run
+
+def go(name):
+    celery_app.signature(name)
+    app.signature(name)
+    job.signature((1,))
+    cleanup_celery_results.signature((2,))
+    tasks_app.signature((3,))
+    run.signature((4,))
+";
+    assert_eq!(
+        producers(code),
+        vec![
+            q("job", 8),
+            q("cleanup_celery_results", 9),
+            q("tasks_app", 10),
+            q("run", 11)
+        ]
+    );
+}
+
+#[test]
+fn a_task_named_app_or_with_a_celery_word_keeps_its_signature() {
+    let code = "from proj.tasks import cleanup_celery_results, app
+
+def go():
+    cleanup_celery_results.signature((1,)).delay()
+    app.signature((2,)).delay()
+";
+    assert_eq!(
+        producers(code),
+        vec![q("cleanup_celery_results", 4), q("app", 5)]
+    );
+}
+
 #[test]
 fn a_signature_on_a_task_of_an_unnamed_app_waits_for_the_cross_file_join() {
     // `app` comes from a module with neither `celery` nor `tasks`: decided across files, so the

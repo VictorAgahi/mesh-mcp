@@ -31,7 +31,7 @@
 //! producer of `x` at its own method token, wherever it sits (an argument of `chain` / `group` /
 //! `chord`, an operand of `|`, `link=`, a return, an assignment); a signature sent on the spot
 //! (`x.s(..).delay()`) is the one site of the `delay`. Not read: `x.signature("name")` with a
-//! string literal first argument, an app imported from a `celery` module or `current_app`
+//! string literal first argument, an app (`import celery`, `current_app`, an `app` or `*celery*` name from a celery module)
 //! (`app.signature(name)`), and `send_task("name")`. Known limit: `.signature(..)` on any other
 //! imported object (`signer.signature(v)`) reads as a producer, like `.delay`, with a higher
 //! collision risk.
@@ -431,22 +431,28 @@ impl CeleryGate {
                 .is_some_and(|o| self.is_app(o, src))
     }
 
-    /// Is `object` a Celery app another file or the library provides: rooted at a name imported
-    /// from a module named `celery` (`import celery`, `from proj.celery import app`) or at
-    /// `current_app`? Its `.signature("name")` builds a signature by task name, which is no task
-    /// `x.signature(..)`. shortcut: an app imported from a module with another name
-    /// (`from proj.config import app`) is told apart only by the string-literal argument.
+    /// Is `object` a Celery app the library or another file provides: rooted at `import celery`,
+    /// at `current_app`, or at an imported name that is exactly `app` or holds the token `celery`
+    /// AND comes from a celery-like module (`from proj.celery import app, celery_app`)? Its
+    /// `.signature("name")` builds a signature by task name, which is no task `x.signature(..)`.
+    /// A task of a celery module (`from proj.celery import debug_task`) and a name from any other
+    /// module (`from proj.tasks import cleanup_celery_results, app`) are tasks.
+    /// shortcut: an app imported from a module with another name (`from proj.config import app`)
+    /// is told apart only by the string-literal argument; a task of the file's own that shares an
+    /// app's name is not looked for.
     pub(crate) fn is_app(&self, object: Node, src: &[u8]) -> bool {
         let Some(segs) = Self::path(object, src) else {
             return false;
         };
-        self.names.get(&segs[0]).is_some_and(|i| {
-            i.name.as_deref() == Some("current_app")
-                || i.module
-                    .rsplit('.')
-                    .next()
-                    .is_some_and(|m| m.eq_ignore_ascii_case("celery"))
-        })
+        self.names
+            .get(&segs[0])
+            .is_some_and(|i| match i.name.as_deref() {
+                Some("current_app") => true,
+                Some(name) => {
+                    (name == "app" || has_celery_token(name)) && has_celery_token(&i.module)
+                }
+                None => i.module == "celery",
+            })
     }
 
     /// The task a `<object>.delay(...)` / `.apply_async(...)` publishes to, when `object` is a
@@ -462,7 +468,10 @@ impl CeleryGate {
             let f = obj.child_by_field_name("function")?;
             let wrapper = compact(f.child_by_field_name("attribute")?, src);
             if f.kind() != "attribute"
-                || !matches!(wrapper.as_str(), "s" | "si" | "signature" | "subtask")
+                || !matches!(
+                    wrapper.as_str(),
+                    "s" | "si" | "signature" | "subtask" | "set"
+                )
                 || (wrapper == "signature" && self.signature_by_name(obj, src))
             {
                 return None;
