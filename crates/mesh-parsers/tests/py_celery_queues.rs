@@ -290,3 +290,76 @@ def bake(n):
     );
     assert_eq!(routes_of(&linked), Vec::new());
 }
+
+// 9.0 T105b-2: a literal `task_routes` dict records one `&<queue>~<pattern>` per usable entry,
+// in source order, on the first node of the settings file.
+const SETTINGS: &str = "import re
+
+CELERY_TASK_ROUTES = {
+    'farm.pack.*': {'queue': 'boxes'},
+    're': {'queue': 'x', 'exchange': 'y'},
+    re.compile('farm.crates.*'): {'queue': 'crates'},
+    'farm.plain.*': {'exchange': 'plain'},
+    'farm.dyn.*': {'queue': QNAME},
+    'farm.fq.*': {'queue': f'fq{n}'},
+    'farm.call.*': make(),
+    'farm.exact': {'queue': 'barn'},
+    **OTHER,
+}
+";
+
+fn task_routes(path: &str, code: &str) -> Vec<String> {
+    let fi = extract(path, code);
+    fi.rpc_calls
+        .iter()
+        .filter(|(_, r)| r.starts_with('&'))
+        .map(|(i, r)| {
+            assert_eq!(*i, 0, "the first node of the file");
+            r.to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn a_literal_task_routes_dict_records_each_usable_entry_in_order() {
+    assert_eq!(
+        task_routes("farm/settings.py", SETTINGS),
+        ["&boxes~farm.pack.*", "&x~re", "&barn~farm.exact"]
+    );
+}
+
+#[test]
+fn the_other_names_and_the_conf_form_are_read_a_wrong_name_is_not() {
+    for (target, read) in [
+        ("task_routes", true),
+        ("CELERY_ROUTES", true),
+        ("app.conf.task_routes", true),
+        ("settings.conf.CELERY_TASK_ROUTES", true),
+        ("ROUTES_TABLE", false),
+        ("task_route", false),
+        ("task_routes_extra", false),
+    ] {
+        let code = format!("{target} = {{'farm.pack.*': {{'queue': 'boxes'}}}}\n");
+        let got = task_routes("farm/settings.py", &code);
+        let want: &[&str] = if read { &["&boxes~farm.pack.*"] } else { &[] };
+        assert_eq!(got, want, "{target}");
+    }
+}
+
+#[test]
+fn a_non_literal_dict_or_a_credential_shaped_queue_or_pattern_records_nothing() {
+    let canary = ["amqp://svc", ":pw9@broker"].concat();
+    for code in [
+        "CELERY_TASK_ROUTES = build()\n".to_string(),
+        "CELERY_TASK_ROUTES = dict(a={'queue': 'q'})\n".to_string(),
+        "CELERY_TASK_ROUTES = ROUTES\nROUTES = {'a.*': {'queue': 'q'}}\n".to_string(),
+        format!("CELERY_TASK_ROUTES = {{'farm.*': {{'queue': '{canary}'}}}}\n"),
+        format!("CELERY_TASK_ROUTES = {{'{canary}': {{'queue': 'q'}}}}\n"),
+        "CELERY_TASK_ROUTES = {'farm.*?': {'queue': 'q'}, 'a=b': {'queue': 'q'}}\n".to_string(),
+        "CELERY_TASK_ROUTES = {'farm.*': {'queue': 'a~b'}, 'farm.x': {'queue': 'a=b'}}\n"
+            .to_string(),
+    ] {
+        let got = task_routes("farm/settings.py", &code);
+        assert!(got.is_empty(), "{code}: {got:?}");
+    }
+}

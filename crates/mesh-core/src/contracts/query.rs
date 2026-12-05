@@ -6,6 +6,56 @@ use super::*;
 pub(super) struct QueueRoutes {
     pub producers: Vec<(NodeId, CompactStr)>,
     pub consumers: Vec<(NodeId, CompactStr)>,
+    /// The sites above that only a `task_routes` pattern carries (matched by name: heuristic).
+    pub by_pattern: HashSet<NodeId>,
+}
+
+/// Whether `name` is `pattern`, where `*` stands for any run of characters (a `task_routes` key).
+fn glob_matches(pattern: &str, name: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let Some(mut rest) = name.strip_prefix(parts.next().unwrap_or_default()) else {
+        return false;
+    };
+    if !pattern.contains('*') {
+        return rest.is_empty();
+    }
+    let mut middle: Vec<&str> = parts.collect();
+    let last = middle.pop().unwrap_or_default();
+    for part in middle {
+        let Some(at) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[at + part.len()..];
+    }
+    rest.ends_with(last)
+}
+
+/// The names Celery may know the task of `node` (consumer of `task`) by: its `name=` override
+/// (a dotted key that is not the function name), else `<module>.<function>` for every dotted
+/// module the file may be (each suffix of its path: the source root is not known). Lowercase.
+fn task_names(node: &ContractNode, task: &str) -> Vec<String> {
+    let func = node.name.to_lowercase();
+    if task != func {
+        return if task.contains('.') {
+            vec![task.to_string()]
+        } else {
+            Vec::new()
+        };
+    }
+    let path = node.file_path.with_extension("");
+    let mut modules: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    if modules.last().is_some_and(|m| m == "__init__") {
+        modules.pop();
+    }
+    (0..modules.len())
+        .map(|i| format!("{}.{func}", modules[i..].join(".")))
+        .collect()
 }
 
 impl QueueRoutes {
@@ -831,6 +881,7 @@ impl ContractGraph {
         // A Celery queue is no topic: the sites its routes carry join the lists here, each told
         // by the task it carries, and never reach a registry pair or an edge.
         let mut queue_tasks = BTreeMap::new();
+        let mut queue_patterns = BTreeSet::new();
         for (sites, listed) in [
             (&routes.producers, &mut upstream_producers),
             (&routes.consumers, &mut downstream_consumers),
@@ -840,6 +891,9 @@ impl ContractGraph {
                     if !listed.iter().any(|n| n.id == *id) {
                         listed.push(node);
                         queue_tasks.insert(*id, task.clone());
+                        if routes.by_pattern.contains(id) {
+                            queue_patterns.insert(*id);
+                        }
                     }
                 }
             }
@@ -922,6 +976,7 @@ impl ContractGraph {
             via_keys,
             wildcard_cut,
             queue_tasks,
+            queue_patterns,
             contains_only,
             files_scanned: self.file_to_nodes.len(),
         }
@@ -936,17 +991,30 @@ impl ContractGraph {
     /// usable literal is routed elsewhere as far as the decorator route is concerned. Sorted by
     /// task, then node; a node is listed once.
     pub(super) fn queue_routes(&self, key: &str) -> QueueRoutes {
-        // (node, queue key, task key) of every record, then the queue a send names itself.
-        let records: Vec<(NodeId, String, String)> = self
-            .rpc_calls
-            .iter()
-            .filter_map(|(id, r)| {
-                let (queue, task) = r.strip_prefix(CELERY_QUEUE_PREFIX)?.split_once('=')?;
-                Some((*id, normalize_topic_key(queue), normalize_topic_key(task)))
-            })
-            .collect();
+        // (node, queue key, task key) of every route record (`&Q=task`), then the queue a send
+        // names itself; and (settings node, queue key, lowercase pattern) of every `&Q~pattern`,
+        // in source order.
+        let mut records: Vec<(NodeId, String, String)> = Vec::new();
+        let mut patterns: Vec<(NodeId, String, String)> = Vec::new();
+        for (id, r) in &self.rpc_calls {
+            let Some(body) = r.strip_prefix(CELERY_QUEUE_PREFIX) else {
+                continue;
+            };
+            match body.split_once(['=', '~']) {
+                Some((queue, task)) if body[queue.len()..].starts_with('=') => {
+                    records.push((*id, normalize_topic_key(queue), normalize_topic_key(task)));
+                }
+                Some((queue, pattern)) => {
+                    patterns.push((*id, normalize_topic_key(queue), pattern.to_lowercase()));
+                }
+                None => {}
+            }
+        }
         // The empty queue is the marker of a send routed elsewhere: it is no queue to ask for.
-        if key.is_empty() || !records.iter().any(|(_, q, _)| q == key) {
+        if key.is_empty()
+            || !(records.iter().any(|(_, q, _)| q == key)
+                || patterns.iter().any(|(_, q, _)| q == key))
+        {
             return QueueRoutes::default();
         }
         let on = |map: &HashMap<CompactStr, Vec<NodeId>>, task: &str, id: NodeId| {
@@ -986,9 +1054,87 @@ impl ContractGraph {
                 }
             }
         }
-        for sites in [&mut routes.producers, &mut routes.consumers] {
-            let mut seen = HashSet::new();
-            sites.retain(|(id, _)| seen.insert(*id));
+        let dedupe = |routes: &mut QueueRoutes| {
+            for sites in [&mut routes.producers, &mut routes.consumers] {
+                let mut seen = HashSet::new();
+                sites.retain(|(id, _)| seen.insert(*id));
+            }
+        };
+        dedupe(&mut routes);
+        // `task_routes` patterns of the queue: in each settings file a task takes the first
+        // exact key naming it, else the first glob matching it; the queue it names carries the
+        // task. A send's own `queue=` (or its marker) still wins, as for a decorator route; the
+        // decorator's own `queue=` is not compared (Celery's precedence is not encoded), so a task
+        // with both is listed under both queues.
+        let mut settings: Vec<NodeId> = patterns
+            .iter()
+            .filter(|(_, q, _)| q == key)
+            .map(|(id, ..)| *id)
+            .collect();
+        settings.sort_unstable();
+        settings.dedup();
+        if !settings.is_empty() {
+            let direct: HashSet<NodeId> = routes
+                .producers
+                .iter()
+                .chain(&routes.consumers)
+                .map(|(id, _)| *id)
+                .collect();
+            let mut tasks: Vec<(&CompactStr, NodeId)> = self
+                .topic_consumers
+                .iter()
+                .flat_map(|(task, ids)| ids.iter().map(move |id| (task, *id)))
+                .collect();
+            tasks.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+            for settings_node in settings {
+                let rules: Vec<&(NodeId, String, String)> = patterns
+                    .iter()
+                    .filter(|(id, ..)| *id == settings_node)
+                    .collect();
+                for (task, id) in &tasks {
+                    let Some(node) = self.nodes.get(id).filter(|n| {
+                        n.kind == NodeKind::Queue
+                            && n.file_path.extension().is_some_and(|e| e == "py")
+                    }) else {
+                        continue;
+                    };
+                    let names = task_names(node, task);
+                    let wins = |glob: bool| {
+                        rules.iter().find(|(_, _, p)| {
+                            p.contains('*') == glob && names.iter().any(|n| glob_matches(p, n))
+                        })
+                    };
+                    if wins(false)
+                        .or_else(|| wins(true))
+                        .is_none_or(|(_, q, _)| q != key)
+                    {
+                        continue;
+                    }
+                    let task_key = (*task).clone();
+                    routes.consumers.push((*id, task_key.clone()));
+                    for p in self
+                        .topic_producers
+                        .get(task.as_str())
+                        .into_iter()
+                        .flatten()
+                    {
+                        let elsewhere = records
+                            .iter()
+                            .any(|(n, q, t)| n == p && t == task.as_str() && q != key);
+                        if !elsewhere {
+                            routes.producers.push((*p, task_key.clone()));
+                        }
+                    }
+                }
+            }
+            dedupe(&mut routes);
+            routes.by_pattern = routes
+                .producers
+                .iter()
+                .chain(&routes.consumers)
+                .map(|(id, _)| *id)
+                .filter(|id| !direct.contains(id))
+                .collect();
         }
         routes
     }
@@ -1532,6 +1678,10 @@ impl ContractGraph {
                     Some(task) => self.async_match_confidence(node, &task.to_lowercase()),
                     None => self.async_match_confidence(node, &target_lc),
                 };
+                if flow.queue_patterns.contains(&node.id) {
+                    // Linked by a `task_routes` pattern on the task's dotted name.
+                    confidence = Self::weakest(confidence, EdgeConfidence::Heuristic);
+                }
                 if via_key.is_some() {
                     // Linked by pattern, not by registration on the target.
                     confidence = Self::weakest(confidence, EdgeConfidence::Heuristic);
@@ -1613,6 +1763,7 @@ impl ContractGraph {
             hidden_rows,
             wildcard_cut: flow.wildcard_cut,
             queue_routes: !flow.queue_tasks.is_empty(),
+            queue_patterns: !flow.queue_patterns.is_empty(),
             contains_only: flow.contains_only.clone(),
         }
     }

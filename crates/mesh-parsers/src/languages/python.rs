@@ -83,6 +83,9 @@ pub(crate) struct CallSite {
     pub queue_name: Option<CompactStr>,
 }
 
+/// The names a Celery `task_routes` setting goes by (module level or `<x>.conf.<name>`).
+const TASK_ROUTES_NAMES: [&str; 3] = ["task_routes", "CELERY_TASK_ROUTES", "CELERY_ROUTES"];
+
 /// The `rpc_calls` record of a Celery queue route ([`mesh_core::CELERY_QUEUE_PREFIX`]).
 pub(crate) fn queue_record(queue: &str, task: &str) -> CompactStr {
     CompactStr::new(format!("{}{queue}={task}", mesh_core::CELERY_QUEUE_PREFIX))
@@ -524,6 +527,12 @@ impl PythonExtractor {
             });
         }
 
+        // The settings file's routes sit on its first node: the file's identity at query time.
+        if !nodes.is_empty() {
+            for record in Self::task_route_records(&module, source_bytes) {
+                relations.rpc_calls.push((0, record));
+            }
+        }
         relations.dependencies = Self::resolve_import_dependencies(content, &nodes, &imports);
         (nodes, relations)
     }
@@ -1354,6 +1363,11 @@ impl PythonExtractor {
                 .then(|| arg.child_by_field_name("value"))
                 .flatten()
         })?;
+        Self::quoted_literal(value, source)
+    }
+
+    /// The text of a quoted string literal node (no prefix, no f-string, not empty or triple-quoted).
+    fn quoted_literal(value: Node, source: &[u8]) -> Option<String> {
         if value.kind() != "string" {
             return None;
         }
@@ -1362,6 +1376,71 @@ impl PythonExtractor {
         let inner = text.strip_prefix(quote)?.strip_suffix(quote)?;
         // `""` and a triple-quoted string leave a quote at the start: not a plain name.
         (!inner.is_empty() && !inner.starts_with(quote)).then(|| inner.to_string())
+    }
+
+    /// The `&<queue>~<pattern>` records of a literal Celery `task_routes` dict (9.0 T105b-2): a
+    /// module-level `task_routes` / `CELERY_TASK_ROUTES` / `CELERY_ROUTES` (or `<x>.conf.<name>`)
+    /// assigned a dict literal, each entry `"pattern": {"queue": "q", ..}`. An entry of another
+    /// shape (a `re.compile` key, a value with no literal `queue`, a spread), a credential-shaped
+    /// queue or pattern, or a pattern that is no dotted name with `*` gives no record. Entries stay
+    /// in source order: the first matching key wins in Celery.
+    fn task_route_records(module: &Module, source: &[u8]) -> Vec<CompactStr> {
+        let mut targets: Vec<&String> = module
+            .keys()
+            .filter(|t| {
+                t.rsplit('.')
+                    .next()
+                    .is_some_and(|last| TASK_ROUTES_NAMES.contains(&last))
+            })
+            .collect();
+        targets.sort();
+        let mut out = Vec::new();
+        for target in targets {
+            for dict in module[target].iter().filter(|r| r.kind() == "dictionary") {
+                let mut cursor = dict.walk();
+                for pair in dict
+                    .named_children(&mut cursor)
+                    .filter(|p| p.kind() == "pair")
+                {
+                    let (Some(key), Some(value)) = (
+                        pair.child_by_field_name("key"),
+                        pair.child_by_field_name("value"),
+                    ) else {
+                        continue;
+                    };
+                    let Some(pattern) = Self::quoted_literal(key, source).filter(|p| {
+                        p.chars()
+                            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '*'))
+                            && !literal_is_credential(p)
+                    }) else {
+                        continue;
+                    };
+                    let queue = (value.kind() == "dictionary")
+                        .then(|| Self::dict_literal(value, source, "queue"))
+                        .flatten()
+                        .and_then(usable_queue);
+                    if let Some(queue) = queue {
+                        out.push(CompactStr::new(format!(
+                            "{}{queue}~{pattern}",
+                            mesh_core::CELERY_QUEUE_PREFIX
+                        )));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The quoted string literal of the `"key": ".."` pair of a dict literal.
+    fn dict_literal(dict: Node, source: &[u8], key: &str) -> Option<String> {
+        let mut cursor = dict.walk();
+        let value = dict.named_children(&mut cursor).find_map(|pair| {
+            let k = pair.child_by_field_name("key")?;
+            (pair.kind() == "pair" && Self::quoted_literal(k, source).as_deref() == Some(key))
+                .then(|| pair.child_by_field_name("value"))
+                .flatten()
+        })?;
+        Self::quoted_literal(value, source)
     }
 
     fn first_arg_value(args: Node, source: &[u8], kw_name: &str, ctx: Ctx) -> Option<String> {

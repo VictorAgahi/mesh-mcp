@@ -228,6 +228,8 @@ pub const HANDLER_REF_PREFIX: char = '@';
 /// (`t.apply_async(queue="Q")`: Q carries this send). Read at query time only, as an alias of
 /// the queue name: the queue is no topic, so no edge or registry pair joins its sites (a hub
 /// would chain every producer on Q to every consumer on Q). Never becomes an edge by itself.
+/// A literal `task_routes` dict entry (T105b-2) is `&<queue>~<dotted pattern>` on the first node
+/// of the settings file: the pattern is matched against task names at query time.
 pub const CELERY_QUEUE_PREFIX: char = '&';
 
 /// A parsed [`HANDLER_REF_PREFIX`] record.
@@ -392,6 +394,9 @@ pub struct ImpactFlow<'g> {
     /// carries: a task routed to the target queue by its decorator, a send routed there by
     /// `queue=`. A site registered on the target itself is not in the map.
     pub queue_tasks: BTreeMap<NodeId, CompactStr>,
+    /// The sites of [`Self::queue_tasks`] that only a `task_routes` pattern carries (9.0
+    /// T105b-2): matched by a task's dotted name, so `heuristic`.
+    pub queue_patterns: BTreeSet<NodeId>,
     /// The target named no topic and no Celery queue, so the rows are on the topics whose key
     /// merely contains it (sorted keys; empty for an exact or wildcard match).
     pub contains_only: Vec<CompactStr>,
@@ -524,6 +529,8 @@ pub struct ImpactMatrix<'g> {
     pub wildcard_cut: bool,
     /// The rows come in part from Celery queue routes (see [`ImpactFlow::queue_tasks`]).
     pub queue_routes: bool,
+    /// Some of those rows come from a `task_routes` pattern (see [`ImpactFlow::queue_patterns`]).
+    pub queue_patterns: bool,
     /// See [`ImpactFlow::contains_only`].
     pub contains_only: Vec<CompactStr>,
 }

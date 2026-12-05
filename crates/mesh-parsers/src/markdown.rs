@@ -827,9 +827,14 @@ impl MarkdownFormatter {
         }
         if matrix.queue_routes {
             header.push_str(&format!(
-                "*Celery queue `{}`: tasks routed by `queue=` on the task decorator or on a send are listed (`Via` names the task). A task routed another way (a router function or class, `task_default_queue`, `send_task`, a non-literal queue name, a canvas) is not.*\n",
+                "*Celery queue `{}`: tasks routed by `queue=` on the task decorator or on a send are listed (`Via` names the task), and by a literal `task_routes` dict. A task routed another way (a router function or class, `task_default_queue`, `send_task`, a non-literal queue name, a canvas) is not.*\n",
                 matrix.target
             ));
+        }
+        if matrix.queue_patterns {
+            header.push_str(
+                "*Some of those rows come from a literal `task_routes` pattern, matched against the task's dotted name (the module path is guessed from the file path): they are `heuristic`. Celery's order between `task_routes` and a decorator's own `queue=` is not encoded, so a task with both is listed under both queues.*\n",
+            );
         }
         if let Some(note) = Self::contains_only_note(&matrix.target, &matrix.contains_only) {
             header.push_str(&note);
@@ -1350,6 +1355,7 @@ mod tests {
             hidden_rows: 0,
             wildcard_cut: false,
             queue_routes: false,
+            queue_patterns: false,
             contains_only: Vec::new(),
             rows: nodes
                 .iter()
@@ -1751,6 +1757,7 @@ mod tests {
             via_keys: Default::default(),
             wildcard_cut: false,
             queue_tasks: Default::default(),
+            queue_patterns: Default::default(),
             contains_only: Vec::new(),
             files_scanned: 1248,
         };
