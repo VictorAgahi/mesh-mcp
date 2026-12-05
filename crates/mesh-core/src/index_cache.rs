@@ -188,7 +188,7 @@ pub type CacheEntry = ([u8; 32], Vec<u8>);
 /// v58: Django signals (ticket T104d): a `@receiver(sig)` function consumes `sig`, `X.send(sender=..)` produces it and `X.connect(h)` is a consumer site at the `connect` token, all `Broker::InProc`; `CallFacts` gained `entry_refs` (the handler `h` an entry site is anchored on). Files with no `django` import are unchanged.
 /// v59: a Celery canvas signature (`x.s(..)`, `x.si(..)`, `x.signature(..)`) is a producer of task `x` at its own method token, wherever it sits (chain, group, `|`, `link=`, a return); `x.s(..).delay()` stays one site (ticket T105a).
 /// v60: a Celery task decorator `queue="Q"` and a send `apply_async(queue="Q")` / `.set(queue="Q")` / `.signature(.., queue="Q")` record a `&Q=<task>` route in `rpc_calls`, read at query time only; `x.s(..).set(..)` is looked through as a wrapper; `CelerySite` gained `queue` (ticket T105b-1).
-/// v61: a literal Celery `task_routes` / `CELERY_TASK_ROUTES` / `CELERY_ROUTES` dict (module level or `<x>.conf.<name>`) records one `&<queue>~<pattern>` route per `"pattern": {"queue": ".."}` entry on the file's first node, matched against task names at query time (ticket T105b-2).
+/// v61: a literal Celery `task_routes` / `CELERY_TASK_ROUTES` / `CELERY_ROUTES` dict (module level or `<x>.conf.<name>`) records one `&<queue>~<pattern>` route per `"pattern": {"queue": ".."}` entry on the file's first node (the last assignment of the file only), matched against task names at query time; a Celery task with a dotted `name=` records `&~<name>` on its node (ticket T105b-2).
 const SCHEMA_VERSION: u8 = 61;
 
 /// How long a cache statement waits for another connection's lock (other processes of the

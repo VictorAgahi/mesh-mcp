@@ -501,7 +501,7 @@ async fn the_module_name_is_built_below_the_root_never_from_the_checkout_path() 
     let dir = root.file_name().unwrap().to_string_lossy().to_lowercase();
     // The checkout's own directory name, written as the first module segment: no task is named so.
     let settings =
-        format!("CELERY_TASK_ROUTES = {{\"{dir}.abs.tasks.*\": {{\"queue\": \"absq\"}}}}\n");
+        format!("CELERY_TASK_ROUTES = {{\"{dir}.abs.tasks.*\": {{\"queue\": \"glaze_ic\"}}}}\n");
     let tasks = "from celery import shared_task
 
 @shared_task
@@ -512,9 +512,9 @@ def carry():
     std::fs::write(root.join("abs/settings.py"), settings).unwrap();
     std::fs::write(root.join("abs/tasks.py"), tasks).unwrap();
     let state = state_for(&root);
-    let out = text(&state, "analyze_impact", json!({"target": "absq"})).await;
+    let out = text(&state, "analyze_impact", json!({"target": "glaze_ic"})).await;
     assert!(rows(&out, "consumer").is_empty(), "{out}");
     // A queue a `task_routes` entry names is a known queue: no substring note, an empty answer.
     assert!(!out.contains("No topic or Celery queue is named"), "{out}");
-    assert!(out.contains("Celery queue `absq`"), "{out}");
+    assert!(out.contains("Celery queue `glaze_ic`"), "{out}");
 }
