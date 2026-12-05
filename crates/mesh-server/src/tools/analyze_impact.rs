@@ -81,7 +81,8 @@ impl McpTool for AnalyzeImpactTool {
             .map(|l| l.clamp(1, MAX_LIMIT))
             .unwrap_or(DEFAULT_LIMIT) as usize;
         let offset = args.offset.unwrap_or(0) as usize;
-        if args.target.trim().is_empty() {
+        // The key the registry reads: `''`, two backticks or `""` name nothing either.
+        if mesh_core::normalize_topic_key(args.target.trim()).is_empty() {
             return Err((-32602, "`target` must not be empty".to_string()));
         }
         if let Some(route) = RouteQuery::parse_target(args.target.as_str()) {

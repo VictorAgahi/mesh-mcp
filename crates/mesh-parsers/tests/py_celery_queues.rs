@@ -56,6 +56,7 @@ def stack(self):
         vec![
             r("&ovens=bake", 4),
             r("&boxes=farm.pack.v2", 8),
+            r("&~farm.pack.v2", 8),
             r("&crates=stack", 12),
         ]
     );
@@ -365,4 +366,52 @@ fn a_non_literal_dict_or_a_credential_shaped_queue_or_pattern_records_nothing() 
         let got = task_routes("farm/settings.py", &code);
         assert!(got.is_empty(), "{code}: {got:?}");
     }
+}
+
+#[test]
+fn only_the_last_assignment_of_the_file_is_read_and_only_at_module_level() {
+    let first = "CELERY_ROUTES = {'a.*': {'queue': 'old'}}\nCELERY_TASK_ROUTES = {'b.*': {'queue': 'new'}}\n";
+    assert_eq!(task_routes("farm/settings.py", first), ["&new~b.*"]);
+    let swapped = "CELERY_TASK_ROUTES = {'b.*': {'queue': 'new'}}\nCELERY_ROUTES = {'a.*': {'queue': 'old'}}\n";
+    assert_eq!(task_routes("farm/settings.py", swapped), ["&old~a.*"]);
+    // The last one is no dict literal: nothing is known, the earlier one is not a fallback.
+    let dynamic = "CELERY_TASK_ROUTES = {'b.*': {'queue': 'new'}}\nCELERY_TASK_ROUTES = build()\n";
+    assert!(task_routes("farm/settings.py", dynamic).is_empty());
+    // A function body and a class body are no module-level setting.
+    for code in [
+        "def configure(app):\n    task_routes = {'b.*': {'queue': 'new'}}\n    return task_routes\n",
+        "class Config:\n    CELERY_TASK_ROUTES = {'b.*': {'queue': 'new'}}\n",
+    ] {
+        assert!(task_routes("farm/settings.py", code).is_empty(), "{code}");
+    }
+}
+
+#[test]
+fn a_dotted_name_override_is_declared_on_its_task_and_no_other_name_is() {
+    let code = "from celery import Celery, shared_task
+app = Celery('farm')
+@app.task(name='farm.pack.v2')
+def pack(n):
+    pass
+
+@app.task(name='unpack')
+def unpack(n):
+    pass
+
+@app.task(name='same')
+def same(n):
+    pass
+
+@shared_task
+def plain():
+    pass
+";
+    let fi = extract("src/farm/views.py", code);
+    let declared: Vec<(String, usize)> = fi
+        .rpc_calls
+        .iter()
+        .filter(|(_, r)| r.starts_with("&~"))
+        .map(|(i, r)| (r.to_string(), fi.nodes[*i].line_start))
+        .collect();
+    assert_eq!(declared, [("&~farm.pack.v2".to_string(), 4)]);
 }

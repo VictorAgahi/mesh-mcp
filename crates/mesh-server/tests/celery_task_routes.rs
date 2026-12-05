@@ -63,7 +63,7 @@ def glaze(n):
 
 const LEGACY: &str = "from bakery.celery import app
 
-app.conf.task_routes = {\"bakery.legacy.*\": {\"queue\": \"oldq\"}}
+app.conf.task_routes = {\"legacy.jobs.*\": {\"queue\": \"oldq\"}}
 
 @app.task
 def reheat():
@@ -98,7 +98,7 @@ CELERY_TASK_ROUTES = {
     \"bakery.tasks.*\": {\"queue\": \"baking\"},
     \"bakery.tasks.glaze\": {\"queue\": \"frosting\"},
     \"bakery.pastry.*\": {\"queue\": \"frosting\"},
-    \"bakery.*\": {\"queue\": \"late\"},
+    \"bakery.*\": {\"queue\": \"afterglow\"},
     re.compile(r\"bakery\\.cakes\\..*\"): {\"queue\": \"sugar\"},
     \"bakery.plain.*\": {\"exchange\": \"plain\"},
 }
@@ -139,15 +139,12 @@ async fn text(state: &Arc<AppState>, tool: &str, args: Value) -> String {
 fn workspace(extra: &[(&str, &str)]) -> (tempfile::TempDir, std::path::PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(tmp.path()).unwrap();
-    for dir in ["bakery", "mybakery", "annex"] {
-        std::fs::create_dir_all(root.join(dir)).unwrap();
-    }
     for (name, body) in [
         ("bakery/celery.py", CELERY),
         ("bakery/tasks.py", TASKS),
         ("bakery/pastry.py", PASTRY),
         ("bakery/cakes.py", CAKES),
-        ("bakery/legacy.py", LEGACY),
+        ("legacy/jobs.py", LEGACY),
         ("bakery/views.py", VIEWS),
         ("bakery/settings.py", SETTINGS),
         ("bakery/other.py", OTHER),
@@ -158,6 +155,7 @@ fn workspace(extra: &[(&str, &str)]) -> (tempfile::TempDir, std::path::PathBuf) 
     .iter()
     .chain(extra.iter())
     {
+        std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
         std::fs::write(root.join(name), body).unwrap();
     }
     (tmp, root)
@@ -251,16 +249,15 @@ async fn the_first_matching_glob_wins_and_a_prefix_of_the_name_is_no_match() {
     let producers = rows(&baking, "producer");
     assert_eq!(producers.len(), 1, "{baking}");
     assert!(producers[0].contains("`bakery/views.py:15`"), "{baking}");
-    // `bakery.*` last: only what no earlier key took (whisk, and reheat, which the settings dict names too
-    // although its own file routes it to `oldq`), not mybakery.pastry.knead.
-    let late = text(&state, "analyze_impact", json!({"target": "late"})).await;
-    assert_eq!(
-        consumer_files(&late),
-        ["reheat@bakery/legacy.py", "whisk@bakery/cakes.py"],
+    // `bakery.*` last: only what no earlier key took (whisk), not mybakery.pastry.knead (another
+    // package) nor reheat (`legacy/` is another top-level directory than the settings file's).
+    let late = text(&state, "analyze_impact", json!({"target": "afterglow"})).await;
+    assert_eq!(consumer_files(&late), ["whisk@bakery/cakes.py"], "{late}");
+    assert_eq!(rows(&late, "producer").len(), 1, "{late}");
+    assert!(
+        !late.contains("knead") && !late.contains("reheat"),
         "{late}"
     );
-    assert_eq!(rows(&late, "producer").len(), 1, "{late}");
-    assert!(!late.contains("knead"), "{late}");
 }
 
 #[tokio::test]
@@ -268,7 +265,7 @@ async fn a_conf_attribute_assignment_is_read() {
     let (_tmp, root) = workspace(&[]);
     let state = state_for(&root);
     let out = text(&state, "analyze_impact", json!({"target": "oldq"})).await;
-    assert_eq!(consumer_files(&out), ["reheat@bakery/legacy.py"], "{out}");
+    assert_eq!(consumer_files(&out), ["reheat@legacy/jobs.py"], "{out}");
 }
 
 #[tokio::test]
@@ -296,8 +293,11 @@ async fn a_reverse_trace_of_the_queue_starts_at_its_sends() {
         json!({"target": "frosting", "direction": "reverse"}),
     )
     .await;
-    assert!(out.contains("glaze (queue frosting)"), "{out}");
-    assert!(out.contains("fold_dough (queue frosting)"), "{out}");
+    assert!(out.contains("glaze (queue frosting, task_routes)"), "{out}");
+    assert!(
+        out.contains("fold_dough (queue frosting, task_routes)"),
+        "{out}"
+    );
     assert!(
         out.contains("views.py:6") && out.contains("views.py:9"),
         "{out}"
@@ -344,14 +344,177 @@ async fn a_credential_shaped_queue_is_no_route_and_reaches_no_answer() {
 }
 
 #[tokio::test]
-async fn an_empty_or_blank_target_is_refused_not_answered_with_every_topic() {
+async fn a_target_that_names_nothing_is_refused_with_invalid_params() {
     let (_tmp, root) = workspace(&[]);
     let state = state_for(&root);
-    for target in ["", "   "] {
+    // Blank, and quotes or backticks around nothing (the registry strips them to the empty key).
+    let targets = ["", "   ", "''", "``", "\"\"", " '' "];
+    for target in targets {
         for tool in ["analyze_impact", "trace_flow"] {
-            let out = text(&state, tool, json!({"target": target})).await;
-            assert!(out.contains("`target` must not be empty"), "{tool}\n{out}");
-            assert!(!out.contains("No topic or Celery queue"), "{tool}\n{out}");
+            let v = ToolRegistry::call_tool(tool, json!({"target": target}), state.clone())
+                .await
+                .unwrap();
+            assert_eq!(v["isError"], json!(true), "{tool} {target:?}: {v}");
+            let text = v["content"][0]["text"].as_str().unwrap_or_default();
+            assert!(text.contains("`target` must not be empty"), "{text}");
         }
     }
+    // Each refusal is audited as `invalid_params` -32602 (the MCP error code of the call).
+    let dest = tempfile::NamedTempFile::new().unwrap();
+    state.audit.export_to_jsonl(dest.path()).unwrap();
+    let details: Vec<mesh_core::ErrorDetail> = std::fs::read_to_string(dest.path())
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let v: Value = serde_json::from_str(line).unwrap();
+            mesh_core::ErrorDetail::from_stored(v["error_detail"].as_str().unwrap_or("")).unwrap()
+        })
+        .collect();
+    assert_eq!(details.len(), targets.len() * 2, "{details:?}");
+    for d in details {
+        assert_eq!(
+            (d.class.as_str(), d.code),
+            ("invalid_params", -32602),
+            "{d:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_kafka_topic_a_task_consumes_is_no_name_of_the_task() {
+    let settings = "CELERY_TASK_ROUTES = {\"orders.*\": {\"queue\": \"ordq\"}}\n";
+    let tasks = "from celery import Celery
+from kafka import KafkaConsumer
+
+app = Celery(\"o\")
+
+@app.task
+def drain():
+    consumer = KafkaConsumer(group_id=\"g\")
+    consumer.subscribe([\"orders.created\"])
+
+@app.task(name=\"orders.billing.charge\")
+def charge():
+    pass
+";
+    let publisher = "from kafka import KafkaProducer
+
+def publish():
+    KafkaProducer().send(\"orders.created\", b\"x\")
+";
+    // An app another file defines: the task waits for it, and its declared name is kept too.
+    let more = "from ordersapp.tasks import app
+
+@app.task(name=\"orders.billing.refund\")
+def refund():
+    pass
+";
+    let (_tmp, root) = workspace(&[
+        ("ordersapp/more.py", more),
+        ("ordersapp/settings.py", settings),
+        ("ordersapp/tasks.py", tasks),
+        ("ordersapp/pub.py", publisher),
+    ]);
+    let state = state_for(&root);
+    let out = text(&state, "analyze_impact", json!({"target": "ordq"})).await;
+    // Only the task its own `name=` declares; no Kafka row (brokers never join).
+    assert_eq!(
+        consumer_files(&out),
+        ["charge@ordersapp/tasks.py", "refund@ordersapp/more.py"],
+        "{out}"
+    );
+    assert!(rows(&out, "producer").is_empty(), "{out}");
+    assert!(
+        !out.contains("orders.created") && !out.contains("drain"),
+        "{out}"
+    );
+    // The topic itself is untouched by the queue.
+    let topic = text(
+        &state,
+        "analyze_impact",
+        json!({"target": "orders.created"}),
+    )
+    .await;
+    assert!(
+        !topic.contains("ordq") && !topic.contains("`task "),
+        "{topic}"
+    );
+}
+
+#[tokio::test]
+async fn a_settings_file_routes_only_its_own_top_level_directory() {
+    let app = |name: &str| {
+        format!(
+            "from celery import Celery
+
+app = Celery(\"{name}\")
+
+@app.task
+def charge_{name}():
+    pass
+"
+        )
+    };
+    let views = |name: &str| {
+        format!(
+            "from {name}.billing.tasks import charge_{name}
+
+def go():
+    charge_{name}.delay()
+"
+        )
+    };
+    let routes = |queue: &str| {
+        format!("CELERY_TASK_ROUTES = {{\"billing.tasks.*\": {{\"queue\": \"{queue}\"}}}}\n")
+    };
+    let (shop_app, crm_app) = (app("shop"), app("crm"));
+    let (shop_views, crm_views) = (views("shop"), views("crm"));
+    let (shop_routes, crm_routes) = (routes("shop_billing"), routes("crm_billing"));
+    let (_tmp, root) = workspace(&[
+        ("shop/proj/settings.py", shop_routes.as_str()),
+        ("shop/billing/tasks.py", shop_app.as_str()),
+        ("shop/billing/views.py", shop_views.as_str()),
+        ("crm/proj/settings.py", crm_routes.as_str()),
+        ("crm/billing/tasks.py", crm_app.as_str()),
+        ("crm/billing/views.py", crm_views.as_str()),
+    ]);
+    let state = state_for(&root);
+    for (queue, app) in [("shop_billing", "shop"), ("crm_billing", "crm")] {
+        let out = text(&state, "analyze_impact", json!({"target": queue})).await;
+        assert_eq!(
+            consumer_files(&out),
+            [format!("charge_{app}@{app}/billing/tasks.py")],
+            "{out}"
+        );
+        let producers = rows(&out, "producer");
+        assert_eq!(producers.len(), 1, "{out}");
+        assert!(
+            producers[0].contains(&format!("`{app}/billing/views.py:")),
+            "{out}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_module_name_is_built_below_the_root_never_from_the_checkout_path() {
+    let (_tmp, root) = workspace(&[]);
+    let dir = root.file_name().unwrap().to_string_lossy().to_lowercase();
+    // The checkout's own directory name, written as the first module segment: no task is named so.
+    let settings =
+        format!("CELERY_TASK_ROUTES = {{\"{dir}.abs.tasks.*\": {{\"queue\": \"absq\"}}}}\n");
+    let tasks = "from celery import shared_task
+
+@shared_task
+def carry():
+    pass
+";
+    std::fs::create_dir_all(root.join("abs")).unwrap();
+    std::fs::write(root.join("abs/settings.py"), settings).unwrap();
+    std::fs::write(root.join("abs/tasks.py"), tasks).unwrap();
+    let state = state_for(&root);
+    let out = text(&state, "analyze_impact", json!({"target": "absq"})).await;
+    assert!(rows(&out, "consumer").is_empty(), "{out}");
+    // A queue a `task_routes` entry names is a known queue: no substring note, an empty answer.
+    assert!(!out.contains("No topic or Celery queue is named"), "{out}");
+    assert!(out.contains("Celery queue `absq`"), "{out}");
 }

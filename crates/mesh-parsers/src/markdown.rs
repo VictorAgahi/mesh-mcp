@@ -833,7 +833,7 @@ impl MarkdownFormatter {
         }
         if matrix.queue_patterns {
             header.push_str(
-                "*Some of those rows come from a literal `task_routes` pattern, matched against the task's dotted name (the module path is guessed from the file path): they are `heuristic`. Celery's order between `task_routes` and a decorator's own `queue=` is not encoded, so a task with both is listed under both queues.*\n",
+                "*Some of those rows come from a literal `task_routes` pattern, matched against the task's dotted name (the module path is guessed from the file path): they are `heuristic`. A settings file routes the tasks of its own root and top-level directory only (no per-app scope below that). Celery's order between `task_routes` and a decorator's own `queue=` is not encoded, so a task with both is listed under both queues.*\n",
             );
         }
         if let Some(note) = Self::contains_only_note(&matrix.target, &matrix.contains_only) {
@@ -1758,6 +1758,7 @@ mod tests {
             wildcard_cut: false,
             queue_tasks: Default::default(),
             queue_patterns: Default::default(),
+            queue_known: false,
             contains_only: Vec::new(),
             files_scanned: 1248,
         };

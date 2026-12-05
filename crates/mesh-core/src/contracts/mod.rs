@@ -397,6 +397,9 @@ pub struct ImpactFlow<'g> {
     /// The sites of [`Self::queue_tasks`] that only a `task_routes` pattern carries (9.0
     /// T105b-2): matched by a task's dotted name, so `heuristic`.
     pub queue_patterns: BTreeSet<NodeId>,
+    /// The target is a queue a `task_routes` entry names, whether or not a task matches it (so
+    /// it is no substring query).
+    pub queue_known: bool,
     /// The target named no topic and no Celery queue, so the rows are on the topics whose key
     /// merely contains it (sorted keys; empty for an exact or wildcard match).
     pub contains_only: Vec<CompactStr>,
