@@ -680,21 +680,25 @@ def {name}():
     let routes = |pattern: &str, queue: &str| {
         format!("CELERY_TASK_ROUTES = {{\"{pattern}\": {{\"queue\": \"{queue}\"}}}}\n")
     };
-    let (mono, src) = (task("invoice"), task("render"));
+    let (mono, src, near) = (task("invoice"), task("render"), task("tick"));
     let (r_mono, r_src) = (
         routes("billing.tasks.*", "monoq"),
-        routes("app.tasks.*", "srcq"),
+        "CELERY_TASK_ROUTES = {\"app.tasks.*\": {\"queue\": \"srcq\"}, \"jobs.*\": {\"queue\": \"nearq\"}}\n"
+            .to_string(),
     );
     let (_tmp, root) = workspace(&[
         ("services/shop/proj/settings.py", r_mono.as_str()),
         ("services/shop/billing/tasks.py", mono.as_str()),
         ("src/proj/settings.py", r_src.as_str()),
         ("src/app/tasks.py", src.as_str()),
+        // Beside the settings file: named from the settings file's own directory.
+        ("src/proj/jobs.py", near.as_str()),
     ]);
     let state = state_for(&root);
     for (queue, want) in [
         ("monoq", "invoice@services/shop/billing/tasks.py"),
         ("srcq", "render@src/app/tasks.py"),
+        ("nearq", "tick@src/proj/jobs.py"),
     ] {
         let out = text(&state, "analyze_impact", json!({"target": queue})).await;
         assert_eq!(consumer_files(&out), [want], "{queue}\n{out}");
