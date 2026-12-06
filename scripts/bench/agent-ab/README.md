@@ -1,7 +1,7 @@
 # Agent A/B runner
 
 Headless `claude -p` A/B of an agent without (arm A) and with (arm B) MeshMCP, following the
-protocol of [`docs/pilot-scorecard.md`](../../../docs/pilot-scorecard.md). One JSON line per run
+protocol below. One JSON line per run
 is appended to the results file, with tokens (input, output, cache read, cache write), tool calls
 (all, MeshMCP), turns, API and wall time, cost and success.
 
@@ -9,13 +9,32 @@ Arms: A without MeshMCP, B with it, C = B plus the routing text as `CLAUDE.md`, 
 to the prompt that names the MeshMCP tools (`FORCED` in `run.py`). F against A measures what the tool is worth once used,
 apart from whether an agent chooses it (B, C); it says nothing about routing.
 
-Arm H (ticket 86, `tasks-change/`) is arm A plus the task's `context` field put before the prompt (the verbatim output of one MeshMCP call made beforehand, as a coding hook would inject it): no server is loaded, the shell is as in A, the row records `context_chars`, and `run.py` refuses an H plan for a task without `context`.
+Arm H is arm A plus the task's `context` field put before the prompt (the verbatim output of one MeshMCP call made beforehand, as a coding hook would inject it): no server is loaded, the shell is as in A, the row records `context_chars`, and `run.py` refuses an H plan for a task without `context`.
 
-Arm M (decisive test, Amendment 2) is the memorisation control: no tool at all (`--tools ""`), no MCP server, the final message is
+Arm M is the memorisation control: no tool at all (`--tools ""`), no MCP server, the final message is
 written to `ANSWER.txt` by the runner and scored by the task's `success_cmd`; a valid M row has `tool_calls == 0`. `--shell unrestricted`
 (the default) gives arms A, B, C and F an unrestricted Bash (`--allowedTools Bash`, plus the mesh-mcp tools where the server is loaded; arm T keeps
 Bash disallowed); `--shell default` is the pilot's behaviour. `--max-budget-usd` is capped at 6. `--probe-shell` is a one-turn paid check
-(about 0.02 to 0.05 USD) that a child really runs `python3 -c` and a pipe. See `tasks-eda-big/README.md`.
+(about 0.02 to 0.05 USD) that a child really runs `python3 -c` and a pipe. 
+
+## Protocol
+
+Question: on real tasks from a team's own repositories, does an agent with MeshMCP use fewer tokens and tool calls, take
+less time and succeed as often as the same agent without it? Nothing is pre-filled or extrapolated: a value that could not
+be measured is recorded as not measured.
+
+- **Tasks.** At least 6 real tasks (tickets, bug fixes, "where is X used" investigations, cross-service changes). Each
+  prompt and its success criterion are written and frozen before any run. Success is judged by a command that passes or
+  fails (`success_cmd`), otherwise by a reviewer who does not know the condition (blind review). Partial success is failure.
+- **Conditions.** A without MeshMCP, B with it (index warm, daemon running before the first measured run). Same model id,
+  same frozen prompt, no wording that names MeshMCP tools (the F arm is the exception, and is reported as such).
+- **Measures per run.** Tokens (input, output, cache read, cache write, kept separate), tool calls (all, MeshMCP), turns,
+  wall and API time, cost, success, human interventions. Tokens come from the agent's own usage report, never from MeshMCP.
+- **Repetitions and bias.** At least 3 runs per task and condition, every run reported (failed and aborted ones too),
+  order alternated per task, a fresh session each run with no memory carried over, every run from the same commit with
+  a clean tree. Cache-read tokens are recorded separately because the provider's prompt cache can make later runs cheaper
+  regardless of condition; compare on total and on non-cached input tokens.
+- **Reporting.** Per task: the median and the spread, not the mean alone. Say when n is small.
 
 ## Safety
 
@@ -28,8 +47,8 @@ run); a value of 0 or less is an argparse usage error (exit 2, intended). Agree 
 Permission-bypassing `--claude-arg` values are refused (exit 3) unless
 `MESH_AB_ALLOW_UNSAFE_CLAUDE_ARGS=1`: `--dangerously-skip-permissions`, `--permission-mode` other than
 `default`/`plan`, `--allowedTools` naming `Bash`, and `--settings` (it can set
-`permissions.defaultMode`). Flags that widen the child's context are refused the same way: `--setting-sources` (built in since
-ticket 67; the pilot passed it by hand, do not any more), `--plugin-dir`, `--agents`, `--system-prompt(-file)` and
+`permissions.defaultMode`). Flags that widen the child's context are refused the same way: `--setting-sources` (built in;
+the runner sets it itself, do not pass it), `--plugin-dir`, `--agents`, `--system-prompt(-file)` and
 `--append-system-prompt(-file)`. The runner's own `--permission-mode` is limited to
 `default`, `acceptEdits` (the default) and `plan`.
 
@@ -70,7 +89,7 @@ Every arm gets the same customisations whether `run.py` starts from a plain term
   (`--exclude-claude-md`) and the repository's `CLAUDE.md` (arm C) still apply. An omitted `--model` now means the CLI default,
   not the operator's `model`; effort is the CLI default too. Pass `--model` explicitly in a campaign.
 - **Hook events.** Stream-json runs pass `--include-hook-events`, else only `SessionStart` / `Setup` hooks are reported and a
-  `PreToolUse` hook (the RTK rewrite) would be invisible.
+  `PreToolUse` hook (a command-rewriting hook, say) would be invisible.
 - **Row fields.** `child_loaded` is what the stream-json `system`/`init` event reported (`plugins`, `skills`, `slash_commands`,
   `agents`, `mcp_servers`, `hook_events` count, `model`; `agents` is recorded, never counted as a leak); `operator_leak` is true when a plugin is loaded, a skill is not one of the 15
   built-in skills of CLI 2.1.334 (`BUILTIN_SKILLS`), a slash command is plugin-namespaced (`a:b`) or any hook event appears. The user
@@ -109,7 +128,7 @@ are re-run with `--retry-errors`. `--selftest` checks the output parser and the 
   per-run temporary `HOME`, so it never reads or writes the user's `~/.cache/mesh-mcp` index cache
   and never touches a running `meshd`. Consequence: the index is cold at the start of every arm B
   run (the protocol's "warm index" is not reproduced), so B's wall time includes indexing.
-- `--warm-home DIR` (optional) copies `DIR/.cache/mesh-mcp` into each arm B/C/F/T run's own HOME, so a large workspace starts warm instead of paying the cold index inside the run (procedure: `tasks-k8s/README.md`).
+- `--warm-home DIR` (optional) copies `DIR/.cache/mesh-mcp` into each arm B/C/F/T run's own HOME, so a large workspace starts warm instead of paying the cold index inside the run.
 - The arms rotate per repetition (two arms: A,B then B,A; three: A,B,C then B,C,A then C,A,B). At least 3 reps per cell.
 - Arm C (optional, `--arms A B C --routing-file routing.md`) is arm B plus the routing text as the repository's
   `CLAUDE.md`, written for that run and removed after it; a repository with its own `CLAUDE.md` is refused.
@@ -118,7 +137,7 @@ are re-run with `--retry-errors`. `--selftest` checks the output parser and the 
 - Each row lists `outside_paths`: paths in tool inputs that leave the task repository. It is a heuristic, so an
   empty list is not proof that nothing outside was read.
 - A task with `"repos": {"child-dir": "<commit>"}` is a multi-repository task: `repo` is a workspace whose children are
-  separate git repositories (example: `tasks-multi/`). The agent runs in the workspace, each child is reset and checked at
+  separate git repositories. The agent runs in the workspace, each child is reset and checked at
   its own commit, `outside_paths` is relative to the workspace, arm C's `CLAUDE.md` goes at the workspace root (refused if
   one exists) and, without a `mesh_config` in the task, B, C and F index every child as a root.
 - Each run needs a clean working tree at the task's `commit`; `--reset-worktree` resets the task

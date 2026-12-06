@@ -66,9 +66,7 @@ TARGET_TRIPLE="${TARGET_ARCH}-${TARGET_OS}"
 echo -e "✔ Detected target: ${GREEN}${TARGET_TRIPLE}${RESET}"
 
 # 2. Determine download URL. "latest" is GitHub's Latest-flagged release (the newest tagged
-# release, not the rolling build of main); MESH_VERSION=vX.Y.Z pins one. Tags are not ordered
-# by version number here: 1.0.0 replaces 8.0.1 because it was published later, and
-# MESH_VERSION=v8.0.1 reinstalls the old one.
+# release, not the rolling build of main); MESH_VERSION=vX.Y.Z pins one.
 if [ "$VERSION" = "latest" ]; then
   DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/mesh-mcp-${TARGET_TRIPLE}.${EXT}"
 else

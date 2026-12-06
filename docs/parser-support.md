@@ -86,12 +86,12 @@ blocks, with the original line numbers.
 
 Not recognised at all (non-exhaustive; absence from the table above means invisible): Socket.IO /
 NestJS WebSocket gateways, Temporal, server-sent events, ORMs (Prisma, TypeORM). EventEmitter2 /
-`@OnEvent`, NestJS CQRS buses and sagas and `@Cron` schedulers are in-process buses since 9.0
+`@OnEvent`, NestJS CQRS buses and sagas and `@Cron` schedulers are in-process buses
 ([3.5](#35-in-process-buses-and-schedules)). The BullMQ decorators `@Processor` /
 `@InjectQueue`, `@nestjs/bull(mq)`, `@RabbitSubscribe` / `@RabbitRPC` and `@SqsMessageHandler` are
 recognised.
 
-Where it stops (all listed in `CHANGELOG.md` 7.1.0 to 7.1.10):
+Where it stops:
 - A name taken from a parameter, a config object or a runtime registry is not a name and records
   nothing. Declare the registry with a custom pattern. (`process.env.X` and `configService.get('X')`
   record a `${X}` placeholder, section 3.6.)
@@ -99,7 +99,7 @@ Where it stops (all listed in `CHANGELOG.md` 7.1.0 to 7.1.10):
   as a named function, inherited controller bases, and HTTP client calls are not linked.
 - Template-only component usage (auto-imported Vue/Nuxt components with no `import`) is not seen.
 - A Kafka topic, a Redis stream, a RabbitMQ queue, an SNS topic and so on that share a name are
-  separate channels since 9.0 (broker-qualified keys, [architecture 3.4](architecture.md#34-broker-qualified-topic-keys)):
+  separate channels (broker-qualified keys, [architecture 3.4](architecture.md#34-broker-qualified-topic-keys)):
   each site carries the broker its client library speaks to. A NestJS `@EventPattern`,
   `@MessagePattern` or `client.emit` has no statically known broker (the transport is configured
   elsewhere): it joins every channel of its name, `heuristic`, while two or more brokers use the name.
@@ -127,7 +127,7 @@ a convention, and a convention the table lacks is invisible.
 | In-process events | `@EventListener`, `@TransactionalEventListener`, `ApplicationListener<E>`, `publishEvent(new E(...))`, `@Scheduled`: [3.5](#35-in-process-buses-and-schedules); Axon commands and events: [3.14](#314-axon-framework-java-and-kotlin); Spring Cloud Stream bindings: [3.15](#315-spring-cloud-stream-java-and-kotlin); Kafka Streams sources and sinks: [3.17](#317-kafka-streams-java-and-kotlin) |
 | HTTP | Spring MVC mappings, JAX-RS annotations |
 
-Kafka producers are found by the TYPE of the receiver, not its name (9.0 T21). A call `x.send(...)` is
+Kafka producers are found by the TYPE of the receiver, not its name. A call `x.send(...)` is
 a producer when `x` is a field (also `this.x`), parameter or local variable whose nearest declaration in the file
 has the type `KafkaTemplate`, `KafkaOperations`, `ReactiveKafkaProducerTemplate`, `KafkaProducer` or kafka-clients'
 `Producer`, with or without generics, imported from `org.springframework.kafka` / `org.apache.kafka` or written fully
@@ -138,7 +138,7 @@ named `kafkaTemplate` (a `RabbitTemplate` is read as RabbitMQ, 3.7). Only a rece
 (inherited from a superclass) or declares without an explicit type (`var x = factory.make()`, a lambda parameter) falls
 back to the earlier rule: its name contains "kafka". The topic is the first argument: a string literal,
 `new ProducerRecord<>("t", ..)` with a literal first argument, or an `@Value("${a.b}")` field or parameter, and
-since ticket 72 also what the file pins to one literal: a string field or constant of the class that nothing in the
+also what the file pins to one literal: a string field or constant of the class that nothing in the
 class assigns (not on a `@ConfigurationProperties`, `@Setter` or `@Data` class unless `final`, and not a field
 carrying `@Value`, `@Autowired`, `@Inject` or `@Resource`), a local of the method declared once with an initializer and
 assigned nowhere, and the topic a same-class helper returns (`send(buildRecord(k, v, topic))`, `String norm(String t)
@@ -197,12 +197,12 @@ above are read; constants are resolved within the file, not across packages.
 | Events | `confluent_kafka`, `kafka-python`, `aiokafka` producers and consumers; Celery tasks as queues, only on a Celery origin (below); module constants resolved; RabbitMQ (pika, aio-pika, kombu), Redis, NATS, SQS / SNS, Google Pub/Sub ([3.10](#310-python-brokers)); an environment variable read is a `${KEY}` placeholder (3.6) |
 | HTTP | routes on decorators of `app`, `router` or `api_router` (Flask, FastAPI); a Blueprint (`@bp.route`) is not read |
 
-**Celery is read through the file's imports and names (9.0 T15).** A decorator is a Celery task
+**Celery is read through the file's imports and names.** A decorator is a Celery task
 consumer, and a `.delay(...)` / `.apply_async(...)` a producer, only when the parsed `import`
-statements and the module-level names (never a comment or a string) say so. Before 9.0 any decorator
-that contained `@task`, `@celery` or `.task` was a consumer, so every Locust `@task` was a "Celery
-consumer" (21 of 21 event rows on otel-demo and bank-of-anthos were such rows); the same reader never
-saw `@shared_task` or an alias such as `@st`, which it now does. Words are matched on tokens, never
+statements and the module-level names (never a comment or a string) say so. Matching any decorator
+that contains `@task`, `@celery` or `.task` would make every Locust `@task` a "Celery
+consumer" (21 of 21 event rows on otel-demo and bank-of-anthos were such rows) and would miss
+`@shared_task` or an alias such as `@st`. Words are matched on tokens, never
 substrings: a module path or name "holds `celery`" when a dotted segment or a `_`-token of it is
 `celery` (`proj.celery`, `my_celery`, `celery_app`; not `mycelery_utils`, `celeryman`), and "has a
 `tasks` segment" only for a whole dotted segment (`myapp.tasks`; not `subtasks`, `taskstore`,
@@ -220,7 +220,7 @@ substrings: a module path or name "holds `celery`" when a dotted segment or a `_
   a name holding `celery`, or from a module with a `tasks` segment (`from proj.celery import app`,
   `from proj import celery_app`, `from myapp.tasks import app`). Importing `celery` somewhere else in
   the file is not enough: `import celery` next to `@locust.task` reads nothing.
-- Consumer, app proven by another file (9.0 T33): `@x.task` where `x` is `from M import x`, or
+- Consumer, app proven by another file: `@x.task` where `x` is `from M import x`, or
   `@m.x.task` where `m` is an imported module, is a consumer when the indexed file that `M` names
   binds `x` at module level only to Celery calls (`from ..celeryconf import app`, `from config import
   app`, `from .. import celeryconf` + `@celeryconf.app.task`), whatever `M` is called. A relative `M`
@@ -395,7 +395,7 @@ Fixture and ground truth: `examples/eda/sql-outbox` and `tests/golden/events/sql
 
 ### 3.5 In-process buses and schedules
 
-9.0 (ticket T4) makes the application's own buses and schedulers visible to the event graph, so
+The application's own buses and schedulers are visible to the event graph, so
 `trace_flow` chains through them like it does through a broker. They are recorded under the broker
 `inproc`: an in-process event named like a Kafka topic is a different channel, never linked to it
 (`inproc:orders` and `kafka:orders` when both exist, [architecture 3.4](architecture.md#34-broker-qualified-topic-keys)).
@@ -515,10 +515,10 @@ format other than the above (JSON, TOML).
 
 ### 3.7 JVM brokers in Java
 
-Java reads the brokers below besides Kafka (9.0 T8a, tag `jvm_broker`). Each site is recorded under its
+Java reads the brokers below besides Kafka (tag `jvm_broker`). Each site is recorded under its
 own broker, so a queue named like a Kafka topic is another channel (`rabbitmq:orders`,
 `sqs:orders`, `jms:orders`; [architecture 3.4](architecture.md#34-broker-qualified-topic-keys)).
-`jms` is a broker key added by this ticket: the JMS API hides the provider (ActiveMQ, Artemis,
+`jms` is a broker key of its own: the JMS API hides the provider (ActiveMQ, Artemis,
 IBM MQ), which no call site shows.
 
 | Broker | Consumers | Producers | Key of a site |
@@ -673,10 +673,10 @@ recursive walk.
 
 ### 3.9 Go brokers
 
-Go reads the brokers below besides Kafka (9.0 T8b, tag `go_broker`). Each site is recorded under its
+Go reads the brokers below besides Kafka (tag `go_broker`). Each site is recorded under its
 own broker, so a queue named like a Kafka topic is another channel (`rabbitmq:orders`, `sqs:orders`;
 [architecture 3.4](architecture.md#34-broker-qualified-topic-keys)). The broker keys are the existing
-ones; the ticket adds none.
+ones.
 
 | Broker | Library | Consumers | Producers | Key of a site |
 | :--- | :--- | :--- | :--- | :--- |
@@ -763,7 +763,7 @@ test-file decoys).
 
 ### 3.10 Python brokers
 
-Python reads the brokers below besides Kafka and Celery (9.0 T8c, tag `py_broker`). Each site is
+Python reads the brokers below besides Kafka and Celery (tag `py_broker`). Each site is
 recorded under its own broker, so a queue named like a Kafka topic is another channel (`rabbitmq:orders`,
 `sqs:orders`; [architecture 3.4](architecture.md#34-broker-qualified-topic-keys)). No new broker key: the
 slugs are `rabbitmq`, `redis`, `nats`, `sqs`, `sns`, `pubsub` and `kafka`.
@@ -842,7 +842,7 @@ pass only guarantees that a call on a client it recognises is read once, under i
 
 A project that writes its events and jobs through its own helper (an outbox entity, a stream publisher)
 leaves no broker API call for the generic rules to read. The helper is declared in the config, and its
-calls become producers (9.0 T14b, tag `declared_call`, TypeScript and JavaScript):
+calls become producers (tag `declared_call`, TypeScript and JavaScript):
 
 ```toml
 [[engines.contracts.producer_calls]]
@@ -905,7 +905,7 @@ Fixture and ground truth: `examples/eda/declared-producers` and
 
 ### 3.12 C# brokers
 
-C# reads the buses below besides Confluent.Kafka (9.0 T8d, tag `cs_broker`). A site is recorded under its
+C# reads the buses below besides Confluent.Kafka (tag `cs_broker`). A site is recorded under its
 broker where the file shows it, so a queue named like a Kafka topic is another channel
 (`rabbitmq:orders`, `servicebus:orders`; [architecture 3.4](architecture.md#34-broker-qualified-topic-keys)).
 No new broker key: `rabbitmq`, `servicebus`, `sqs`, `inproc` and `kafka` are the slugs used.
@@ -978,7 +978,7 @@ uses the name, `heuristic`, and is never tagged `kafka`.
 Every site carries its broker with the producer or consumer, so `trace_flow` / `analyze_impact` never link two sites
 that know different brokers (3.7); `diff_mesh` names the broker of a removed site that is not Kafka. In an
 `analyze_impact` table the topic rows and the producer and consumer rows carry the qualifier (`rabbitmq:orders`,
-`servicebus:orders`, as for the other languages since 9.0 T17; a function or class reads `Send (kafka)`); a site of unknown broker keeps its bare name. A file whose top-level statements hold the sites (no class)
+`servicebus:orders`, as for the other languages; a function or class reads `Send (kafka)`); a site of unknown broker keeps its bare name. A file whose top-level statements hold the sites (no class)
 registers them on the call nodes.
 
 Bounds: at most 2,000 sites per file (`MAX_CS_BROKER_SITES_PER_FILE`) and 16,384 declared names; a file over a bound
@@ -1019,7 +1019,7 @@ wildcard queue, credential-named configuration keys, a parameter and a test file
 (`endpoint.Send(new BillOrder(...))` on a `var` holding a `GetSendEndpoint` result) is a real producer the pass
 does not read.
 
-### 3.13 AsyncAPI export and declared-versus-code diff (9.0 T12)
+### 3.13 AsyncAPI export and declared-versus-code diff
 
 No new extraction and no parse-cache change: the tool `export_asyncapi` ([mcp-tools](mcp-tools.md#tool-10-export_asyncapi))
 reads what the indexer already holds. The OBSERVED side is the topic hubs of the graph (per broker,
@@ -1051,7 +1051,7 @@ absent from it, and the document says so in its description and counts.
 
 ### 3.14 Axon Framework (Java and Kotlin)
 
-9.0 (ticket T27). As for Spring application events (3.5), the channel is the message class, by its simple name, under
+As for Spring application events (3.5), the channel is the message class, by its simple name, under
 the broker `inproc` (also when the application routes it through AMQP: that wiring is configuration, not a call site).
 Commands and events are both channels. Only a file that imports from `org.axonframework` (or writes the qualified name)
 is read.
@@ -1245,7 +1245,7 @@ no project, so its files fall to the one above it. Two event classes of one name
 
 ### 3.17 Kafka Streams (Java and Kotlin)
 
-Under the `kafka` broker, one node per call (9.0 T30).
+Under the `kafka` broker, one node per call.
 
 | Call | Receiver | Registers |
 | :--- | :--- | :--- |
@@ -1265,7 +1265,7 @@ calls that visibly starts from one, or from a `KTable` or a grouped stream. A ca
 companion or class `val`) that passes the shared constant-name rule, or a Java `@Value("${key}")` field or parameter
 declared `String` (its default follows [3.6](#36-config-driven-topics)). A collection or future never names a topic.
 `Owner.NAME` is read by the owner's simple name, so it does not resolve when two types of the file
-share that name, or when the file also imports a class of that name (9.0 T32).
+share that name, or when the file also imports a class of that name.
 Anything else registers nothing and is not counted, so **absence of a site is not evidence**: this includes
 MicroProfile / Quarkus `@ConfigProperty`, Kotlin `@Value`, local variables, method parameters, concatenations and
 `Pattern` subscriptions.

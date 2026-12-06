@@ -1,1 +1,0 @@
-- Add `docs/eda-known-limits.md`: a ledger of known event-driven analysis limits (16 rows) with a measured anchor, the loss count from the 16-repository benchmark, the regex-recipe result when one exists, and a proposed ticket, so each can become a ticket without re-investigating.

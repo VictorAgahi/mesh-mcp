@@ -206,8 +206,8 @@ sets `confidence = "exact"`. See [SETUP.md](SETUP.md#custom-contract-patterns).
 ### Will it read the events of your stack? Measured support
 
 The table above lists what the extractors recognise. How much of a real project they actually find was measured on 16 public
-event-driven repositories (pinned commits, a cold regex scan checked by hand as the reference): **out of the box, on the 9.0.0
-candidate (2026-11-30), mesh-mcp reports 22 of 704 production producer/consumer sites (3.1 %); 8.0.1 reported 5**. The corpus was
+event-driven repositories (pinned commits, a cold regex scan checked by hand as the reference): **out of the box, with no
+configuration (2026-11-30), mesh-mcp reports 22 of 704 production producer/consumer sites (3.1 %)**. The corpus was
 chosen to be hard (frameworks, in-house buses), so an average project should do better, but that is not measured yet.
 
 - Per stack, with the measured figure and a status (Supported / Partial / Minimal / Not read): [docs/eda-support-matrix.md](docs/eda-support-matrix.md),
@@ -244,7 +244,7 @@ from MeshMCP output), scored by `scripts/golden/score.py` against pinned commits
 | OpenTelemetry `otel-demo` | 13 | 100 % | 100 % |
 | Google `bank-of-anthos` | 0 (no gRPC) | 100 % | 100 % (nothing fabricated) |
 
-Source: `docs/quality.md`, 2026-09-26, Plan 4 step 4.5 (release binary, before/after on the same
+Source: `docs/quality.md`, 2026-09-26 (release binary, before/after on the same
 corpus). Enforced on every pull request by `.github/workflows/golden.yml` on `ubuntu-latest`,
 which fails below 1.0/1.0 on all three corpora.
 
@@ -264,7 +264,7 @@ The nightly job (`.github/workflows/nightly-bench.yml`, `ubuntu-latest`) generat
 5,000-file workspace with 8 service roots (`scripts/bench/gen_synthetic.py`) and fails if
 `scripts/bench/scale_bench.py` exceeds `scripts/bench/budgets.json`. A second nightly job runs the
 50,000-file tiers (plain and contract mix, median of 3 cold runs, `scripts/bench/tier_bench.py`
-against `budgets-50k.json`); its figures are in `docs/quality.md`, step 4.3. The table below is
+against `budgets-50k.json`); its figures are in `docs/quality.md`. The table below is
 the 5,000-file job:
 
 | Metric | Budget (`budgets.json`) | Measured at 6.0.0 (not re-measured since) |
@@ -282,21 +282,21 @@ developer workstation, two runs outside the repository. The budgets were set at 
 
 | What | Before | After | Source (`docs/quality.md`) and platform |
 | :--- | ---: | ---: | :--- |
-| Idle `meshd` CPU, macOS, 3,000 files in 503 directories, 10 min | 4.21 % (2 s polling) | 0.000 % (FSEvents) | 2026-09-27, step 4.2, macOS, shared loaded machine |
-| `git checkout` rewriting 3,000 files while searching | 3 partial index generations served mid-checkout | 1 generation after the checkout, identical to a cold index | 2026-09-27, step 4.2 (`scripts/test_git_storm.sh`) |
-| Parser memory for a 1.5 MB OpenAPI spec | 42.92 MB (28.7x file size) | 3.36 MB (2.2x) | 2026-09-27, step 4.9, Apple M2 |
-| 30 KB YAML file with alias fan-out (process peak delta) | 1,847.70 MB | 3.00 MB | 2026-09-27, step 4.9, Apple M2 |
-| Parse cache, 5,000-file corpus | 1,070 B/entry, one machine-wide file, no eviction | 1,171 B/entry, one file per workspace, quota + LRU; warm boot 127–136 ms | 2026-09-26, step 4.4, developer workstation |
-| `analyze_impact` on the `polyglot-shop` fixture, median of 51 calls | — | 24.5–26.7 µs (test asserts < 100 ms) | 2026-09-27, step 4.6a, Apple M2 |
-| Heaviest default `smart_search` page on the golden corpora | 15,418 bytes | 8,424 bytes | 2026-09-27, steps 4.13 and 4.1 note, macOS arm64 |
-| Empty `smart_search` page, `bank-of-anthos` | 2,133 bytes | 248 bytes | 2026-09-27, step 4.1 note, macOS arm64 |
+| Idle `meshd` CPU, macOS, 3,000 files in 503 directories, 10 min | 4.21 % (2 s polling) | 0.000 % (FSEvents) | 2026-09-27, macOS, shared loaded machine |
+| `git checkout` rewriting 3,000 files while searching | 3 partial index generations served mid-checkout | 1 generation after the checkout, identical to a cold index | 2026-09-27 (`scripts/test_git_storm.sh`) |
+| Parser memory for a 1.5 MB OpenAPI spec | 42.92 MB (28.7x file size) | 3.36 MB (2.2x) | 2026-09-27, Apple M2 |
+| 30 KB YAML file with alias fan-out (process peak delta) | 1,847.70 MB | 3.00 MB | 2026-09-27, Apple M2 |
+| Parse cache, 5,000-file corpus | 1,070 B/entry, one machine-wide file, no eviction | 1,171 B/entry, one file per workspace, quota + LRU; warm boot 127–136 ms | 2026-09-26, developer workstation |
+| `analyze_impact` on the `polyglot-shop` fixture, median of 51 calls | — | 24.5–26.7 µs (test asserts < 100 ms) | 2026-09-27, Apple M2 |
+| Heaviest default `smart_search` page on the golden corpora | 15,418 bytes | 8,424 bytes | 2026-09-27, macOS arm64 |
+| Empty `smart_search` page, `bank-of-anthos` | 2,133 bytes | 248 bytes | 2026-09-27, macOS arm64 |
 
 ### What is not measured yet
 
 - **Token or cost savings.** MeshMCP makes no quantified claim here. Bodies are stripped from
   search results and pages are capped, but whether an agent ends up using fewer tokens on real
-  tasks is what the pilot's A/B protocol in [docs/pilot-scorecard.md](docs/pilot-scorecard.md)
-  will measure. That grid is empty until the pilot has run.
+  tasks is what the A/B protocol in [scripts/bench/agent-ab/README.md](scripts/bench/agent-ab/README.md)
+  is built to measure. No such run has been published.
 - Accuracy of HTTP route extraction, and of `analyze_impact` beyond one hop, against ground truth.
   (Event extraction is measured on 16 public repositories: see "Will it read the events of your
   stack?" above.)
@@ -318,9 +318,9 @@ What is known:
 contract edges, doc sections, properties) and the syntax tree is dropped
 ([architecture](docs/architecture.md)). The resident state is that graph, not the code. The peak,
 though, is reached during the first parallel parse, not at rest
-(`docs/quality.md`, step 3.5: "dominated by the parallel parse phase and the resident graph").
+(`docs/quality.md`: "dominated by the parallel parse phase and the resident graph").
 
-**Measured peaks** (`docs/quality.md`, Plan 4 step 4.3; Apple M2, 16 GB, macOS; peak memory footprint
+**Measured peaks** (`docs/quality.md`; Apple M2, 16 GB, macOS; peak memory footprint
 of the server over a cold boot, median of 3 runs; synthetic corpora are small uniform files):
 
 | Corpus | Files indexed | Peak footprint | Boot |
@@ -335,7 +335,7 @@ of the server over a cold boot, median of 3 runs; synthetic corpora are small un
 
 Linux (GitHub runner, 50k files, provisional): 205 MB plain, 299 MB with contracts. The 49 MB
 peak RSS in the 5,000-file budget table above is a different metric and an older build (6.0.0) from the
-39 MB footprint here (macOS peak memory footprint, step 4.3 binary); the two are not comparable.
+39 MB footprint here (macOS peak memory footprint, same binary); the two are not comparable.
 
 What this shows, and what it does not:
 - Memory is **not a function of file count alone**. `vscode` peaks at 4x the 200,000-file synthetic
@@ -345,7 +345,7 @@ What this shows, and what it does not:
 - Boot time is also real-code dependent: about 5x the synthetic rate per file on `kubernetes`.
   Until the first snapshot is installed, a tool call answers "still indexing".
 - Not measured: hundreds of roots in one workspace, many worktrees at once, a `meshd` left running
-  for weeks. The multi-root real workspace cited in the changelog has 16 roots and 3,565 files (7.1.9).
+  for weeks. The multi-root real workspace cited in the changelog has 16 roots and 3,565 files.
 - To get your own number, run `mesh-mcp doctor` (file counts, rejected files, daemon state) and,
   for a peak, the harness against your checkout, read-only:
   `scripts/bench/tier_bench.py --repo <path> --workdir /tmp/mesh-real` ([docs/benchmarks.md](docs/benchmarks.md)).
@@ -413,7 +413,7 @@ Details: [docs/architecture.md](docs/architecture.md) (jail, sandbox, audit) and
 
 ## Status and known limitations
 
-- **Version 8.0.0** on `main`. Single Rust workspace (`mesh-core`, `mesh-parsers`,
+- **Version 1.0.0** on `main`. Single Rust workspace (`mesh-core`, `mesh-parsers`,
   `mesh-server`, `mesh-daemon`); pull-request CI runs formatting, strict Clippy, and the test suite on Linux,
   plus the determinism and golden-corpus gates; macOS and Windows run weekly and never block a merge.
 - **Ready for a pilot, not yet validated in production use.** The A/B pilot is the next
@@ -449,7 +449,7 @@ Details: [docs/architecture.md](docs/architecture.md) (jail, sandbox, audit) and
 | [docs/development.md](docs/development.md) | Building, testing, adding a language or a JS / TS framework, `doctor`, daemon config reload. |
 | [docs/agent-setup.md](docs/agent-setup.md) | Setup guide written for an AI agent installing MeshMCP (`mesh-mcp agent-guide`). |
 | [CHANGELOG.md](CHANGELOG.md) | Every release, with behaviour changes and known limits. |
-| [docs/pilot-scorecard.md](docs/pilot-scorecard.md) | A/B protocol for the pilot. |
+| [scripts/bench/agent-ab/README.md](scripts/bench/agent-ab/README.md) | A/B protocol and runner for agent token and success measurements. |
 
 Contributors: the architectural invariants a change must preserve are in [CLAUDE.md](CLAUDE.md)
 and [AGENT.md](AGENT.md); task-specific guides for coding agents are in

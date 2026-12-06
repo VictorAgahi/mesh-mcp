@@ -72,8 +72,8 @@ when it matters.
 
 - **Token or cost savings.** Stripping function bodies and capping pages reduce what a single
   answer contains, but whether an agent spends fewer tokens to finish real work depends on how it
-  uses the tools. That is measured by the pilot's A/B protocol,
-  [`pilot-scorecard.md`](pilot-scorecard.md), and nothing is claimed before it is filled in.
+  uses the tools. That is measured by the A/B protocol in
+  [`scripts/bench/agent-ab/README.md`](../scripts/bench/agent-ab/README.md); no such run has been published, so nothing is claimed.
 - **Comparisons with other tools.** No head-to-head benchmark against language servers or code
   search products has been run.
 - **Results on your repository.** Synthetic corpora are reproducible but not representative of

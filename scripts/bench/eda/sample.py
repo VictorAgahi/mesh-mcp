@@ -4,7 +4,7 @@
 Writes one markdown file: for each sampled site, the pattern row that matched and CONTEXT lines around it, with an
 empty `verdict:` line (yes / no + reason). The draw is deterministic (same truth file, same sites).
 
-usage: sample.py LABEL [--n 25] [--root ~/bench-repos-eda] [--dir CLONE_DIR_NAME] [--out FILE]
+usage: sample.py LABEL [--n 25] [--root $BENCH_REPOS_EDA] [--dir CLONE_DIR_NAME] [--out FILE]
 """
 import argparse
 import hashlib
@@ -50,7 +50,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("label")
     ap.add_argument("--n", type=int, default=25)
-    ap.add_argument("--root", default=os.path.expanduser("~/bench-repos-eda"))
+    ap.add_argument("--root", default=os.environ.get("BENCH_REPOS_EDA", os.path.expanduser("~/.cache/mesh-bench/eda")))
     ap.add_argument("--dir", help="clone directory name when it differs from the label")
     ap.add_argument("--out")
     a = ap.parse_args()

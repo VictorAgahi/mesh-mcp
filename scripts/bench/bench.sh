@@ -26,7 +26,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 REPOS_FILE="${1:-$SCRIPT_DIR/repos.txt}"
-CLONE_DIR="${2:-$HOME/bench-repos}"
+CLONE_DIR="${2:-${BENCH_REPOS:-$HOME/.cache/mesh-bench/repos}}"
 RESULTS_DIR="$SCRIPT_DIR/results/$(date +%Y%m%d-%H%M%S)"
 
 CLONE_JOBS="${CLONE_JOBS:-6}"

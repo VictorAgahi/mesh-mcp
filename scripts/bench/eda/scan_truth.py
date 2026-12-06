@@ -152,7 +152,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("corpus")
     ap.add_argument("names", nargs="*")
-    ap.add_argument("--root", default=os.path.expanduser("~/bench-repos-eda"))
+    ap.add_argument("--root", default=os.environ.get("BENCH_REPOS_EDA", os.path.expanduser("~/.cache/mesh-bench/eda")))
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "truth"))
     a = ap.parse_args()
     corpus = json.load(open(a.corpus))

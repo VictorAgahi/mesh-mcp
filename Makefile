@@ -1,6 +1,6 @@
 # Developer loop for agents and humans. Every target runs in the DEV profile (never --release) unless it says so.
 # CI (Linux, .github/workflows/ci.yml) runs the full suite; these targets run only what a change touches.
-# CARGO_TARGET_DIR defaults to ~/cargo-targets/<worktree dir name> (set by scripts/dev/lib.sh); BASE defaults to origin/p9/base.
+# CARGO_TARGET_DIR defaults to $MESH_DEV_DIR/<worktree dir name> (MESH_DEV_DIR defaults to ~/.cache/mesh-mcp-dev) (set by scripts/dev/lib.sh); BASE defaults to origin/p9/base.
 SHELL := /bin/bash
 D := scripts/dev
 

@@ -15,10 +15,8 @@ on:
     paths-ignore:
       - "docs/**"
       - "**/*.md"
-      - "changelog.d/**"
       - "scripts/bench/eda/**"
       - "scripts/dev/**"
-      - ".claude/skills/**"
 
 # A new push to the same ref cancels the run still going for it (PRs only: a main push is never cancelled).
 concurrency:

@@ -3,7 +3,7 @@
 # disk cost until files diverge). Workspace crates rebuild (their path differs), registry deps and the tree-sitter
 # C grammars do not. `make warm REFRESH=1` rebuilds the baseline from THIS worktree: run it on a fresh p9/base.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-BASELINE="${WARM_BASELINE:-$HOME/cargo-targets/dev-base}"
+BASELINE="${WARM_BASELINE:-$MESH_DEV_DIR/dev-base}"
 if [ "${REFRESH:-}" = "1" ]; then
   rm -rf "$BASELINE"
   CARGO_TARGET_DIR="$BASELINE" cargo test --workspace --no-run --manifest-path "$ROOT/Cargo.toml" 2>&1 | tail -2

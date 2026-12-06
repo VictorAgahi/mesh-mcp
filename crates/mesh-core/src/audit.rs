@@ -1820,8 +1820,7 @@ mod tests {
         assert!(m.ends_with("...") && !m.contains('\n'));
 
         // A long hyphenated directory name is not a token.
-        let path =
-            "x/-Users-victoragahi-Developer-causalmesh/c758ea9a-eb19-4085-b418-b0d8bdef0e98/s";
+        let path = "x/-Users-alice-Developer-myproject/c758ea9a-eb19-4085-b418-b0d8bdef0e98/s";
         assert_eq!(sanitize_error_message(path, None), path);
 
         // Plain text is left alone.

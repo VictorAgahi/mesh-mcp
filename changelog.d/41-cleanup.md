@@ -1,1 +1,0 @@
-- Repository cleanup: superseded benchmark runs, never-judged corpus notes, `scripts/bench/token-compare/` and raw agent A/B rows removed (tag `pre-cleanup` keeps them); reference measures frozen in `scripts/golden/REFERENCE.md`.

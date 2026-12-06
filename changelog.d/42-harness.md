@@ -1,1 +1,0 @@
-- Agent harness v0: planner, implementer and reviewer roles, a review checklist, and `scripts/dev/drift.py` (CI job "Docs drift"); stale tool counts and `contracts.rs` paths it found are fixed.

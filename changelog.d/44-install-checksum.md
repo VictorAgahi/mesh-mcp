@@ -1,1 +1,0 @@
-- `install.sh` verifies the archive against the release's `.sha256` and installs nothing on a missing or wrong checksum.

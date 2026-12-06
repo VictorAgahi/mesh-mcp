@@ -1,2 +1,0 @@
-producer ProcessUnsnoozeJob ws_socket_queue
-worker SocketWorkerService

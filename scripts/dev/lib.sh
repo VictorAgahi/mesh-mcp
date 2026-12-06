@@ -4,7 +4,9 @@ set -euo pipefail
 
 ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 BASE="${BASE:-origin/p9/base}"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/cargo-targets/$(basename "$ROOT")}"
+# Where per-worktree target dirs, the warm baseline and the stable tool binary live.
+MESH_DEV_DIR="${MESH_DEV_DIR:-$HOME/.cache/mesh-mcp-dev}"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$MESH_DEV_DIR/$(basename "$ROOT")}"
 
 # Files changed since the merge-base with $BASE: commits, working tree and untracked files.
 changed_files() {

@@ -37,7 +37,7 @@ exec $SHELL
 mesh-mcp --version
 ```
 
-`install.sh` downloads the latest tagged release (`MESH_VERSION=vX.Y.Z` pins another one; a lower number is accepted, so a rollback to 8.0.1 works) for macOS
+`install.sh` downloads the latest tagged release (`MESH_VERSION=vX.Y.Z` pins another one) for macOS
 (Apple Silicon and Intel), Linux x86-64 and Windows x86-64. On other platforms (Linux arm64, for
 example) it falls back to `cargo install` from the repository, which needs a Rust toolchain.
 
@@ -85,9 +85,9 @@ During the pilot, `mesh-mcp stats --since all` reports calls per session (one pe
 connection; `--session <id>` keeps one), per-tool latency p50/p95 (p95 from 20 timed calls on),
 the `isError` rate, the index cache hit rate and `meshd` restarts from the local audit database;
 `--json` prints the same summary on stdout. Failed calls are listed with their three most frequent
-sanitized error messages per tool (since 7.1.8; older rows have none). Point `MESH_AUDIT_DB` (or `stats --db`) at a
+sanitized error messages per tool (rows recorded by older versions have none). Point `MESH_AUDIT_DB` (or `stats --db`) at a
 dedicated file to keep pilot calls apart from any other use of MeshMCP on the machine. The A/B
-measurement protocol is in [`docs/pilot-scorecard.md`](docs/pilot-scorecard.md).
+measurement protocol is in [`scripts/bench/agent-ab/README.md`](scripts/bench/agent-ab/README.md).
 
 ### Try it on the bundled demo
 
@@ -266,7 +266,7 @@ mesh-mcp doctor
 Abridged output (the exact lines depend on the platform and configuration):
 
 ```
-Running MeshMCP Diagnostic Healthcheck (v8.0.0, commit: ...)...
+Running MeshMCP Diagnostic Healthcheck (v1.0.0, commit: ...)...
 
 ✔ Config syntax: valid (.agents/mesh-mcp.toml)
 ℹ Project skills: none configured ([engines.policy.skills])
@@ -338,7 +338,7 @@ It also writes a short routing section into `CLAUDE.md` and `AGENTS.md` at the w
 (the questions an agent asks and the tool that answers each, results as a verifiable `path:line` starting point, and a
 `ToolSearch select:` line in `CLAUDE.md` only), between `<!-- mesh-mcp:begin … -->` and
 `<!-- mesh-mcp:end -->`. Re-running replaces the section in place and leaves the rest of each file
-alone; a half-marked file is left untouched with a warning. In one small bench (`CHANGELOG.md` 7.0.19) a project file
+alone; a half-marked file is left untouched with a warning. In one small bench a project file
 was followed where the server's own `initialize.instructions` were not; one data point, not a rule.
 
 ### Verify by hand
@@ -430,7 +430,7 @@ meshd --idle-timeout-minutes 30    # foreground, indexes the cwd's workspace
 pkill meshd                        # stop all daemons; the next `mesh-mcp run` respawns one per repository
 ```
 
-If you're upgrading from a version before P0 step 1.8 and see more than one `meshd` process, or
+If you're upgrading from an older version and see more than one `meshd` process, or
 a socket at the old shared path (`~/.cache/mesh/meshd.sock`), it's safe to `pkill meshd` once —
 every `mesh-mcp run` afterward resolves and (re)spawns the correct per-workspace daemon on its
 own.
@@ -494,7 +494,7 @@ by type), so a declarative match is a lead to verify, not a fact. Set `confidenc
 on a pattern only when it captures the literal topic string. Any other value, or an unknown
 key, is rejected when the config is loaded, and `mesh-mcp doctor` flags a `confidence` set on a
 `saga` or `rpc` pattern (it has no effect there) and warns once while any topic pattern has no
-explicit `confidence`. Before 7.1.8 every pattern edge was `exact`.
+explicit `confidence`.
 
 Producers and consumers naming the same topic get linked automatically, which is what makes
 `analyze_impact` able to trace an event end to end.
@@ -735,7 +735,7 @@ Every key below changes behaviour.
 | `[workspace]` `name`, `version`, `workspace_root`, `roots`, `exclude_patterns` | **wired** |
 | `[workspace]` `crawl_max_depth` | **wired** — directory levels every crawl reads below a root (default 24, range 1 to 64, was a fixed 10 before); a change rebuilds the index; `doctor` warns when directories sit at the limit |
 | `[workspace]` `http_prefix` | **wired** — global HTTP route prefix (`"/api/v1"`) shown on routes and accepted optionally when matching |
-| `[workspace.http_prefixes]` | **wired** — per-root override of `http_prefix`, keyed by root directory name, path relative to the workspace root, or a glob on either (7.1.9) |
+| `[workspace.http_prefixes]` | **wired** — per-root override of `http_prefix`, keyed by root directory name, path relative to the workspace root, or a glob on either |
 | `[workspace.mount_aliases]` | **wired** — translates container bind-mount paths (e.g. `/workspace`) to local host roots |
 | `[engines.docs]` `enabled`, `paths`, `aliases`, `stop_words`, `exact_phrase_boost`, `fuzzy_fallback`, `sanitize_prompt_injections` | **wired** — `enabled` toggles doc indexing, `paths` restricts doc scope (`"docs/**"` or `"${workspace_root}/docs/**"`), `fuzzy_fallback` controls full-text fallback |
 | `[[engines.contracts.patterns]]` `name`, `kind`, `file_pattern`, `regex`, `target_group`, `topic`, `consumer_group`, `confidence` | **wired** — `topic` (a fixed topic for every match, instead of a captured `target_group`; not empty, not combined with a `target_group` other than 1) binds a call through a handle such as `reportQueue.add(`; `confidence` (`exact` or `heuristic`, topic patterns only, default `heuristic` since 7.1.8) is the confidence of the edges the pattern creates; editing a pattern re-extracts only the files it applies to |

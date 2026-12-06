@@ -29,7 +29,7 @@ fresh-1 9.0 gains: 88 of 96 come from one MediatR repository, 8 from one NestJS 
 - saleor is held-out; its code was read to diagnose this, so it no longer counts as unseen for Celery.
 - nats.go: the 21 distinct names gone are log format strings and header keys 8.0.1 reported as consumers.
 
-### After the fix (T33, `celery-fix/`, 54 repositories)
+### After the Celery fix (54 repositories)
 
 A module-level app proven in its defining file now decides it. Matched truth sites 933 -> 1013 of 2020; only two
 repositories changed: saleor 0 -> 73 of 126 (8.0.1: 74), celery/celery 117 -> 124 of 144. saleor reports no name
@@ -78,7 +78,7 @@ mesh-mcp where it already reads the idiom. The earlier tables in this file are o
 | all | 49/54 | 2263 | 266 | 1154 | 41.1% | 14 |
 
 fresh-1 includes saleor after the T33 fix, made by reading it: it is not an unseen-code figure.
-Results: `truth2-801/`, `truth2-90/` (the latter with the direct-lookup change of the Celery app table).
+Results: `truth2-90/` (with the direct-lookup change of the Celery app table).
 
 **Library precision, by sample.** 38 random sites outside the truth (nats.go 8, nats.py 8, celery 6,
 rabbitmq-tutorials 8, pika 6, kafkajs 2): 37 correspond to a messaging call or task in the source, 1 is false

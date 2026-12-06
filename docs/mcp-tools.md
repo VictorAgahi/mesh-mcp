@@ -78,7 +78,7 @@ Results are **ranked and paginated**: exact-name matches first, then prefix, the
 (ties: protocol declarations before plain classes, then path). A page holds at most `limit`
 files (default 20, max 100) starting at `offset`, **and stops at about 8 KB of rendered results**
 (`DEFAULT_PAGE_BUDGET_BYTES`, calibrated on measured golden-corpus pages — see
-`docs/quality.md`, 2026-09-27), whichever comes first; the not-indexed note of step 4.1 comes on
+`docs/quality.md`, 2026-09-27), whichever comes first; the not-indexed note comes on
 top (it names only rejected source files — a tree-sitter language or YAML — never images,
 lockfiles or prose; `mesh-mcp doctor` lists every rejected file). Only that page's files are read and
 decapitated — a broad query over 30,000 files no longer parses every hit. Each result's rendered
@@ -376,7 +376,7 @@ wire-format section described below:
 The file checked is the `.proto` of the resolved proto definition, or `target` itself when it is a
 `.proto` path. The path goes through `ValidatedScope` (a path outside the roots is `-32602`).
 
-**Relative `.proto` paths (7.1.8).** A relative `.proto` target that does not exist as written
+**Relative `.proto` paths.** A relative `.proto` target that does not exist as written
 (for example `proto/foo/bar.proto` when the file is `proto-registry/proto/foo/bar.proto`) is matched
 by trailing path components against the `.proto` files of the current index (no I/O; a crawl
 of the roots only while no index exists). The target needs at least one directory component: a
@@ -387,7 +387,7 @@ call fails with `-32602` and the list, without one the trace is kept and the che
 the list. No match lists the closest files by name. A path with `..`, an absolute path and anything
 outside the roots never reaches this search: the jail and its `-32602` are unchanged.
 
-**Canonical copies (7.1.9).** When several files match and `[engines.contracts.grpc] proto_dirs`
+**Canonical copies.** When several files match and `[engines.contracts.grpc] proto_dirs`
 is configured, the candidates under a `proto_dirs` entry are the canonical ones. Exactly one: it
 is used, the `### Resolved path` heading says so and lists the other copies as "Also found, not
 used" (a generated package copy tracked in Git, for example). Several: only those are listed.
@@ -507,7 +507,7 @@ event is indexed only in test files, they say so.
 When a no-producer or no-consumer note fires, the result points to a `[[engines.contracts.patterns]]` of kind
 `topic_producer` (or `topic_consumer`) to declare a project-specific registry (see `SETUP.md`).
 Non-literal publish call sites are not recorded by the indexer, so the notes above list no dynamic
-emitters. Since 9.0 the first page of an event answer ends with a separate section instead, computed by the same
+emitters. The first page of an event answer ends with a separate section instead, computed by the same
 broker-agnostic scan as `mesh-mcp coverage` (by the first event query of a snapshot, kept in that snapshot; files edited
 since the index read them are left out and counted: "K files changed since the last index were not scanned"; files the index never read, rejected by its line-length or binary guard or new since, have their own line: "K files the index did not read (...) were not scanned"): "Message-like calls the graph
 did not bind (N in the files of this answer, M in the workspace; coverage X %)", then up to 10 `path:line  text` lines taken from the
@@ -547,7 +547,7 @@ written, it is tried once more with `.`, `:`, `-`, `/` turned into `_`, so the v
 (`event.created`) finds the member-keyed topic (`event_created`). Rows in test files are left out and
 counted unless `include_tests: true`.
 
-Since 9.0 a name used on two or more message brokers is two channels (broker-qualified keys,
+A name used on two or more message brokers is two channels (broker-qualified keys,
 [architecture 3.4](architecture.md#34-broker-qualified-topic-keys)). Its topic rows are named
 `kafka:orders`, `rabbitmq:orders`; a bare target (`orders`) lists them all, a qualified one
 (`kafka:orders`) lists that broker's channel only. A producer or consumer whose broker is not
@@ -581,7 +581,7 @@ step names the pattern it really is (``consume `kitchen.* (covers kitchen.accept
 says ``no direct consumer (covered by `kitchen.*`)`` instead of a chain end.
 
 #### Depth
-Since 9.0, each hop past the first comes from the chain engine that `trace_flow` renders
+Each hop past the first comes from the chain engine that `trace_flow` renders
 (`crates/mesh-core/src/contracts/flow.rs`): from each consumer reached on the previous hop, the
 resolved intra-repository calls (`Calls` edges) to every publish they reach, then that topic's
 consumers. `depth: N` here follows `N - 1` event levels, the same set of producers, topics and
@@ -589,7 +589,7 @@ consumers as `trace_flow` with `event_depth: N - 1` and no fan-out cap (a shared
 the fixtures). The matrix lists those elements as rows; `trace_flow` shows the call path of each hop.
 
 Where no call path reaches a publish (a language without call extraction yet, a call the resolver
-could not follow), the 8.x rule is the fallback: the producers declared in the same file as the
+could not follow), the fallback is the same-file rule: the producers declared in the same file as the
 consumer (a handler that re-emits from a `produce:` pattern or another method). That fallback is
 labelled: those rows are `heuristic`, and the output says the walk used them. A consumer whose own
 node carries a `Produces` edge is followed through that edge as before.
@@ -608,7 +608,7 @@ The graph has no "service" field, so a service is a workspace **root** (`repo_id
 - A service-level client (bound to the method's service — `NewFooServiceClient`, `getService('FooService')` — not to the method) is capped at `heuristic`: the edge proves the binding, not that this method is called.
 - **Dedup**: one row per `(element, role, via)`; reached by several paths, the strongest confidence wins (exact > heuristic > ambiguous), then `EXTERNAL` on a tie. A direct-match row is dropped when the same element and role also has a row linked through a contract.
 - **Handler in a consumer row**: a consumer row's `Via` cell names the callable its consume site lies in (`Class.method` or `function`), for every language: the kept call-layer callable, else the one the file's stored facts place around the site. It is empty at module level and for a class-level decorator (a class is not a callable). A wildcard consumer reads ``wildcard kitchen.*, in `Class.method` ``. In TypeScript a decorated method or arrow-function field spans from its first decorator, so a pattern on a decorator line (`@OnX({ name: 'topic' })`) names the decorated handler; the printed location of such a callable is its first decorator line.
-- **Celery queue as target** (9.0 T105b): a literal `queue=` on a task decorator (`@app.task(queue="Q")`) or on a send (`t.apply_async(queue="Q")`, `t.s(..).set(queue="Q").apply_async()`, `t.signature(.., queue="Q").apply_async()`) makes `Q` a target: the rows are the producers and consumers the queue carries, `Via` names the task (`task bake_loaf`), and a send's own `queue=` wins over the decorator's. The queue joins no topic and adds no edge, so it never chains one task to another. A literal `task_routes` dict (`task_routes`, `CELERY_TASK_ROUTES` or `CELERY_ROUTES`, at module level or as `<x>.conf.<name>`, entries `"pkg.mod.*": {"queue": "Q"}`) also routes tasks to `Q`, found by dotted name at query time (`*` matches any characters, exact keys before globs, first matching key wins; a task is named, for each settings file, by its file path made relative to each ancestor directory of the settings file that also holds the task file (up to the workspace root), dotted, plus the function: `mysite/settings.py` names `polls/tasks.py::vote` `polls.tasks.vote`, `shop/proj/settings.py` names `shop/billing/tasks.py::charge` `billing.tasks.charge` and `shop.billing.tasks.charge`, and a task outside every such directory is not named at all (the Python import root is guessed, not read); a queue only a `task_routes` entry names answers with the queue note even when no task matched (an empty list is no proof); the last assignment of the file wins, as in Celery; a task is named by its function (`<module>.<function>`) or by a dotted `name=` of its decorator, never by a topic it consumes): those rows are `heuristic`, and a task that also has its own decorator `queue=` is listed under both queues (Celery's order between the two is not encoded). Not read: `.delay(queue=..)` (a task argument), `send_task`, a regex key or a value that is not `{"queue": ".."}`, a `name=` override without a dot, router functions or classes, `task_default_queue`, a non-literal name, a canvas. A target that is no topic and no queue matches by substring and says so (`No topic or Celery queue is named ..`), listing the topics.
+- **Celery queue as target**: a literal `queue=` on a task decorator (`@app.task(queue="Q")`) or on a send (`t.apply_async(queue="Q")`, `t.s(..).set(queue="Q").apply_async()`, `t.signature(.., queue="Q").apply_async()`) makes `Q` a target: the rows are the producers and consumers the queue carries, `Via` names the task (`task bake_loaf`), and a send's own `queue=` wins over the decorator's. The queue joins no topic and adds no edge, so it never chains one task to another. A literal `task_routes` dict (`task_routes`, `CELERY_TASK_ROUTES` or `CELERY_ROUTES`, at module level or as `<x>.conf.<name>`, entries `"pkg.mod.*": {"queue": "Q"}`) also routes tasks to `Q`, found by dotted name at query time (`*` matches any characters, exact keys before globs, first matching key wins; a task is named, for each settings file, by its file path made relative to each ancestor directory of the settings file that also holds the task file (up to the workspace root), dotted, plus the function: `mysite/settings.py` names `polls/tasks.py::vote` `polls.tasks.vote`, `shop/proj/settings.py` names `shop/billing/tasks.py::charge` `billing.tasks.charge` and `shop.billing.tasks.charge`, and a task outside every such directory is not named at all (the Python import root is guessed, not read); a queue only a `task_routes` entry names answers with the queue note even when no task matched (an empty list is no proof); the last assignment of the file wins, as in Celery; a task is named by its function (`<module>.<function>`) or by a dotted `name=` of its decorator, never by a topic it consumes): those rows are `heuristic`, and a task that also has its own decorator `queue=` is listed under both queues (Celery's order between the two is not encoded). Not read: `.delay(queue=..)` (a task argument), `send_task`, a regex key or a value that is not `{"queue": ".."}`, a `name=` override without a dot, router functions or classes, `task_default_queue`, a non-literal name, a canvas. A target that is no topic and no queue matches by substring and says so (`No topic or Celery queue is named ..`), listing the topics.
 - **Order** (total, stable across runs): `EXTERNAL` first, then role (handler, client, producer, topic, consumer, saga), path, line, name, via.
 
 #### Pagination and truncation
@@ -669,7 +669,7 @@ What do the architecture documents say about this concept? Search architecture d
 
 **Negative Constraints**: DO NOT USE to search application source code (use smart_search).
 
-**Frontmatter (7.1.8).** A leading YAML (`---` ... `---`) or TOML (`+++` ... `+++`) block is
+**Frontmatter.** A leading YAML (`---` ... `---`) or TOML (`+++` ... `+++`) block is
 metadata, not prose, and is never indexed as section body (line numbers still count it). Its
 `name` titles the section before the first heading and a capped `description` is kept as one
 searchable line of the first real section; a file that is only frontmatter yields no section.
@@ -934,7 +934,7 @@ repositories), the working tree is compared with a base revision at the **contra
   `path:line` and its match (`exact`, `heuristic`, `ambiguous`). Generic names (`constructor`,
   `main`, ...) are not looked up; routes and gRPC services are not looked up either, and one line
   says so (HTTP callers are not linked in the graph; a service's callers are listed under its RPCs).
-- **Event changes** (9.0 T10), per broker-qualified channel (`kafka:orders`, `inproc:order.created`;
+- **Event changes**, per broker-qualified channel (`kafka:orders`, `inproc:order.created`;
   a site whose broker is not statically known is shown as `orders` (broker unknown)). Both sides are
   graphs: the live graph is the working tree, and the base graph is a copy of it in which every
   analysed changed file is replaced by its base version and reconciled the way a reload is. The
@@ -1093,14 +1093,14 @@ shortened:
 ### Tool 8: `trace_flow`
 
 #### Description
-What does this event, route, handler or scheduled method trigger, and what ends up publishing this event? End-to-end event flow chains, hop by hop (9.0). The entry is an event / topic, an HTTP route
+What does this event, route, handler or scheduled method trigger, and what ends up publishing this event? End-to-end event flow chains, hop by hop. The entry is an event / topic, an HTTP route
 (`VERB /path`), a handler or a scheduled method (`Class.method`). A **hop** runs from an entry site
 (a consumer, a route, a handler) through every resolved intra-repository call to each publish it
 reaches; the topic published continues the chain at its consumers, one **event level** further.
 `direction: reverse` runs the same walk backwards: from a publish, through its callers, to the entry
 sites that reach it, then to the producers of the topics those entries consume.
 
-Each step is one numbered line with a place. Since 9.0 the page is compact: every file is listed once
+Each step is one numbered line with a place. The page is compact: every file is listed once
 in a `Files:` table (`F3 services/paiement src/main.ts`) and a place is `F<n>:<line>`
 (``consume `order.created` at F3:261``); the tags are numbered over the whole trace, so `F3` is the
 same file on every page, and a page lists only the files it uses. In a workspace with several roots
@@ -1134,8 +1134,8 @@ depth-first: when the hop that reached the topic first is listed after the hop t
 hop says `already traced (first reached in hop 2.1, below)`.
 
 Calls are resolved without a type checker, from the calls layer (`Callable` nodes and `Calls`
-edges, `contracts/calls.rs`): TypeScript / NestJS / Angular (9.0 T2a), Java / Spring, Go and Python
-(9.0 T2b). A Go consumer or producer bound where its client is built (`kafka.ReaderConfig`,
+edges, `contracts/calls.rs`): TypeScript / NestJS / Angular, Java / Spring, Go and Python
+. A Go consumer or producer bound where its client is built (`kafka.ReaderConfig`,
 `kafka.Writer` in a `NewT` constructor) is anchored on the methods of `T` that call through a field;
 that anchoring is an inference (it can pick a method that never handles the messages), so such a
 step and its chain are at most `heuristic`. A hop with no resolved call path falls back on the
@@ -1144,8 +1144,8 @@ heuristic)`; a walk cut by `call_depth` does not fall back and says **Call depth
 (a bound, not a chain end).
 
 That fallback links a consume site to EVERY publish of its file, so a handler that switches on the
-message type (`subscribe('q', ['order.created'], onEvent)` and a `switch` in `onEvent`) used to read
-as one hop per publish (40 hops, 14 KB for one event of a real project). Since 9.0 T19 the guesses of
+message type (`subscribe('q', ['order.created'], onEvent)` and a `switch` in `onEvent`) would read
+as one hop per publish (40 hops, 14 KB for one event of a real project), so the guesses of
 one consume site are ONE block: `### Hop 1.1.1-1.1.9 (...) - same file, no call path`, the consume
 step once (`consume X at F3:732 [heuristic], then in this file it MAY publish
 (same-file guess, no call path): 9 publish site(s)`), then one line per publish with its own hop id,
@@ -1280,7 +1280,7 @@ F7 src/shipment.publisher.ts
 ### Tool 9: `event_anomalies`
 
 #### Description
-Where does the event graph look wrong? A workspace event anomaly report in one call (9.0), over the event graph. Six classes, plus one
+Where does the event graph look wrong? A workspace event anomaly report in one call, over the event graph. Six classes, plus one
 that keeps the report honest:
 
 | Class | A row is... |
@@ -1290,7 +1290,7 @@ that keeps the report honest:
 | cycles | an event chain that loops back: consuming a topic leads, through resolved calls, to publishing a topic that leads back (a strongly connected set of topics, with the shortest loop as witness and, per hop, the consumer and producer `path:line`); a retry that republishes its own topic is a loop of one |
 | fan-out | a topic with 6 or more consumer sites, or a file publishing onto 6 or more topics (the constants `ANOMALY_FAN_OUT_CONSUMERS` and `ANOMALY_FAN_OUT_TOPICS` in `contracts/anomalies.rs`) |
 | test-only consumers | a topic that production publishes onto and whose every consumer site is in a test file |
-| payload mismatches (9.0 T11) | a topic whose producers and consumers disagree on the payload, with `path:line` on both sides (where each type is declared and where each site is): the fields a consumer's type declares (not optional) that no producer sends, the fields a producer sends that no consumer's type declares, and fields whose primitive JSON family (`string`, `number`, `boolean`, arrays of them) differs; whether the type names differ |
+| payload mismatches | a topic whose producers and consumers disagree on the payload, with `path:line` on both sides (where each type is declared and where each site is): the fields a consumer's type declares (not optional) that no producer sends, the fields a producer sends that no consumer's type declares, and fields whose primitive JSON family (`string`, `number`, `boolean`, arrays of them) differs; whether the type names differ |
 | unresolved (not anomalies) | a one-sided topic that cannot be called an anomaly, with the reason: a `${KEY}` placeholder no configuration resolved, a wildcard subscription (NATS / MQTT subject patterns), or a dead-letter / retry channel (the last name segment, past trailing numbers, is exactly `dlq`, `dlt`, `retry`, `deadletter`, or `dead` + `letter`; `mail.letter` is not one) |
 
 Honesty rules, which the output repeats: "no producer" and "no consumer" mean none was
@@ -1299,7 +1299,7 @@ runtime, a registry, a generated client or a root that is not indexed hides the 
 footer also counts the files the index did not read). A placeholder topic is `unresolved`, and never
 part of a cycle or a fan-out (one `${KEY}` can stand for several unrelated names). A topic is one
 row per broker: two brokers sharing a name are two rows and are never joined
-(`FlowIndex::crosses_brokers` and the broker-qualified hubs of 9.0 T7); a site whose broker is not
+(`FlowIndex::crosses_brokers` and the broker-qualified hubs); a site whose broker is not
 known joins every channel of its name and makes the row `heuristic`. A row whose broker is unknown is never `exact` (the sites come from extractors that do not identify the transport: a decorator such as a Python `@task`, a NestJS `@EventPattern`, a declarative pattern) and the footer counts such rows and says to verify them with `rg`. A concrete subject is heard by a wildcard subscription when it matches the pattern (each subject of a producer that publishes several is matched on its own). The header counts production sites only and ends the count with "(n test-file site(s) not counted)" when test files held some. Test files do not count as
 production sites (`*.spec.ts`, `__tests__/`, `conftest.py`, Go `testdata/`, ...): a topic both ends of which are test code is scaffolding and is reported nowhere.
 Cycles rest on resolved call paths only: the "same file, no call path" guess of `trace_flow` is not
@@ -1398,14 +1398,14 @@ such as snake_case is not applied).
 Known limits: a producer whose topic is built at runtime is invisible, so its consumers read as
 "consumed, never published" (`examples/unresolved-flow`, `user:deletion:success`, is pinned as a
 known false positive in `tests/golden/events/anomalies.report.yaml`); a Python Celery task
-is read only on a Celery origin (an app built by `Celery(...)` / `make_celery(...)`, a `celery` module or a `tasks` module; 9.0 T15,
+is read only on a Celery origin (an app built by `Celery(...)` / `make_celery(...)`, a `celery` module or a `tasks` module;
 `docs/parser-support.md` 2.4), so a Locust load test shows no task, and a real task whose app comes
 from a module with another name is missed.
 
 ### Tool 10: `export_asyncapi`
 
 #### Description
-What is the event graph as an AsyncAPI 3.0 document, and how does a declared AsyncAPI file differ from the code? An AsyncAPI 3.0 view of the event graph (9.0 T12), in two modes. Surface decision: a tool of its own,
+What is the event graph as an AsyncAPI 3.0 document, and how does a declared AsyncAPI file differ from the code? An AsyncAPI 3.0 view of the event graph, in two modes. Surface decision: a tool of its own,
 not a class of `event_anomalies` or a section of `analyze_impact`. Its answer is a *document*
 (one valid AsyncAPI 3.0 file in a fenced block, with its own paging rule: a page is a complete
 standalone document of fewer channels, never a cut one), and its `diff` mode reads a second source
@@ -1572,7 +1572,7 @@ it is cut on a line boundary and any open code fence is closed before the trunca
 ## The `graph` command (service map and chains)
 
 `mesh-mcp graph` is the CLI view of the whole workspace; it is not an MCP tool and `visualize_mesh`
-keeps its own formats (including the event view). Since 9.0 (T18) the default output is a map of
+keeps its own formats (including the event view). The default output is a map of
 services and the `trace_flow` chains, not a dump of every class and import.
 
 | `--format` | Output |

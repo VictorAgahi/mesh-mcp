@@ -1,1 +1,0 @@
-- README and `docs/eda-support-matrix.md`: a measured, generated per-stack support table for event extraction (found sites over a cold reference scan of 16 public repositories), with the out-of-the-box total and a pointer to the limits ledger. `scripts/bench/eda/support_matrix.py` regenerates it.

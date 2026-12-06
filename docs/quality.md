@@ -745,7 +745,7 @@ compared against step 3.4's head (`835361f`) as the reference where a before/aft
 (git-ignored by this repo's `/target` rule) reported `reload_ms: None` — for the reference binary
 too. Step 3.3's watcher honours `.gitignore` files *above* the watched root, so edits inside a
 git-ignored directory are, correctly, never watched and the harness's reload probe times out. The
-same 5k corpus generated outside the repository (`~/bench-repos/mesh-synth-5k`) reloads in 207 ms.
+same 5k corpus generated outside the repository (`$BENCH_REPOS/mesh-synth-5k`) reloads in 207 ms.
 Scale corpora must therefore not live under an ignored path; the step 3.4/3.5 notes that called
 this "a harness issue to investigate" are resolved by this.
 
@@ -819,7 +819,7 @@ corpus of `scripts/golden/repos.txt` (`~/.cache/mesh-golden`), same corpus befor
 
 **Before.** `~/.cache/mesh-mcp/index-cache.db` was one file for every workspace on the machine,
 with no eviction. Measured with `scripts/bench/cache_growth.py` (new): a copy of
-`~/bench-repos/mesh-synth-5k` (5,000 code files) put under git, isolated `HOME`, then one
+`$BENCH_REPOS/mesh-synth-5k` (5,000 code files) put under git, isolated `HOME`, then one
 simulated work week — 30 branch switches between 6 feature branches (50 edited files each) and
 `main`, and 10 rebases (upstream commit of 100 files, then `git rebase main`) — with a cold boot
 (`mesh-mcp run --standalone`, stdin closed) after each of the 40 events. A cold boot per event is
@@ -1249,7 +1249,7 @@ nightlies agree. The 200k tier stays manual (above).
 written outside the repository (`/tmp/mesh-real/<name>/.agents/mesh-mcp.toml`, one absolute root, the
 whole repository), the reload probe is off (`--no-reload`, it would append to a file), and
 `git status --porcelain` was unchanged before/after. Same calm rule, same command with
-`--repo ~/bench-repos/<name>` instead of `--files`.
+`--repo $BENCH_REPOS/<name>` instead of `--files`.
 
 | repository (HEAD) | files on disk (excl. `.git`) | files indexed | load1 start→end | boot ms | peak footprint MB | search p50 / p95 ms (medians) |
 |---|---|---|---|---|---|---|
@@ -1300,7 +1300,7 @@ that change on the platform and corpus it states there. They are copied, not re-
   `otel-demo`'s `orders` topic chain) is verified by unit and regression tests, but has not been run
   through a dedicated multi-hop golden scorer.
 - **Pilot & Human Evaluation (Post-7.0.0)**:
-  - Step 4.8 pilot: to be conducted with human engineering teams using the protocol in `docs/pilot-scorecard.md`.
+  - Step 4.8 pilot: to be conducted with human engineering teams using the protocol in `scripts/bench/agent-ab/README.md`.
   - Step 4.11 audit analysis: redaction counts by path pattern collected during the field pilot.
   - Step 4.3 real-repo tier: periodic validation on enterprise-internal monorepos.
 
@@ -1314,7 +1314,7 @@ Raising thresholds or adding new golden repositories is a tracked quality milest
 
 ## 8.0.0 end-to-end (2026-11-19)
 
-Measured on `~/bench-repos/kubernetes` at `16b319ff` (30,526 files), two git worktrees of it, an
+Measured on `$BENCH_REPOS/kubernetes` at `16b319ff` (30,526 files), two git worktrees of it, an
 isolated `HOME`. 8.0 is `p8/base` at `45a4e00` (before the `diff_mesh` tool landed); 7.1.11 is the `v7.1.11` tag. The machine ran other
 jobs during the measurement (load average 20 to 190), so cold times carry about +-5 s of noise.
 
@@ -1369,7 +1369,7 @@ Figures from the init agent's own report. The noise rows of T90 reduce the basel
 Note on E5: the row names of that task end in the queue name, which the tool prints in its own
 heading ("Impact Matrix for `trigger-handler`"), so all 8 mentions come from that echo and the real
 recall is 0. Verified 2026-12-03: all 10 matching lines of the control output
-(`~/bench-results/eda/tool-check-init/ctrl/E5.md` lines 7-46) are the tool's own headings or "No
+(the control run's `E5.md`, lines 7-46, kept outside the repository) are the tool's own headings or "No
 entry matched" lines for the queried name. `tool_check.py` is not changed here.
 
 Only E6 (vendure) moved. Two causes of the flat rest. Ticket 90 gives the agent the means (declared
@@ -1408,8 +1408,7 @@ Binary d669d27 (p9/base after T90 coverage rules, T92 pattern `topic`, T93 `[[en
 knew only `mesh-mcp agent-guide` (which names none of these systems, guarded by a test) and configured event extraction from the
 starting config; run 3 started from run 2's config and connected entry points to effects (7 dispatch rules, 9 mark rules, 2
 patterns), with a brief that named the kinds of break to look for (mutations, CLI commands, workers as entries; local-receiver and
-registry dispatch; non-publishing worker steps), so run 3 is not a guide-only run. Each run is n = 1. Tool-alone check (`tasks-eda-big/
-tool_check.py`, amended to follow paging; details and the pre-registered criterion in `TOOL_CHECK.md`), strict recall:
+registry dispatch; non-publishing worker steps), so run 3 is not a guide-only run. Each run is n = 1. Tool-alone check (a script that follows paging; the criterion was pre-registered), strict recall:
 
 | task | control | run 2 (events) | run 3 (+ chains) |
 | :-- | --: | --: | --: |
@@ -1431,16 +1430,15 @@ Binary f0d0fae (T95 argument-keyed dispatch, T96 reverse "places" view by defaul
 gaps). One Sonnet session from the starting config, guide only, no break kind named; n = 1. Strict recall (control / run 4):
 E1 0.027 / 0.027, E2 0.059 / 0.588, E3 0.083 / 0.417, E4 0.0 / 0.176, E5 0.0 / 0.0, E6 0.0 / 0.923. Result lines per mention
 for E2 2.6 (control 7) and E6 24.5 (bound 30); declared-entry precision E2 9/9, E3 8/8 (run 3: E2 9/25). Pre-registered bar:
-2 of 6 pass (E2, E6); E5 fails (the worker-to-step link run 3 declared was not found; the route query misses in both runs). In-sample; details in
-`scripts/bench/agent-ab/tasks-eda-big/TOOL_CHECK.md`.
+2 of 6 pass (E2, E6); E5 fails (the worker-to-step link run 3 declared was not found; the route query misses in both runs). In-sample.
 
 ## 2026-12-04 out-of-sample check: immich, guide-only blind init (verdict: does not generalise)
 
 A 4th event-driven system none of the constructs was designed on: immich (TypeScript, NestJS + BullMQ, commit 460389c6, one root).
 Ground truth built blind by a separate agent that never ran or read MeshMCP (6 tasks: entry points of a job and of an event,
 downstream of two jobs, publishers into a queue, consumers of an event; 3-24 rows each); query list, scoring and pass bar written
-before any mesh-mcp run on immich (kept outside the repo with the truth, `~/bench-truth-ood/immich/PREREGISTRATION.md`; same bar as
-`TOOL_CHECK.md`). Binary f0d0fae, the run 4 binary. Control (starting config): strict recall 0 on all six. One Sonnet session, guide
+before any mesh-mcp run on immich (kept outside the repo with the truth, `$BENCH_TRUTH/immich/PREREGISTRATION.md`; same bar as
+the earlier tool-alone check). Binary f0d0fae, the run 4 binary. Control (starting config): strict recall 0 on all six. One Sonnet session, guide
 only, no break kind named: coverage 98.3 % after ignores (87.3 % raw), 12 patterns, 4 candidate rows, 0 dispatch rules, 2 entry marks.
 
 | task | rows | control | blind init | location recall (post hoc) |
@@ -1467,7 +1465,7 @@ not show up on this system.
 A 5th system none of the constructs was designed on: paperless-ngx (Python, Celery + Django signals, commit 1d0211b1, one root).
 Same protocol as immich: truth built blind by a separate agent (6 tasks, 83 rows: entry points of a job (x2), downstream of a
 signal and of a scheduled job, enqueue sites of a job, consumers of a signal), query list and pass bar written before any run
-(`~/bench-truth-ood5/paperless-ngx/PREREGISTRATION.md`, outside the repo with the truth). Binary 82484a0 (p9/base after T95-T103).
+(`$BENCH_TRUTH/paperless-ngx/PREREGISTRATION.md`, outside the repo with the truth). Binary 82484a0 (p9/base after T95-T103).
 One Sonnet session, guide only: coverage 100 % after ignores but 9.7 % raw (475 of 526 candidates ignored, 465 of them Angular
 front-end plumbing), 17 patterns, 3 dispatch rules, 4 entry marks.
 

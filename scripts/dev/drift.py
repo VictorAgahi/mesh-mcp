@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Fail when docs, skills or agent roles disagree with the code.
+"""Fail when docs or skills disagree with the code.
 
-Checks: tool counts, cited repository paths, `make` targets, the limits CLAUDE.md states, playbook size.
+Checks: tool counts, cited repository paths, `make` targets, the limits CLAUDE.md states.
 usage: drift.py [repo root]
 """
 import re
@@ -11,9 +11,9 @@ from pathlib import Path
 
 WORDS = ["five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]
 # Dated records: they describe the past and are allowed to disagree with today's code.
-HISTORY = ("CHANGELOG.md", "changelog.d/", "docs/quality.md", "docs/baselines/", "scripts/")
-LIVE = ("CLAUDE.md", "AGENT.md", "README.md", "SETUP.md", "docs/", ".agents/", ".claude/")
-TOP = r"(?:crates|docs|scripts|examples|tests|\.agents|\.claude|\.github)/"
+HISTORY = ("CHANGELOG.md", "docs/quality.md", "scripts/")
+LIVE = ("CLAUDE.md", "AGENT.md", "README.md", "SETUP.md", "docs/", ".agents/")
+TOP = r"(?:crates|docs|scripts|examples|tests|\.agents|\.github)/"
 # (constant, file, phrase CLAUDE.md must hold, value that phrase states)
 LIMITS = [
     ("MAX_FILE_SIZE_BYTES", "guard.rs", "384 KB", 384 * 1024),
@@ -22,9 +22,8 @@ LIMITS = [
     ("MAX_QUERY_STEPS", "guard.rs", "10,000 steps", 10_000),
     ("MAX_OUTPUT_BYTES", "markdown.rs", "48 KB", 48 * 1024),
 ]
-PLAYBOOK_MAX_LINES = 60
-# Paths of a user's project, shown as examples in the setup guides.
-EXAMPLES = {".agents/services", ".agents/skills/proto-contract-evolution.md", ".agents/skills/mesh-mcp/SKILL.md", ".agents/mesh-coverage.md"}
+# Paths of a user project (the generated config included), shown as examples in the setup guides.
+EXAMPLES = {".agents/mesh-mcp.toml", ".agents/services", ".agents/skills/proto-contract-evolution.md", ".agents/skills/mesh-mcp/SKILL.md", ".agents/mesh-coverage.md"}
 
 
 def wrong_counts(text, count):
@@ -69,8 +68,6 @@ def main(root):
         errors += [f"{f}: cites missing path {p}" for p in cited_paths(text) if p not in EXAMPLES and not (root / p).exists()]
         errors += [f"{f}: broken link {t}" for t in links(text) if not ((root / f).parent / t).exists()]
         errors += [f"{f}: unknown target 'make {t}'" for t in re.findall(r"`make (?:-C \S+ )?([a-z][\w-]*)", text) if t not in targets]
-        if f.startswith("docs/dev/areas/") and len(text.splitlines()) > PLAYBOOK_MAX_LINES:
-            errors.append(f"{f}: over {PLAYBOOK_MAX_LINES} lines, remove an entry before adding one")
     claude = read("CLAUDE.md")
     for const, source, phrase, value in LIMITS:
         path = next(f for f in files if f.startswith("crates/mesh-parsers/src/") and f.endswith("/" + source))

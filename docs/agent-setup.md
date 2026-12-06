@@ -162,7 +162,7 @@ finds `.agents/mesh-mcp.toml` in its working directory and starts or reuses a ba
   `<!-- mesh-mcp:begin … -->` and `<!-- mesh-mcp:end -->`; re-running `init` replaces it in place and
   never touches the rest of either file. If `.agents/skills/mesh-mcp/SKILL.md` exists, the section
   points to it: the team skill stays where every agent can read it, no copy under `.claude/`.
-  In one small bench (Volontariapp, one model, 3 runs; `CHANGELOG.md` 7.0.19) the routing was
+  In one small bench (one model, 3 runs) the routing was
   loaded in 0 of 3 runs when it only came from the server and in 3 of 3 once it was in `CLAUDE.md`.
   Treat that as one data point, not a general finding.
 

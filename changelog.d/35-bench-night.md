@@ -1,1 +1,0 @@
-- Support matrix and results regenerated after the Axon, Spring Cloud Stream and MediatR readers: 535/1016 production sites, 26/67 linked topics.
