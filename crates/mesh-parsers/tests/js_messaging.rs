@@ -1211,7 +1211,7 @@ fn queue_names_given_as_enum_members_are_marked_queue_sites_and_other_names_are_
 #[test]
 fn a_member_naming_a_kafka_topic_keeps_its_member_key() {
     // Only queues are named by their value: an event or stream member keeps the link it always
-    // had with the same member of another enum (Volontariapp: `Streams.X` and `XEventType.X`).
+    // had with the same member of another enum (Shopapp: `Streams.X` and `XEventType.X`).
     let fi = index(
         "svc/kafka.ts",
         "import { Kafka } from 'kafkajs';\nimport { Topics } from './topics';\n\

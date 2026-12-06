@@ -101,7 +101,7 @@ Copy the shape of `find_dependents.rs`:
 pub struct FindDependentsArgs {
     #[schemars(
         with = "String",
-        description = "Target contract name (ex: 'UserAuthRequest') or package identifier (ex: '@volontariapp/domain-user') to trace reverse dependencies for."
+        description = "Target contract name (ex: 'UserAuthRequest') or package identifier (ex: '@shopapp/domain-user') to trace reverse dependencies for."
     )]
     pub target: CompactStr,
 

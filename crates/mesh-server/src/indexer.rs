@@ -4545,7 +4545,7 @@ resolve_placeholders = true
     }
 
     /// An event or stream naming a member keeps its member-name link with another enum's member
-    /// even when a queue site elsewhere names the same enum (Volontariapp: `Streams.X` and
+    /// even when a queue site elsewhere names the same enum (Shopapp: `Streams.X` and
     /// `XEventType.X` are one flow), and a same-named enum of another package stays unresolved by
     /// the first one's queue declaration.
     #[test]

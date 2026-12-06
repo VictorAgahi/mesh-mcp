@@ -1,5 +1,5 @@
 [workspace]
-name = "volontariapp-fixture"
+name = "shopapp-fixture"
 version = "1.0.0"
 roots = ["."]
 

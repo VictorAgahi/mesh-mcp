@@ -755,7 +755,7 @@ impl DoctorCommand {
 
         // 1e. The same git submodule checked out in several roots is indexed
         // once per copy — nothing overlaps, so the check above cannot see it.
-        // On Volontariapp, 14 copies of `ci-tools` were ~17% of the index and
+        // On Shopapp, 14 copies of `ci-tools` were ~17% of the index and
         // surfaced in scoped searches.
         let exclude = mesh_core::ExcludeMatcher::compile(&cfg.workspace.exclude_patterns);
         let mut by_url: std::collections::BTreeMap<String, Vec<String>> =

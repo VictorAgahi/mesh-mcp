@@ -673,7 +673,7 @@ Which declaration a site means is decided by its own imports, never by the bare 
 
 Only queue sites are resolved by value. An event, a stream, a Kafka topic or any other site naming a
 member (`@EventPattern(Streams.USER_CREATED)`) keeps the member key it always had, so the same member of
-two enums stays one flow in a codebase that names a stream and its event type alike (Volontariapp:
+two enums stays one flow in a codebase that names a stream and its event type alike (Shopapp:
 `Streams.USER_CREATED = 'user:created'`, `UserEventMessagingType.USER_CREATED = 'user.created'`).
 A custom pattern's capture of a member (`target:\s*(\w+Queue\.\w+)`) joins a queue by value only when
 it binds, through the importing file's own imports, to a declaration some queue site names a queue by.

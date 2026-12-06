@@ -564,7 +564,7 @@ impl ContractGraph {
 
     /// Client fields each class binds (`#field=Service` records), keyed by
     /// (class name, field), so a subclass in another file resolves
-    /// `this.<inherited field>.<method>()`. 7.0.6 missed all 75 Volontariapp
+    /// `this.<inherited field>.<method>()`. 7.0.6 missed all 75 Shopapp
     /// gateway calls made through `BaseEventGrpcController`'s fields.
     pub(super) fn class_fields(&self) -> ClassFields<'_> {
         let mut class_fields: ClassFields<'_> = HashMap::new();

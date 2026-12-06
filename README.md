@@ -144,6 +144,8 @@ daemon and about 410 MB in total; incremental reload on 30k files, median 106 ms
 
 ## The ten tools
 
+MeshMCP exposes ten MCP tools.
+
 | Tool | Answers |
 | :--- | :--- |
 | `smart_search` | Where is a symbol or an HTTP route (`PATCH /events/:id/state`) declared? Returns signatures with bodies stripped, ranked and paginated. |

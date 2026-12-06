@@ -2024,7 +2024,7 @@ impl PolyglotIndexer {
                 // A file with imports and no declaration (a barrel of
                 // `export * from …`, a spec of `describe` calls) had nothing
                 // to attach them to, so `find_dependents` never listed it:
-                // Volontariapp 7.0.6, 34 of 57 importing specs and the
+                // Shopapp 7.0.6, 34 of 57 importing specs and the
                 // `bridge` barrel missing. One `Module` node spans the file.
                 if nodes.is_empty() && !imports.is_empty() {
                     let name = file_path
@@ -2796,7 +2796,7 @@ mod tests {
         assert!(!FileIndex::default().uses_package("alpha"));
     }
 
-    /// 7.0.1 (Volontariapp report, point 2 and 5): a module import belongs to
+    /// 7.0.1 (Shopapp report, point 2 and 5): a module import belongs to
     /// the file's outermost declarations, once, whatever the number of import
     /// lines; a bare package (`rxjs`) is a module, not a symbol to find in the
     /// body; a subpath import counts for its package; a 1-2 character target

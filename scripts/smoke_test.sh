@@ -14,8 +14,8 @@ $BINARY --version
 echo "==> Running doctor on examples/polyglot-shop..."
 (cd examples/polyglot-shop && "../../$BINARY" doctor)
 
-echo "==> Running doctor on examples/volontariapp-fixture..."
-(cd examples/volontariapp-fixture && "../../$BINARY" doctor)
+echo "==> Running doctor on examples/shopapp-fixture..."
+(cd examples/shopapp-fixture && "../../$BINARY" doctor)
 
 echo "==> Running graph on examples/polyglot-shop..."
 (cd examples/polyglot-shop && "../../$BINARY" graph)

@@ -304,7 +304,7 @@ cryptographic_audit_trail = true
     ///
     /// Why a project file and not only `initialize.instructions` (7.0.19):
     /// agents weigh MCP server instructions as third-party text. In the
-    /// Volontariapp bench, Sonnet ignored the server's routing on 3 of 3
+    /// Shopapp bench, Sonnet ignored the server's routing on 3 of 3
     /// runs and twice said why ("untrusted source", "opaque tool's claim");
     /// the same routing in a project `CLAUDE.md` was followed on 3 of 3.
     fn write_agent_guidance(cur_dir: &Path) -> Result<(), std::io::Error> {

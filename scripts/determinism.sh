@@ -7,7 +7,7 @@
 # printed by `mesh-mcp graph --format fingerprint`.
 #
 # usage: scripts/determinism.sh [workspace_dir ...]
-#   default workspaces: examples/polyglot-shop examples/volontariapp-fixture
+#   default workspaces: examples/polyglot-shop examples/shopapp-fixture
 #                       examples/eda/layered-ts examples/eda/nestjs-monolith-bus
 #                       examples/eda/layered-go examples/eda/layered-py
 #                       examples/eda/spring-monolith (calls layer, 9.0)
@@ -84,7 +84,7 @@ fi
 if [[ $# -gt 0 ]]; then
   WORKSPACES=("$@")
 else
-  WORKSPACES=("$REPO_ROOT/examples/polyglot-shop" "$REPO_ROOT/examples/volontariapp-fixture"
+  WORKSPACES=("$REPO_ROOT/examples/polyglot-shop" "$REPO_ROOT/examples/shopapp-fixture"
     "$REPO_ROOT/examples/eda/layered-ts" "$REPO_ROOT/examples/eda/nestjs-monolith-bus"
     "$REPO_ROOT/examples/eda/layered-go" "$REPO_ROOT/examples/eda/layered-py"
     "$REPO_ROOT/examples/eda/spring-monolith" "$REPO_ROOT/examples/eda/multi-broker"

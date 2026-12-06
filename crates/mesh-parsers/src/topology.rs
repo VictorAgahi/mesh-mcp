@@ -392,7 +392,7 @@ impl Aggregate {
             }
             // An `Ambiguous` edge is one of several candidates for a name
             // declared in several places: at most one is real. Drawn, it read
-            // as a dependency (7.0.6 on Volontariapp: every backend service
+            // as a dependency (7.0.6 on Shopapp: every backend service
             // "imported" `nativapp` and `ms-event` through homonyms). Decided
             // below, per ambiguity, once all its candidates are known.
             if e.confidence == EdgeConfidence::Ambiguous {

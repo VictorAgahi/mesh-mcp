@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-package volontariapp.user.v1;
+package shopapp.user.v1;
 
 service UserService {
   rpc SignUp (SignUpRequest) returns (SignUpResponse);

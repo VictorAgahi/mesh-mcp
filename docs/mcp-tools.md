@@ -227,7 +227,7 @@ strings that merely contain `target` (3 characters at least), under an explicit 
   "properties": {
     "target": {
       "type": "string",
-      "description": "Target contract name (ex: 'UserAuthRequest') or package identifier (ex: '@volontariapp/domain-user') to trace reverse dependencies for."
+      "description": "Target contract name (ex: 'UserAuthRequest') or package identifier (ex: '@shopapp/domain-user') to trace reverse dependencies for."
     },
     "granularity": {
       "type": "string",
