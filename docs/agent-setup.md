@@ -5,9 +5,11 @@ MeshMCP for a user. This guide is written for you. Read it entirely before runni
 `mesh-mcp agent-guide` prints the copy matching the installed binary.
 
 MeshMCP is a local MCP server that indexes several repositories at once (declared symbols,
-imports, gRPC contracts, events/queues, docs) so an agent can answer cross-repository questions
-without reading everything. Its answers are only as good as its configuration, and a wrong
-configuration fails **quietly** (it indexes less, it does not error). Your job is to leave the
+imports, gRPC contracts, events/queues, docs) into a map that a person, a CI job or an agent can
+query, each row with a `path:line` to verify. It does not promise to make you faster or cheaper:
+measurements found no gain on questions that already name the job or the event, and
+zero-configuration recall is about half of the sites on public repositories. Its answers are only
+as good as its configuration, and a wrong configuration fails **quietly** (it indexes less, it does not error). Your job is to leave the
 user with a configuration you have **verified**, and to tell them plainly what you could not verify.
 
 ---

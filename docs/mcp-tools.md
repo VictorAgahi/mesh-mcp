@@ -45,7 +45,7 @@ graph LR
 
 #### Description
 Where is this symbol declared, and what is its signature? Finds **declared symbols** in the in-memory contract graph and returns them AST-decapitated
-(function bodies stripped) to save context window.
+(function bodies stripped).
 
 The query is a plain **case-insensitive substring match on symbol names**, not a regular
 expression. `Auth` matches `AuthController` and `authenticate`; `fn getUser` matches nothing,
@@ -969,7 +969,7 @@ repositories), the working tree is compared with a base revision at the **contra
   sites are not compared).
 
   Topic text is keyed raw (two redacted topics stay two facts) and shown with every placeholder default stripped (`${orders.topic:x}` is
-  `${orders.topic}`), here and in the per-file section, and a key that is not a name by the T14 rule
+  `${orders.topic}`), here and in the per-file section, and a key that is not a name by the name rule
   (`member_consts::constant_is_a_name`: a token, a random-looking run, a URL) is shown as
   `[REDACTED_SECRET: USE_ENV_OR_LOCAL_FALLBACK]`, its broker qualifier kept. Payload fields are not
   compared here (one line says so and points to `event_anomalies`, class `payload_mismatch`, which
@@ -1207,7 +1207,7 @@ hops as fit (at least one, so a page of one block bigger than a page by itself i
 says which hops the page holds. The first page carries the entry, the bounds, the legend and the
 notes; a later page says so and prints only its hops and the `Files` it uses.
 
-**Places view (T96).** The `view` argument picks the rendering: `hops` (the page above) or `places`.
+**Places view.** The `view` argument picks the rendering: `hops` (the page above) or `places`.
 Default: a forward trace prints hops; a reverse trace prints hops when the hop rendering of the whole
 trace fits one page (output unchanged), else its distinct places. The places view lists every
 distinct step of the hops once, grouped by role (chain starts: consumers, routes, handlers, declared
@@ -1280,7 +1280,7 @@ F7 src/shipment.publisher.ts
 ### Tool 9: `event_anomalies`
 
 #### Description
-Where does the event graph look wrong? A workspace event anomaly report in one call, over the event graph. Six classes, plus one
+Where does the event graph look wrong? A workspace event anomaly report over the event graph. Six classes, plus one
 that keeps the report honest:
 
 | Class | A row is... |
@@ -1420,7 +1420,7 @@ answers with rows over the graph alone, and `analyze_impact` answers for one nam
 | a producer site | a `send` **operation** |
 | a consumer site | a `receive` **operation** |
 | each site | `x-mesh-source: path:line` and `x-mesh-confidence` (`exact` / `heuristic` / `ambiguous`) on the operation; the channel carries the weakest |
-| the payload type the T11 payload check resolves for a site (TypeScript / JavaScript, Java: the same data as `event_anomalies` class `payload_mismatch`, not re-extracted) | a **message** (`components.messages`) whose payload is a **schema** (`components.schemas`): properties by JSON family (`string`, `number`, `boolean`, arrays of them; a named object type claims no JSON type), `required` for the non-optional fields, `x-mesh-source` of the declaration, `x-mesh-fields-incomplete` for a partial field list; the operation's `messages` references it. A site whose payload is not statically typed references no message and says why in `x-mesh-payload`; the channel counts them in `x-mesh-sites-without-typed-payload` |
+| the payload type the payload check resolves for a site (TypeScript / JavaScript, Java: the same data as `event_anomalies` class `payload_mismatch`, not re-extracted) | a **message** (`components.messages`) whose payload is a **schema** (`components.schemas`): properties by JSON family (`string`, `number`, `boolean`, arrays of them; a named object type claims no JSON type), `required` for the non-optional fields, `x-mesh-source` of the declaration, `x-mesh-fields-incomplete` for a partial field list; the operation's `messages` references it. A site whose payload is not statically typed references no message and says why in `x-mesh-payload`; the channel counts them in `x-mesh-sites-without-typed-payload` |
 | a known broker | a **server** per broker (`protocol` is the AsyncAPI name: `kafka`, `amqp` for RabbitMQ, `googlepubsub`; other brokers keep their slug). Its `host` is `unresolved.invalid` (the RFC 6761 reserved name) with `x-mesh-host-known: false`: no host is ever guessed |
 | an unknown broker (a NestJS `@EventPattern`, a Python `@task`, a declarative pattern) | no server; `x-mesh-broker: unknown`, confidence at most `heuristic`, said in `x-mesh-broker-note` |
 | a topic named by a `${KEY}` placeholder no configuration resolved, or a name that fails the name gate | **not a channel**: counted in `x-mesh.not_statically_resolved.count` and (first page) listed with its sites; "not statically resolved" is not absence |

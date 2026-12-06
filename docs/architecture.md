@@ -474,7 +474,7 @@ already applied when the next request comes.
 How much work the swap does depends on the edit (`mesh_core::reload_kind`): display-only keys swap
 the config over the running index, a changed `[[engines.contracts.patterns]]` re-extracts only the
 files it applies to, anything else rebuilds the index through the parse cache. The detail, the
-test strategy and the key table are in [`development.md`](development.md#what-a-config-edit-costs-719).
+test strategy and the key table are in [`development.md`](development.md#what-a-config-edit-costs).
 
 A workspace that resolves to `/`, a drive root or the user's home with no config file is refused
 before any daemon is spawned (`mesh_core::guard_workspace_root`, `crates/mesh-core/src/root_guard.rs`):

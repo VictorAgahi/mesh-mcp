@@ -4,11 +4,38 @@ MeshMCP does not understand every language equally. TypeScript and JavaScript ar
 higher level than C#, and C# than Ruby. This page says, per language and file format, what ends up
 in the graph and where it stops, so you can judge how far an answer can be trusted on your code.
 
-The statements here are checked against the extractors in `crates/mesh-parsers/src/languages/`
-and against `CHANGELOG.md`. They describe what the code recognises, **not** how accurate it is on
-your code: the only extraction accuracy measured against hand-written ground truth is gRPC edges
-on three open-source demo applications ([`quality.md`](quality.md), and the README). Everything
-else below is "recognised and unit-tested", not "validated".
+The statements here are checked against the extractors in `crates/mesh-parsers/src/languages/`.
+They describe what the code recognises, **not** how accurate it is on your code. What has been
+measured against hand-written or blind truth (gRPC edges on three demo applications, event recall
+on 30 public repositories, an agent benchmark on three systems) is in [`quality.md`](quality.md)
+and [`eda-support-matrix.md`](eda-support-matrix.md); everything else below is "recognised and
+unit-tested", not "validated".
+
+## Tiers and call facts
+
+Three tiers, decided by where work goes. **Priority** languages are the ones we keep deepening.
+**Existing, best effort** languages are kept as they are, with no further investment.
+**Formats** are contract and document sources.
+
+**Call facts** are what `trace_flow` needs to follow a call chain from a handler to a publish
+(callables, call sites, injected fields, imports, type heritage). `partial`: calls are recorded
+only through `this` / `self` / the receiver, fields with a declared type, imports and functions of
+the same file; calls on locals and parameters are dropped and there is no type checker. `no`: the
+language has none, so a chain falls back to the publishes of the same file, marked `heuristic`.
+Measured results are those of `quality.md`; "not measured" means exactly that.
+
+| Tier | Language | Imports | gRPC | Events | Routes | Call facts | Measured |
+| :--- | :--- | :---: | :--- | :--- | :--- | :---: | :--- |
+| Priority | JavaScript, TypeScript | yes | NestJS, `getService`, ts-proto / grpc-js clients | broker rule table (2.1), CQRS, EventEmitter2, schedules | many frameworks, file-system routers | partial | NestJS CQRS 37 of 43; Twenty tool alone 0 with zero configuration; immich 0 of 6 tasks |
+| Priority | Python | yes | servicers, `*_pb2_grpc` stubs | Kafka clients, Celery, Django signals, RabbitMQ, Redis, NATS, SQS / SNS, Pub/Sub | Flask, FastAPI | partial | PostHog tool alone 0.75 to 1.0 on 5 of 6 directions; paperless-ngx 0 of 6; baserow 1 of 5 zero configuration |
+| Priority | Go | yes | `Register*Server`, `New*Client` | Kafka clients, RabbitMQ, NATS, Redis, SQS / SNS, Pub/Sub | chi, gin, echo shapes | partial | gRPC golden 1.0 / 1.0; event recall alone not measured |
+| Priority | Java | yes | `*ImplBase`, `@GrpcService`, stubs | Spring Kafka, Kafka Streams, RabbitMQ, JMS, SQS / SNS, Redis, NATS, Pub/Sub, Spring events, Axon, Spring Cloud Stream | Spring MVC, JAX-RS | partial | Axon 237 of 237; Spring Cloud Stream 118 of 143; nats.java 77 of 195 |
+| Priority | Rust | yes | tonic servers only | rdkafka | axum, actix-web | no | not measured |
+| Priority | C# | no | none | Confluent.Kafka, MassTransit, NServiceBus, Azure Service Bus, MediatR | ASP.NET attributes | no | Squidex about 0; MediatR 21 of 59; in-house bus 0 of 37 |
+| Best effort | Kotlin | no | `@GrpcService` tagged, no clients | Spring Kafka, kafka-clients, Kafka Streams, Axon, Spring Cloud Stream | Spring | no | shared with Java rows; otherwise not measured |
+| Best effort | Scala, C++, Ruby, PHP, Swift | C++ only (quoted includes) | C++ servers only | none | one idiom each (Akka HTTP, Rails, Symfony / Laravel, Vapor) | no | not measured |
+| Formats | Protobuf | `import` | source of truth for `analyze_grpc` | none | none | not applicable | gRPC golden 1.0 / 1.0 |
+| Formats | YAML, properties (OpenAPI, AsyncAPI, Spring) | none | none | AsyncAPI channels, topic names | OpenAPI paths | not applicable | not measured |
 
 ---
 
@@ -38,7 +65,7 @@ type checker behind any of them.
 | C# | 2 | [2.7](#27-kotlin-and-c-level-2) |
 | Ruby, PHP, Swift, Scala | 1 (plus one route idiom each) | [2.8](#28-ruby-php-swift-scala-level-1) |
 | Protobuf | contract source | [3.1](#31-protobuf) |
-| OpenAPI, AsyncAPI, Spring properties | contract source | [3.2](#32-openapi-asyncapi-spring-properties); AsyncAPI also read back for `export_asyncapi`: [3.13](#313-asyncapi-export-and-declared-versus-code-diff-90-t12) |
+| OpenAPI, AsyncAPI, Spring properties | contract source | [3.2](#32-openapi-asyncapi-spring-properties); AsyncAPI also read back for `export_asyncapi`: [3.13](#313-asyncapi-export-and-declared-versus-code-diff) |
 | Markdown | docs | [3.3](#33-markdown) |
 | SQL (`.sql`, and the SQL strings of TypeScript / JavaScript, Go, Java, Python) | events only: outbox inserts, `NOTIFY` / `pg_notify`, `LISTEN` | [3.4](#34-sql) |
 | Declared producer helpers (`[[engines.contracts.producer_calls]]`, TypeScript / JavaScript) | producers: calls of an outbox or publish helper the config names | [3.11](#311-declared-producer-calls) |
@@ -454,7 +481,7 @@ A producer or consumer whose topic is read from configuration is recorded with a
 placeholder, `${KEY}` or `${KEY:default}`, and resolved when the file is folded into the graph, so a
 config edit re-resolves it without the source file changing:
 
-The default of `${KEY:default}` follows `[engines.contracts] placeholder_defaults` (T23), one rule for
+The default of `${KEY:default}` follows `[engines.contracts] placeholder_defaults`, one rule for
 every broker and language: `"strip"` (default) records `${KEY}` and never uses the inline default as a
 name; `"keep"` uses a default that passes the name gates (no URL, userinfo, token or password shape) under
 a key that is not a credential's, as a `heuristic` name (it may differ at runtime). The tables below show
@@ -543,7 +570,7 @@ What a name may be (nothing else is read, no name is guessed from an identifier)
   (`heuristic`, counted in `config_topics_unresolved`). A default that merely looks like a topic
   (`hunter2-prod`) may be a secret. The one-line signature of the node that holds the site has its
   defaults removed too. (The `@KafkaListener` path of 3.6 keeps taking a plain default as a name; the
-  change would alter documented T6 behaviour and is a follow-up.)
+  change would alter documented behaviour and is a follow-up.)
 - a call is a site only when its receiver is a variable declared, in scope, with the client class
   (`T x`, `var x = new T()`, `this.x` for the field), in a file that really imports it. The
   imports are the `import` declarations of the parse tree (a commented-out or quoted import counts for
@@ -1009,7 +1036,7 @@ every channel of its name as `heuristic`.
 **Generic Confluent.Kafka reader.** The older reader still registers a Kafka producer or consumer for any
 `x.Produce("lit")`, `ProduceAsync("lit")` or `Subscribe("lit")` of any receiver, including a type the file declares
 (`bus.Subscribe("x")` of a homegrown bus) and a client of another library; this pass guarantees only the calls it
-recognises. Since T8d its literal goes through the same name rule as the names above (`constant_is_a_name`): a
+recognises. Its literal goes through the same name rule as the names above (`constant_is_a_name`): a
 connection string, a URL, a token or a password-shaped literal (`ProduceAsync("hunter2-prod")`) registers nothing, the
 first literal argument being the topic, so a later payload literal never takes its place. A refused literal is not counted.
 
