@@ -16,7 +16,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[command(
     name = "mesh-mcp",
     version,
-    about = "Universal Polyglot Architecture Mesh & Contract Governance MCP Server"
+    about = "Polyglot Architecture Mesh & Contract Governance MCP Server"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -29,7 +29,7 @@ struct Cli {
 #[derive(Subcommand, Debug)]
 enum Commands {
     /// Run the MeshMCP JSON-RPC server over stdio.
-    /// By default, connects to the shared meshd daemon via UDS for zero-overhead operation.
+    /// By default, connects to the shared meshd daemon via UDS (shared index and cache).
     /// Falls back to --standalone mode if daemon is unavailable.
     Run {
         #[arg(long, default_value = "false")]

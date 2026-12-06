@@ -144,8 +144,8 @@ pub async fn run_refusing_server(
 /// an opaque tool's claim"). The routing agents did follow lives in the project's `CLAUDE.md` /
 /// `AGENTS.md`, written by `mesh-mcp init --write-ide-config`.
 pub const MCP_SERVER_INSTRUCTIONS: &str = "\
-MeshMCP answers cross-repository questions from a static graph of packages, gRPC contracts and event flows (declarations in 14 languages). When your question is one of these, ask it first, then verify what matters with your usual tools:
-- What does this event, route or handler trigger, who reacts to it, and what ends up publishing this event? `trace_flow` (hop by hop), `analyze_impact` (flat list of an event's producers and consumers; for a route, its handler only).
+MeshMCP answers cross-repository questions from a static graph of packages, gRPC contracts and event flows (declarations in 13 languages and 2 formats). When your question is one of these, use these tools to list rows with path:line, then verify what matters with your usual tools:
+- What does this event, route or handler trigger, who reacts to it, and what ends up publishing this event? Use `trace_flow` (hop by hop) to list producers, consumers and flows with path:line, then verify; `analyze_impact` (flat list of an event's producers and consumers; for a route, its handler only).
 - Who calls this RPC, which handler serves it, does this .proto change break the wire format? `analyze_grpc` (`find_dependents` is for imports and symbol usage, not RPC callers).
 - Who imports or uses this package, module or symbol? `find_dependents`.
 - What does my branch change in the mesh, and what will it break? `diff_mesh`.

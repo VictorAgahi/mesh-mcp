@@ -17,7 +17,9 @@ The harnesses are listed in [`benchmarks.md`](benchmarks.md). Per-stack event ex
   cold regex scan of the source, checked by hand per repository, not an oracle. For gRPC, the truth
   is written by hand from each project's source (`tests/golden/*.expected.yaml`), never from
   MeshMCP output.
-- **Pre-registered bars.** The pass bar and the verdict rule were written before the runs.
+- **Pre-registered bars.** Agent benchmark and out-of-sample checks only: the pass bar and the
+  verdict rule were written before the runs. Extraction recall has no pre-registered bar; the gRPC
+  golden is hand-written regression truth; performance is one machine, measured once.
 - **Blind configuration.** Where MeshMCP was configured for an unseen system, a blind agent did it
   by following `mesh-mcp agent-guide`, without seeing the truth.
 - **Two scoring rules.** *Lenient*: a truth item is found when its name is found. *Strict*: its
@@ -68,8 +70,10 @@ fails (runtime registries, a C# command bus), MeshMCP fails too.
 in 0 of 18 runs in one arm and 4 of 18 in another; no net cost difference. With forced use, cost
 +13 %, time -8 %, and one task clearly faster because the answer was compact and complete.
 
-**Limits.** One model, one question type, 3 runs per cell: differences of a few points or a few
-seconds are noise. Not tested: questions that name nothing ("what happens when a user cancels"),
+**Limits.** One model, one question type, n = 9 runs per arm and system (3 tasks, 3 runs each).
+The one visible gap is PostHog strict recall, 0.62 for A against 0.72 for F (+0.10), while lenient
+recall is 0.93 against 0.95; the run-to-run spread is not published, so no gap here is claimed as
+significant. Not tested: questions that name nothing ("what happens when a user cancels"),
 cross-repository joins, weaker models.
 
 ---
@@ -95,7 +99,7 @@ Blind truth, blind configuration, pass bar written before the run.
 | immich (TypeScript) | 0 of 6 pass (control 0 of 6) |
 | paperless-ngx (Python, Django) | 0 of 6 pass |
 | baserow (Python, Django) | blind configuration 0 of 5; zero configuration 1 of 5 (Django signal receivers) |
-| saleor, novu, vendure (blind configuration) | event coverage 2.2 % to 95.1 % after ignore rules (35.6 % raw); task recall mostly unchanged; best run 2 of 6 tasks pass |
+| saleor, novu, vendure (blind configuration) | event coverage 2.2 % to 95.1 % after ignore rules (35.6 % raw); task recall mostly unchanged; best in-sample run (after fixes) 2 of 6 |
 
 After fixes designed from the baserow failure (Celery canvas, queue names), the same repository
 scores 2 of 5. That is an in-sample diagnostic on the repository the fixes were designed from, not
@@ -127,10 +131,11 @@ linked. Python Celery and Django signal support was added after this run, with n
 
 ## 6. Contracts and determinism
 
-- **gRPC edges**: online-boutique, bank-of-anthos and otel-demo, hand-written ground truth, pinned
-  commits (`scripts/golden/repos.txt`): precision 1.0 and recall 1.0 on all three. Enforced on every
-  pull request (`.github/workflows/golden.yml`). It is a regression gate on 27 edges in three demo
-  applications, not a measure of accuracy on your code. Only gRPC edges are scored; Kafka chains and
+- **gRPC edges**: 27 hand-written gRPC edges in online-boutique (14) and otel-demo (13), pinned
+  commits (`scripts/golden/repos.txt`): precision 1.0, recall 1.0. bank-of-anthos has no gRPC edges
+  (HTTP only); it only checks that none is invented. The truth is hand-written regression truth,
+  not blind. Enforced on every pull request (`.github/workflows/golden.yml`). It is a regression
+  gate, not a measure of accuracy on your code. Only gRPC edges are scored; Kafka chains and
   HTTP routes have hand-written truth but no scorer.
 - **Event golden corpus** (synthetic and example fixtures): true positives 352, false positives 1,
   false negatives 14, 36 of 40 chains in order, content hash `f957e7c3bd72`, two runs byte-identical.
@@ -161,7 +166,8 @@ your hardware.
 
 - Questions that name nothing, cross-repository joins, weaker models (agent benchmark).
 - Rust, Kotlin, Scala, C++, Ruby, PHP and Swift extraction against any truth; event recall per
-  language other than through the stacks in the matrix.
+  language other than through the stacks in the matrix (the Axon and Spring Cloud Stream rows
+  cover Java and Kotlin together, so Kotlin has no figure of its own).
 - Accuracy of HTTP route extraction, and of `analyze_impact` beyond one hop.
 - Hundreds of roots in one workspace, many worktrees at once, a `meshd` left running for weeks.
 - Stacks outside the matrix corpus (AWS SQS/SNS, Google Pub/Sub, Azure Service Bus beyond the C#

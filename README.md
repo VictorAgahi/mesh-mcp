@@ -22,8 +22,9 @@ that a human audits. The numbers are in "What we measured" below, with their lim
 
 ## What we measured
 
-Every figure here comes from a blind, pre-registered measurement; the method, the scoring rules
-and what each result does not show are in [docs/quality.md](docs/quality.md).
+Every figure here is measured. The agent benchmark and the out-of-sample checks used blind truth
+and pass bars written before the runs; the other sections state their own method. The method,
+the scoring rules and what each result does not show are in [docs/quality.md](docs/quality.md).
 
 ### An agent with and without MeshMCP (three unseen systems)
 
@@ -80,7 +81,7 @@ Strict recall of the expected rows in the tool's own answer, on the same three s
 | immich (TypeScript) | 0 of 6 tasks pass (control 0 of 6) |
 | paperless-ngx (Python, Django) | 0 of 6 pass |
 | baserow (Python, Django) | blind configuration 0 of 5, zero configuration 1 of 5 (Django signal receivers) |
-| saleor, novu, vendure (blind configuration) | event coverage 2.2 % to 95.1 % after ignore rules (35.6 % raw); task recall mostly unchanged; best run 2 of 6 pass |
+| saleor, novu, vendure (blind configuration) | event coverage 2.2 % to 95.1 % after ignore rules (35.6 % raw); task recall mostly unchanged; best in-sample run (after fixes) 2 of 6 |
 
 After fixes designed from the baserow failure (Celery canvas, queue names), the same repository
 scores 2 of 5 as an in-sample diagnostic: that is not a generalisation claim. Reading: zero
@@ -89,7 +90,7 @@ an agent that writes the configuration reaches high coverage numbers mostly thro
 
 ### Extraction recall at scale
 
-Cold regex truth, checked by hand, on 30 public repositories, default configuration:
+Method: cold regex truth, checked by hand (no pre-registered bar), on 30 public repositories, default configuration:
 **541 of 1016 producer and consumer sites (53 %)**; **43 %** on the held-out repositories.
 Supported: Axon, Spring Cloud Stream, NestJS CQRS. Partial: NATS, RabbitMQ, MediatR. Minimal:
 Kafka clients (26 of 103). Not read: Eventuate Tram, in-house C# typed buses, Dapr, Wolverine,
@@ -98,14 +99,17 @@ Debezium, hand-made Python buses. Per stack: [docs/eda-support-matrix.md](docs/e
 
 ### Contracts and determinism
 
-- gRPC caller, handler and contract edges on three public demo applications (online-boutique,
-  bank-of-anthos, otel-demo): precision 1.0 and recall 1.0, enforced on every pull request. This
-  is a regression gate on hand-written ground truth, not a measure of accuracy on your code.
+- gRPC golden: 27 hand-written gRPC edges in online-boutique and otel-demo: precision 1.0,
+  recall 1.0. bank-of-anthos has no gRPC edges; it only checks that none is invented. Enforced on
+  every pull request. This is a regression gate on hand-written regression truth (not blind), not
+  a measure of accuracy on your code.
 - Event golden corpus (synthetic and example fixtures): 352 true positives, 1 false positive,
   14 false negatives, 36 of 40 chains in order; two runs were byte-identical.
 - Indexing the same content twice gives the same index (`scripts/determinism.sh`, a CI gate).
 
 ### Performance (kubernetes, 30,526 files)
+
+Method: one machine, measured once (2026-11-19), not a guarantee for your hardware.
 
 Cold ready in 8 to 17 s depending on load; daemon RSS 350 to 380 MB for one view; a second
 worktree is ready in 2.5 s (shared cache); 4 concurrent sessions are ready in 8.1 s with one
@@ -282,8 +286,8 @@ language: [docs/parser-support.md](docs/parser-support.md).
 | Language | Extracted (imports, gRPC, events, routes) | Call facts | Main libraries read by default | Measured |
 | :--- | :--- | :---: | :--- | :--- |
 | JavaScript, TypeScript (`.ts .tsx .js .jsx .mjs .cjs`, scripts of `.vue .svelte .astro`) | imports (tsconfig and `package.json` aliases resolved); gRPC NestJS `@GrpcMethod`, `getService` clients, ts-proto and `@grpc/grpc-js` clients; events; routes | partial | Kafka family (kafkajs, node-rdkafka), Redis, NATS, MQTT, RabbitMQ, BullMQ / Bull, SQS / SNS, Kinesis, EventBridge, Google Pub/Sub, Pulsar, Azure Service Bus, STOMP, NestJS microservices, CQRS, EventEmitter2 and schedules; Express, Fastify, Koa, Hono, NestJS and other controllers, Next.js, Remix, SvelteKit, Nuxt, Astro routers, tRPC, GraphQL | NestJS CQRS 37 of 43 sites; Twenty (NestJS, BullMQ) tool alone: 0 with zero configuration; immich 0 of 6 tasks |
-| Python | imports; gRPC servicers and `*_pb2_grpc` stubs; events; routes | partial | confluent_kafka, kafka-python, aiokafka, Celery (tasks, `delay`, canvas), Django signal receivers, pika, aio-pika, kombu, Redis, NATS, SQS / SNS, Google Pub/Sub; Flask and FastAPI routes | PostHog tool alone 0.75 to 1.0 on 5 of 6 directions; paperless-ngx 0 of 6; baserow 1 of 5 zero configuration, 0 of 5 blind configuration |
-| Go | imports; gRPC `Register*Server` and `New*Client`; events; routes | partial | sarama, kafka-go, confluent-kafka-go, franz-go, RabbitMQ, NATS, Redis, SQS / SNS, Google Pub/Sub; chi, gin, echo style route calls | gRPC golden corpora 1.0 / 1.0 (across languages); event recall for Go alone: not measured |
+| Python | imports; gRPC servicers and `*_pb2_grpc` stubs; events; routes | partial | confluent_kafka, kafka-python, aiokafka, Celery (tasks, `delay`, canvas), Django signal receivers, pika, aio-pika, kombu, Redis, NATS, SQS / SNS, Google Pub/Sub; Flask and FastAPI routes | PostHog tool alone 0.75 to 1.0 on 5 of 6 directions, 0 on the sixth; paperless-ngx 0 of 6; baserow 1 of 5 zero configuration, 0 of 5 blind configuration |
+| Go | imports; gRPC `Register*Server` and `New*Client`; events; routes | partial | sarama, kafka-go, confluent-kafka-go, franz-go, RabbitMQ, NATS, Redis, SQS / SNS, Google Pub/Sub; chi, gin, echo style route calls | gRPC golden 1.0 / 1.0 on 27 hand-written edges (across languages); event recall for Go alone: not measured |
 | Java | imports; gRPC `*ImplBase`, `@GrpcService`, stubs; events; routes | partial | Spring Kafka and kafka-clients, Kafka Streams, RabbitMQ, JMS, SQS / SNS, Redis, NATS, Google Pub/Sub, Spring application events and `@Scheduled`, Axon, Spring Cloud Stream; Spring MVC and JAX-RS | Axon 237 of 237, Spring Cloud Stream 118 of 143, NATS (nats.java) 77 of 195, Eventuate Tram 0 of 52 (not read) |
 | Rust | imports; gRPC tonic servers only; events; routes | no | rdkafka; axum and actix-web | not measured |
 | C# | no imports; no gRPC; events; routes | no | Confluent.Kafka (string-literal topics), MassTransit, NServiceBus, Azure Service Bus, MediatR notifications; ASP.NET attributes | Squidex tool alone about 0; MediatR 21 of 59; in-house typed bus 0 of 37; Wolverine 0 of 14 |
@@ -303,7 +307,7 @@ language: [docs/parser-support.md](docs/parser-support.md).
 
 | Format | Extracted | Measured |
 | :--- | :--- | :--- |
-| Protobuf | services, methods, messages, imports; the source of truth for `analyze_grpc` and its wire-format check against a Git base | gRPC golden corpora 1.0 / 1.0 |
+| Protobuf | services, methods, messages, imports; the source of truth for `analyze_grpc` and its wire-format check against a Git base | gRPC golden 1.0 / 1.0 on 27 hand-written edges in online-boutique and otel-demo |
 | YAML and properties (OpenAPI, AsyncAPI, Spring `application*.yml` and `.properties`) | OpenAPI paths, AsyncAPI channels, properties used to resolve topic names (secrets masked) | not measured |
 | Markdown | sections for `search_docs` | not measured |
 

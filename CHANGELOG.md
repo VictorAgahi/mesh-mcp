@@ -15,7 +15,8 @@ agent can query and diff. Every row carries a `path:line` to check.
   TypeScript (and TSX), Python, Go, Java, Rust, C#; best effort Kotlin, Scala, C++, Ruby, PHP,
   Swift; formats Protobuf and YAML (OpenAPI, AsyncAPI, Spring properties), plus Markdown for
   `search_docs`. Call facts for `trace_flow` exist for TypeScript / JavaScript, Python, Go and Java
-  (partial: declared receivers only); none for the others.
+  (partial: calls recorded only through declared types, injected fields, imports and the enclosing
+  class; calls on locals and parameters are dropped); none for the others.
 - **Shared daemon**: `mesh-mcp run` is a stdio proxy to one `meshd` per Git repository, shared by
   worktrees and editor windows, started on demand, exiting after 30 idle minutes; `--standalone`
   keeps everything in one process. The daemon applies a changed `mesh-mcp.toml` without a restart.
@@ -42,13 +43,15 @@ agent can query and diff. Every row carries a `path:line` to check.
 Method, scoring rules and limits: [docs/quality.md](docs/quality.md).
 
 - Agent benchmark on three unseen systems (PostHog, Twenty, Squidex; 81 runs): with MeshMCP
-  installed, the agent called it in 0 of 27 runs; with forced use, no gain in recall, time or cost.
-  MeshMCP does not make an agent faster, cheaper or more complete on questions that name the job.
+  installed, the agent called it in 0 of 27 runs; forced use did not make the agent faster, cheaper or more complete overall (table in
+  [docs/quality.md](docs/quality.md), section 2). MeshMCP does not make an agent faster, cheaper or
+  more complete on questions that name the job.
 - Out of sample: immich 0 of 6, paperless-ngx 0 of 6, baserow 0 of 5 (blind configuration) and
   1 of 5 (zero configuration).
 - Event extraction, default configuration, 30 public repositories: 541 of 1016 sites (53 %);
   43 % on held-out repositories.
-- gRPC golden corpora (three demo applications): precision 1.0, recall 1.0.
+- gRPC golden: 27 hand-written edges in online-boutique and otel-demo, precision 1.0, recall 1.0
+  (bank-of-anthos has none; it checks that none is invented).
 - kubernetes (30,526 files): cold ready in 8 to 17 s, daemon RSS 350 to 380 MB, incremental reload
   median 106 ms.
 

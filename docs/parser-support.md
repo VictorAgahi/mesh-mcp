@@ -27,14 +27,14 @@ Measured results are those of `quality.md`; "not measured" means exactly that.
 | Tier | Language | Imports | gRPC | Events | Routes | Call facts | Measured |
 | :--- | :--- | :---: | :--- | :--- | :--- | :---: | :--- |
 | Priority | JavaScript, TypeScript | yes | NestJS, `getService`, ts-proto / grpc-js clients | broker rule table (2.1), CQRS, EventEmitter2, schedules | many frameworks, file-system routers | partial | NestJS CQRS 37 of 43; Twenty tool alone 0 with zero configuration; immich 0 of 6 tasks |
-| Priority | Python | yes | servicers, `*_pb2_grpc` stubs | Kafka clients, Celery, Django signals, RabbitMQ, Redis, NATS, SQS / SNS, Pub/Sub | Flask, FastAPI | partial | PostHog tool alone 0.75 to 1.0 on 5 of 6 directions; paperless-ngx 0 of 6; baserow 1 of 5 zero configuration |
-| Priority | Go | yes | `Register*Server`, `New*Client` | Kafka clients, RabbitMQ, NATS, Redis, SQS / SNS, Pub/Sub | chi, gin, echo shapes | partial | gRPC golden 1.0 / 1.0; event recall alone not measured |
+| Priority | Python | yes | servicers, `*_pb2_grpc` stubs | Kafka clients, Celery, Django signals, RabbitMQ, Redis, NATS, SQS / SNS, Pub/Sub | Flask, FastAPI | partial | PostHog tool alone 0.75 to 1.0 on 5 of 6 directions, 0 on the sixth; paperless-ngx 0 of 6; baserow 1 of 5 zero configuration |
+| Priority | Go | yes | `Register*Server`, `New*Client` | Kafka clients, RabbitMQ, NATS, Redis, SQS / SNS, Pub/Sub | chi, gin, echo shapes | partial | gRPC golden 1.0 / 1.0 on 27 hand-written edges (across languages); event recall alone not measured |
 | Priority | Java | yes | `*ImplBase`, `@GrpcService`, stubs | Spring Kafka, Kafka Streams, RabbitMQ, JMS, SQS / SNS, Redis, NATS, Pub/Sub, Spring events, Axon, Spring Cloud Stream | Spring MVC, JAX-RS | partial | Axon 237 of 237; Spring Cloud Stream 118 of 143; nats.java 77 of 195 |
 | Priority | Rust | yes | tonic servers only | rdkafka | axum, actix-web | no | not measured |
 | Priority | C# | no | none | Confluent.Kafka, MassTransit, NServiceBus, Azure Service Bus, MediatR | ASP.NET attributes | no | Squidex about 0; MediatR 21 of 59; in-house bus 0 of 37 |
 | Best effort | Kotlin | no | `@GrpcService` tagged, no clients | Spring Kafka, kafka-clients, Kafka Streams, Axon, Spring Cloud Stream | Spring | no | shared with Java rows; otherwise not measured |
 | Best effort | Scala, C++, Ruby, PHP, Swift | C++ only (quoted includes) | C++ servers only | none | one idiom each (Akka HTTP, Rails, Symfony / Laravel, Vapor) | no | not measured |
-| Formats | Protobuf | `import` | source of truth for `analyze_grpc` | none | none | not applicable | gRPC golden 1.0 / 1.0 |
+| Formats | Protobuf | `import` | source of truth for `analyze_grpc` | none | none | not applicable | gRPC golden 1.0 / 1.0 on 27 hand-written edges in online-boutique and otel-demo |
 | Formats | YAML, properties (OpenAPI, AsyncAPI, Spring) | none | none | AsyncAPI channels, topic names | OpenAPI paths | not applicable | not measured |
 
 ---

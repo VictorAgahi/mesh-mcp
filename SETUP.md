@@ -1,8 +1,7 @@
 # Setting up MeshMCP
 
 This guide takes you from nothing to a verified index of your workspace that a person, a CI job
-or an AI agent can query. Budget about 20 minutes: five to install, fifteen to write a config that
-actually reflects your repo.
+or an AI agent can query. The time it takes depends on how much of your repo the config has to describe.
 
 **What to expect.** MeshMCP maps event and job flows, gRPC contracts, routes and dependencies,
 with a `path:line` on every row. It is useful for `diff_mesh` in CI, gRPC checks and inventories
@@ -348,6 +347,7 @@ It also writes a short routing section into `CLAUDE.md` and `AGENTS.md` at the w
 `<!-- mesh-mcp:end -->`. Re-running replaces the section in place and leaves the rest of each file
 alone; a half-marked file is left untouched with a warning. In one small bench a project file
 was followed where the server's own `initialize.instructions` were not; one data point, not a rule.
+In the 2026-12-05 agent benchmark the same routing text in `CLAUDE.md` was followed in 0 of 27 runs.
 
 ### Verify by hand
 

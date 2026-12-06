@@ -24,7 +24,7 @@ echo "| |   / _\` | | | / __|/ _\` | | | |\/| |/ _ \/ __|| '_ \ "
 echo "| |__| (_| | |_| \__ \ (_| | | | |  | |  __/\__ \| | | |"
 echo " \____\__,_|\__,_|___/\__,_| |_|_|  |_|\___||___/|_| |_|"
 echo -e "${RESET}"
-echo -e "${BOLD}Universal Polyglot Architecture Mesh & Contract Governance MCP Server${RESET}\n"
+echo -e "${BOLD}Polyglot Architecture Mesh & Contract Governance MCP Server${RESET}\n"
 
 # 1. Detect OS and Architecture
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
