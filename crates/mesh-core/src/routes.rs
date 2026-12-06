@@ -510,6 +510,85 @@ pub fn find_routes<'g>(
     (hits, hidden_tests)
 }
 
+/// Signature prefix of a Django / DRF view entry: it names the view, never a path.
+pub const DJANGO_VIEW_SIGNATURE: &str = "django-view ";
+
+/// The hint for a route query that matched nothing in a graph that holds Django view entries:
+/// their paths live in `urls.py`, which is not read, so only the view name finds them. Entries of
+/// test files count only with `include_tests`, as for route matches.
+pub fn django_view_hint(
+    graph: &ContractGraph,
+    include_tests: bool,
+    roots: &[PathBuf],
+) -> Option<&'static str> {
+    graph
+        .all_nodes()
+        .any(|n| {
+            n.kind == NodeKind::HttpEndpoint
+                && n.signature
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with(DJANGO_VIEW_SIGNATURE))
+                && (include_tests || !is_test_node(n, roots))
+        })
+        .then_some(
+            "Django paths are not read from `urls.py`: trace the view by name (`Class.method`, or the function name for an `@api_view` function).",
+        )
+}
+
+/// The hint for a route query that matched nothing: with one leading segment removed (a URI
+/// version such as `/v1`, or a global prefix) it names routes whose root has no `http_prefix`.
+/// A hint only, never a match; empty when the query has one segment or nothing fits.
+pub fn missing_prefix_hint(
+    graph: &ContractGraph,
+    query: &RouteQuery,
+    prefixes: &HttpPrefixes,
+    include_tests: bool,
+    roots: &[PathBuf],
+) -> Option<String> {
+    if query.segs.len() < 2 {
+        return None;
+    }
+    let shorter = RouteQuery {
+        segs: query.segs[1..].to_vec(),
+        ..query.clone()
+    };
+    let (hits, _) = find_routes(
+        graph,
+        &shorter,
+        prefixes,
+        None,
+        include_tests,
+        roots,
+        RouteRank::Value,
+    );
+    let mut labels: Vec<String> = hits
+        .iter()
+        .filter(|h| prefixes.text(h.node.repo_id).is_none())
+        .filter_map(|h| display_route(h.node, None))
+        .collect();
+    // Best rank first (the order of `find_routes`), so a cut never drops the exact hit.
+    let mut seen = std::collections::HashSet::new();
+    labels.retain(|l| seen.insert(l.clone()));
+    if labels.is_empty() {
+        return None;
+    }
+    let more = labels.len().saturating_sub(3);
+    labels.truncate(3);
+    let named = labels
+        .iter()
+        .map(|l| format!("`{l}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let named = if more > 0 {
+        format!("{named} and {more} more")
+    } else {
+        named
+    };
+    Some(format!(
+        "{named} exists without that leading segment; if the service adds a global prefix or URI version, set `http_prefix` (or `[workspace.http_prefixes]` for one root). This is a hint, not a match."
+    ))
+}
+
 /// The routes nearest to `query` when nothing matched: those sharing the most
 /// leading segments (same prefix), then those with the same verb. At most `max`.
 pub fn nearest_routes<'g>(

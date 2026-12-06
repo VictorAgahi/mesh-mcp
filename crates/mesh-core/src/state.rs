@@ -1,10 +1,12 @@
 use crate::audit::AuditLogger;
 use crate::config::Config;
+use crate::config_values::ConfigValues;
 use crate::contracts::ContractGraph;
 use crate::docs::DocIndex;
 use crate::governance::GovernanceEngine;
 use crate::health::IndexHealth;
 use crate::index_cache::{CacheStats, PersistentIndexCache};
+use crate::member_consts::MemberTable;
 use crate::properties::PropertyRegistry;
 use crate::rescan::BackgroundRescanEngine;
 use crate::routes::HttpPrefixes;
@@ -12,6 +14,7 @@ use crate::search_cache::SearchCache;
 use crate::types::RepoId;
 use crate::vfs::DifferentialVfs;
 use arc_swap::{ArcSwap, Guard};
+use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -26,6 +29,18 @@ pub struct MeshSnapshot {
     pub contract_graph: ContractGraph,
     pub doc_index: DocIndex,
     pub property_registry: PropertyRegistry,
+    /// What the configuration files say about the `${key}` topics source files read from
+    /// configuration (ticket T6). Not part of `property_registry`: that one keeps one
+    /// value per key, this one every value, to tell a profile override from a certainty.
+    pub config_values: ConfigValues,
+    /// The string constants queue names given as enum members resolve against (9.0 T14).
+    pub member_table: MemberTable,
+    /// Spring Cloud Stream bindings by module (9.0 T28).
+    pub scs_table: crate::scs::ScsTable,
+    /// Which C# projects use MediatR (9.0 T29).
+    pub mediatr_table: crate::mediatr::MediatrTable,
+    /// The Python modules that define a Celery app, for tasks declared on an imported one.
+    pub celery_table: crate::celery_apps::CeleryTable,
     /// Monotonic counter bumped on every install; lets callers detect a reload.
     pub generation: u64,
     /// Counts of what happened to every file since the last full rebuild.
@@ -38,9 +53,12 @@ pub struct MeshSnapshot {
     /// The workspace roots this snapshot was indexed from, indexed by
     /// `RepoId`. Not content: `fingerprint()` uses them only to write every
     /// file path relative to its root, so the same tree checked out in two
-    /// directories (or on two machines) fingerprints the same (plan 4.12f).
+    /// directories (or on two machines) fingerprints the same.
     /// Set by the indexer and re-stamped by `AppState::install_snapshot`.
     pub roots: Arc<[PathBuf]>,
+    /// The unbound message-like call scan (`mesh-server` `coverage_scan`), computed by the first
+    /// event query of this snapshot. Not content: `fingerprint()` ignores it.
+    pub derived: DerivedCell,
 }
 
 /// Checkout-independent identity of `path` for the canonical forms behind
@@ -123,7 +141,13 @@ impl MeshSnapshot {
         let roots = &self.roots;
         let graph = sha(&self.contract_graph.canonical_lines_rooted(roots));
         let docs = sha(&self.doc_index.canonical_lines_rooted(roots));
-        let properties = sha(&self.property_registry.canonical_lines_rooted(roots));
+        let mut property_lines = self.property_registry.canonical_lines_rooted(roots);
+        property_lines.extend(self.config_values.canonical_lines_rooted(roots));
+        property_lines.extend(self.member_table.canonical_lines_rooted(roots));
+        property_lines.extend(self.scs_table.canonical_lines_rooted(roots));
+        property_lines.extend(self.mediatr_table.canonical_lines_rooted(roots));
+        property_lines.extend(self.celery_table.canonical_lines_rooted(roots));
+        let properties = sha(&property_lines);
         let combined =
             AuditLogger::compute_sha256(format!("{graph}\n{docs}\n{properties}").as_bytes());
         SnapshotFingerprint {
@@ -136,6 +160,43 @@ impl MeshSnapshot {
             doc_sections: self.doc_index.section_count(),
             property_keys: self.property_registry.len(),
         }
+    }
+}
+
+/// One value a tool derives from its snapshot on first use and keeps for that snapshot's life.
+///
+/// The cell lives in the [`MeshSnapshot`] it was computed from: a reader of a settled snapshot
+/// takes no lock, a rescan installs a new snapshot with an empty cell, and a straggler still
+/// holding the old snapshot uses the old cell. A clone starts empty: a cloned snapshot is about
+/// to be modified, so it must not inherit what was derived from the original.
+#[derive(Default)]
+pub struct DerivedCell(OnceLock<Arc<dyn Any + Send + Sync>>);
+
+impl Clone for DerivedCell {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for DerivedCell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.get().is_some() {
+            "DerivedCell(computed)"
+        } else {
+            "DerivedCell(empty)"
+        })
+    }
+}
+
+impl DerivedCell {
+    /// The value, computed by `compute` on the first call. Concurrent first callers of the same
+    /// snapshot wait for one computation. The cell holds one type: another type is computed
+    /// afresh and not kept.
+    pub fn get_or_compute<T: Any + Send + Sync>(&self, compute: impl Fn() -> T) -> Arc<T> {
+        let kept = self.0.get_or_init(|| Arc::new(compute()));
+        Arc::clone(kept)
+            .downcast::<T>()
+            .unwrap_or_else(|_| Arc::new(compute()))
     }
 }
 
@@ -178,13 +239,13 @@ pub struct AppState {
     pub reload_lock: Mutex<()>,
     /// `smart_search` result pages, invalidated on every snapshot generation bump.
     pub search_cache: SearchCache,
-    /// This workspace's persistent index cache (plan 4 step 4.4), opened once at boot by
+    /// This workspace's persistent index cache, opened once at boot by
     /// [`AppState::open_index_cache`] and shared by the boot scan and every later reload, so
     /// reloads both hit it (a branch switch back to already-seen content) and keep it under
     /// its quota. Empty when opening failed or in tests: indexing then parses everything.
     pub index_cache: OnceLock<PersistentIndexCache>,
     /// `index_cache` counters as of the last recorded indexing pass, so each
-    /// `install_snapshot` persists only its own pass's lookups (plan 4 step 4.8).
+    /// `install_snapshot` persists only its own pass's lookups.
     recorded_cache_stats: Mutex<CacheStats>,
     /// Digest of what each import-alias config (`tsconfig*.json`, `jsconfig*.json`,
     /// `package.json`) held when it last governed a reload; absent means unknown. An
@@ -253,7 +314,7 @@ impl AppState {
             .is_none_or(|p| p.cryptographic_audit_trail)
     }
 
-    /// Persists one start of this process (plan 4 step 4.8: `stats` counts `meshd`
+    /// Persists one start of this process (`stats` counts `meshd`
     /// restarts from these rows). Best-effort, like every audit write.
     fn record_process_start(&self) {
         if !self.audit_enabled() {
@@ -274,7 +335,7 @@ impl AppState {
         }
     }
 
-    /// Persists the index cache lookups made since the previous call (plan 4 step 4.8):
+    /// Persists the index cache lookups made since the previous call:
     /// `PersistentIndexCache::stats()` is in-memory only, so without this the hit rate
     /// would die with the process. A pass with no lookup writes nothing.
     fn record_index_cache_pass(&self) {
@@ -529,5 +590,24 @@ roots = ["."]
         assert_eq!(with_doc.graph, before.graph);
         assert_eq!(with_doc.properties, before.properties);
         assert_ne!(with_doc.combined, before.combined);
+    }
+
+    #[test]
+    fn derived_cell_computes_once_per_snapshot_and_a_clone_starts_empty() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = AtomicUsize::new(0);
+        let compute = || calls.fetch_add(1, Ordering::SeqCst) + 100;
+        let (a, b) = (MeshSnapshot::default(), MeshSnapshot::default());
+        assert_eq!(*a.derived.get_or_compute(compute), 100);
+        assert_eq!(*a.derived.get_or_compute(compute), 100);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // Another snapshot has its own cell, whatever its generation.
+        assert_eq!(*b.derived.get_or_compute(compute), 101);
+        assert_eq!(*b.derived.get_or_compute(compute), 101);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        // A clone is about to be modified: it recomputes.
+        assert_eq!(*a.clone().derived.get_or_compute(compute), 102);
+        // Another type in the cell is computed afresh, never served as the first one.
+        assert_eq!(*a.derived.get_or_compute(|| "other"), "other");
     }
 }

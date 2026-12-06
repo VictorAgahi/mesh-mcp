@@ -519,5 +519,5 @@ fn main() {
         );
     }
     println!("=========================================================================================================\n");
-    println!("✔ All benchmark runs completed deterministically with zero artificial mocks.");
+    println!("[ok] All benchmark runs completed deterministically with zero artificial mocks.");
 }

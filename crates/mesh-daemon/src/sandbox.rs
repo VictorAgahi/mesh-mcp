@@ -1,4 +1,4 @@
-//! Kernel-level network sandbox for `meshd` (plan 4 step 4.10, Linux only).
+//! Kernel-level network sandbox for `meshd` (Linux only).
 //!
 //! `meshd` never needs the network: it indexes local files, answers over a Unix
 //! domain socket, and only ever spawns local `git`/`ps`/`pgrep` children. Once
@@ -161,7 +161,7 @@ pub fn confine_network() -> Result<(), String> {
     apply_filter_all_threads(&program).map_err(|e| e.to_string())
 }
 
-/// No kernel sandbox outside Linux (plan 4 step 4.10: macOS is out of scope).
+/// No kernel sandbox outside Linux (macOS is out of scope).
 #[cfg(not(all(
     target_os = "linux",
     any(

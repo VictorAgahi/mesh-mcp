@@ -55,7 +55,7 @@ pub struct AnalyzeImpactTool;
 
 impl McpTool for AnalyzeImpactTool {
     const NAME: &'static str = "analyze_impact";
-    const DESCRIPTION: &'static str = "Authoritative causal impact matrix: for an HTTP route (`VERB /path`), its handler (file:line, root) and the graph edges on it, covering the handler only (HTTP clients are not linked across repos); for a proto/gRPC method or service, its server handlers and clients; for an event, topic, queue, stream or saga, who publishes it (producers, outbox writes) and who consumes or subscribes to it (consumer handlers, message broker and event bus listeners) (direct by default, or through `depth` causal hops of real Produces/Consumes edges). Every row gives a path:line to check; rows marked heuristic or ambiguous deserve a targeted read. Coverage is literal call sites in the indexed roots: 'No producer statically resolved' with a consumer present means NOT STATICALLY RESOLVED (the publisher may use a runtime-resolved name, a registry or config, or live in an unindexed root), never 'nobody produces it'; the same holds for consumers. A 'Depth limit reached' note is a depth stop; a 'Chain ends' note is the end of the statically resolved chain only. Each row is EXTERNAL (another workspace root than the contract owner's) or INTERNAL (same root) and carries the edge confidence (exact / heuristic / ambiguous). Paged with `limit`/`offset`. DO NOT USE for the generated-stub trace, the .proto wire-format check or 'who calls this gRPC method' (use analyze_grpc). It does NOT report test coverage, and does NOT find the callers of an HTTP route.";
+    const DESCRIPTION: &'static str = "Who publishes this event and which consumers does a change to it reach, and which handler takes this HTTP route (the handler only, not its callers)? An impact matrix: for an HTTP route (`VERB /path`), its handler (file:line, root) and the graph edges on it, covering the handler only (HTTP clients are not linked across repos); for a proto/gRPC method or service, its server handlers and clients; for an event, topic, queue, stream or saga, who publishes it (producers, outbox writes) and who consumes or subscribes to it (consumer handlers, message broker and event bus listeners) (direct by default, or through `depth` causal hops of real Produces/Consumes edges). Every row gives a path:line to check; rows marked heuristic or ambiguous deserve a targeted read. Coverage is literal call sites in the indexed roots: 'No producer statically resolved' with a consumer present means NOT STATICALLY RESOLVED (the publisher may use a runtime-resolved name, a registry or config, or live in an unindexed root), never 'nobody produces it'; the same holds for consumers. A 'Depth limit reached' note is a depth stop; a 'Chain ends' note is the end of the statically resolved chain only. An event answer ends with the message-like calls (publish / consume idioms found by a broker-agnostic scan) in the files it shows that the graph did not bind, as path:line, and the share of the workspace's such calls that it did bind: read those, or grep the event name; the section is a lead, not a proof that nothing else exists. Each row is EXTERNAL (another workspace root than the contract owner's) or INTERNAL (same root) and carries the edge confidence (exact / heuristic / ambiguous). A Celery queue named in a literal `queue=` on a task decorator or a send lists the tasks it carries (`Via` names the task). A literal `task_routes` dict (`\"pkg.mod.*\": {\"queue\": \"Q\"}`) routes tasks by dotted name, heuristically; `.delay(queue=..)`, `send_task`, router functions or classes, a regex key and `task_default_queue` are not read. A target that is no topic and no queue matches by substring and says so. Paged with `limit`/`offset`. DO NOT USE for the generated-stub trace, the .proto wire-format check or 'who calls this gRPC method' (use analyze_grpc). It does NOT report test coverage, and does NOT find the callers of an HTTP route.";
     type Args = AnalyzeImpactArgs;
 
     fn meta(args: &Self::Args) -> Option<&RequestMeta> {
@@ -81,6 +81,10 @@ impl McpTool for AnalyzeImpactTool {
             .map(|l| l.clamp(1, MAX_LIMIT))
             .unwrap_or(DEFAULT_LIMIT) as usize;
         let offset = args.offset.unwrap_or(0) as usize;
+        // The key the registry reads: `''`, two backticks or `""` name nothing either.
+        if mesh_core::normalize_topic_key(args.target.trim()).is_empty() {
+            return Err((-32602, "`target` must not be empty".to_string()));
+        }
         if let Some(route) = RouteQuery::parse_target(args.target.as_str()) {
             return Ok(ToolOutput::text(Self::route_impact(
                 args,
@@ -98,15 +102,100 @@ impl McpTool for AnalyzeImpactTool {
                     !include_tests && mesh_core::is_test_node(n, &state.allowed_roots)
                 });
         let hidden_tests = matrix.hidden_rows;
-        let mut text =
-            MarkdownFormatter::format_impact_matrix(&matrix, &state.allowed_roots, offset, limit);
+        // The first page only: a later page would repeat it.
+        let unbound = if offset == 0 {
+            unbound_note(&matrix, args.target.as_str(), state, &snapshot)
+        } else {
+            None
+        };
+        let mut text = MarkdownFormatter::format_impact_matrix(
+            &snapshot.contract_graph,
+            &matrix,
+            &state.allowed_roots,
+            offset,
+            limit,
+            unbound.as_ref().map_or(0, String::len),
+        );
         if hidden_tests > 0 {
             text.push_str(&format!(
                 "\n*{hidden_tests} row(s) in test files left out (`include_tests: true` to list them).*\n"
             ));
         }
+        if matrix.no_producer_resolved {
+            if let Some(note) = snapshot.health.declared_gap_note() {
+                text.push_str(&format!("\n*{note}.*\n"));
+            }
+        }
+        // A refused or cut site could be either end, so these are not tied to "no producer".
+        let health = &snapshot.health;
+        for note in [health.credential_gap_note(), health.site_cap_gap_note()]
+            .into_iter()
+            .flatten()
+        {
+            text.push_str(&format!("\n*{note}.*\n"));
+        }
+        text.push_str(unbound.as_deref().unwrap_or_default());
+        let text = with_literal_clash_note(text, &snapshot.contract_graph, args.target.as_str());
         Ok(ToolOutput::text(text))
     }
+}
+
+/// Most bytes the unbound-calls section takes from an impact page.
+const UNBOUND_NOTE_BYTES: usize = 3072;
+
+/// The section naming the message-like calls the graph did not bind in the files of an event
+/// answer (none for a gRPC answer: its rows are not event sites).
+fn unbound_note(
+    matrix: &mesh_core::ImpactMatrix,
+    target: &str,
+    state: &AppState,
+    snapshot: &mesh_core::MeshSnapshot,
+) -> Option<String> {
+    use mesh_core::ImpactRole;
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    let mut seen: std::collections::HashSet<&std::path::Path> = std::collections::HashSet::new();
+    for row in &matrix.rows {
+        if matches!(row.role, ImpactRole::Handler | ImpactRole::Client) {
+            continue;
+        }
+        if seen.insert(&row.node.file_path) {
+            files.push(row.node.file_path.to_path_buf());
+        }
+    }
+    if files.is_empty() && !matrix.rows.is_empty() {
+        return None;
+    }
+    crate::coverage_scan::unbound_section_for(state, snapshot, &files, target, UNBOUND_NOTE_BYTES)
+}
+
+/// Puts the "ambiguous target" note under the heading of `text` when `target` is both a key
+/// spelled like a broker channel (`rabbitmq:orders`) and that broker's channel of the bare name.
+pub(crate) fn with_literal_clash_note(
+    text: String,
+    graph: &mesh_core::ContractGraph,
+    target: &str,
+) -> String {
+    let Some(note) = literal_clash_note(graph, target) else {
+        return text;
+    };
+    match text.split_once('\n') {
+        Some((heading, rest)) => format!("{heading}\n\n{note}{rest}"),
+        None => format!("{text}\n\n{note}"),
+    }
+}
+
+/// The "ambiguous target" note [`with_literal_clash_note`] adds, when it applies.
+pub(crate) fn literal_clash_note(graph: &mesh_core::ContractGraph, target: &str) -> Option<String> {
+    let key = graph.target_literal_clash(target)?;
+    let bare = key.split_once(':').map_or("", |(_, rest)| rest);
+    let (key, bare) = (
+        mesh_parsers::flow_graph::shown_label(&graph.topic_display(&key)),
+        mesh_parsers::flow_graph::shown_label(&graph.topic_display(bare)),
+    );
+    Some(format!(
+        "**Ambiguous target**: `{key}` is both a topic key spelled so (its hub is `{key} (literal)`) and the `{broker}` channel of `{bare}`. Both are listed; the `{broker}` ones are `heuristic` in the matrix. Query `{bare}` for every channel of the name.\n",
+        broker = key.split_once(':').map_or("", |(b, _)| b).to_lowercase()
+    ))
 }
 
 impl AnalyzeImpactTool {

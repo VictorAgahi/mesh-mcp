@@ -1,6 +1,95 @@
 use super::resolve::contains_ignore_ascii_case;
 use super::*;
 
+/// The sites a Celery queue carries, each with its task key (see [`ContractGraph::queue_routes`]).
+#[derive(Default)]
+pub(super) struct QueueRoutes {
+    pub producers: Vec<(NodeId, CompactStr)>,
+    pub consumers: Vec<(NodeId, CompactStr)>,
+    /// The sites above that only a `task_routes` pattern carries (matched by name: heuristic).
+    pub by_pattern: HashSet<NodeId>,
+    /// The queue is named by a `task_routes` entry (so it is a known queue, whatever it carries).
+    pub known: bool,
+}
+
+/// Whether `name` is `pattern`, where `*` stands for any run of characters (a `task_routes` key).
+fn glob_matches(pattern: &str, name: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let Some(mut rest) = name.strip_prefix(parts.next().unwrap_or_default()) else {
+        return false;
+    };
+    if !pattern.contains('*') {
+        return rest.is_empty();
+    }
+    let mut middle: Vec<&str> = parts.collect();
+    let last = middle.pop().unwrap_or_default();
+    for part in middle {
+        let Some(at) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[at + part.len()..];
+    }
+    rest.ends_with(last)
+}
+
+/// The names a `task_routes` key of the settings file `settings` may use for the task of `node`
+/// (consumer of `task`): its declared `name=` (a dotted name the decorator gave), else the task
+/// file's path made relative to each ancestor directory of the settings file that also holds the
+/// task file (up to the workspace `root` when known), dotted, plus `.function` (`mysite/settings.py`
+/// and `polls/tasks.py` give `polls.tasks.vote`; `shop/proj/settings.py` and `shop/billing/tasks.py`
+/// give `billing.tasks.charge` and `shop.billing.tasks.charge`). A consumer of another topic key
+/// (a Kafka `subscribe` inside the task) is no name of the task. Lowercase.
+fn task_names(
+    settings: &Path,
+    root: Option<&Path>,
+    node: &ContractNode,
+    task: &str,
+    declared: bool,
+) -> Vec<String> {
+    let func = node.name.to_lowercase();
+    if task != func {
+        return if declared {
+            vec![task.to_string()]
+        } else {
+            Vec::new()
+        };
+    }
+    let file = node.file_path.with_extension("");
+    settings
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| root.is_none_or(|r| dir.starts_with(r)))
+        .filter_map(|dir| file.strip_prefix(dir).ok())
+        .filter_map(|below| {
+            let mut modules: Vec<String> = below
+                .components()
+                .filter_map(|c| match c {
+                    std::path::Component::Normal(s) => Some(s.to_string_lossy().to_lowercase()),
+                    _ => None,
+                })
+                .collect();
+            if modules.last().is_some_and(|m| m == "__init__") {
+                modules.pop();
+            }
+            (!modules.is_empty()).then(|| format!("{}.{func}", modules.join(".")))
+        })
+        .collect()
+}
+
+impl QueueRoutes {
+    pub(super) fn is_empty(&self) -> bool {
+        self.producers.is_empty() && self.consumers.is_empty()
+    }
+}
+
+/// Whether a wildcard subject names something besides its wildcards (`payments.*` does, `*` and
+/// `>` do not): a pattern of wildcards alone covers every subject and so proves nothing about one.
+fn has_literal_token(key: &str) -> bool {
+    let (sep, one, rest) = subject_dialect(key);
+    key.split(sep)
+        .any(|t| !t.is_empty() && t != one && t != rest)
+}
+
 impl ContractGraph {
     /// O(1) in-memory reverse dependency resolution. `target` may be either a
     /// literal import-path/package identifier (as it appears in another
@@ -9,6 +98,17 @@ impl ContractGraph {
     /// it's declared in before falling back to a raw substring scan.
     pub fn find_dependents(&self, target: &str) -> Vec<&ContractNode> {
         self.find_dependents_matched(target).0
+    }
+
+    /// `target` is the name (or fully qualified name) of a declared symbol.
+    pub fn declares_symbol(&self, target: &str) -> bool {
+        let key = CompactStr::new(target);
+        self.name_to_nodes.contains_key(&key) || self.fqcn_to_node.contains_key(&key)
+    }
+
+    /// `target` is the package identity of at least one declared node.
+    pub fn declares_package(&self, target: &str) -> bool {
+        self.package_to_nodes.contains_key(&CompactStr::new(target))
     }
 
     /// Shortest target the last-resort substring fallback of
@@ -608,9 +708,106 @@ impl ContractGraph {
         out
     }
 
+    /// The literal key behind a qualified `target` (`rabbitmq:orders`) that is also the
+    /// `rabbitmq` channel of `orders`: a key written so in source (a Kafka topic literally named
+    /// `rabbitmq:orders`) while RabbitMQ also uses `orders`. Such a target is ambiguous and
+    /// [`Self::analyze_impact`] lists both readings.
+    pub fn target_literal_clash(&self, target: &str) -> Option<CompactStr> {
+        let norm = self.topic_target_key(target);
+        let (broker, bare) = split_qualified_topic_key(&norm)?;
+        let literal = self.topic_producers.contains_key(norm.as_str())
+            || self.topic_consumers.contains_key(norm.as_str());
+        (literal && self.known_brokers(bare) & broker.bit() != 0).then(|| CompactStr::new(&norm))
+    }
+
+    /// The registry key a query `target` names: [`normalize_topic_key`], except that an enum
+    /// member spelled as written in code (`JobQueue.EMAIL`) names the queue its string constant
+    /// is (or its qualified key `jobqueue.email` when no single value is known), when such a
+    /// queue is a topic of the graph; otherwise the member's own key (9.0 T14).
+    pub fn topic_target_key(&self, target: &str) -> String {
+        let norm = normalize_topic_key(target);
+        let known = |key: &str| {
+            self.topic_producers.contains_key(key) || self.topic_consumers.contains_key(key)
+        };
+        let expr = target.trim().trim_matches(['\'', '"', '`']).trim();
+        let expr = expr.strip_prefix("typeof ").map_or(expr, str::trim);
+        if !is_member_ref(expr) {
+            return norm;
+        }
+        // Distinct values only (copies that agree are one value, two that disagree are not a
+        // guess); the constants of test files do not count.
+        let mut values: Vec<String> = self
+            .rpc_calls
+            .iter()
+            .filter_map(|(id, r)| Some((id, r.strip_prefix(CONST_VALUE_PREFIX)?)))
+            .filter_map(|(id, c)| Some((id, c.split_once('=')?)))
+            .filter(|(_, (path, _))| *path == expr)
+            .filter(|(id, _)| {
+                self.nodes
+                    .get(id)
+                    .is_some_and(|n| !crate::test_paths::is_test_path(&n.file_path))
+            })
+            .map(|(_, (_, value))| normalize_topic_key(value))
+            .collect();
+        values.sort_unstable();
+        values.dedup();
+        if let [only] = values.as_slice() {
+            if known(only) {
+                return only.clone();
+            }
+        }
+        let qualified = expr.to_lowercase();
+        if known(&qualified) {
+            return qualified;
+        }
+        norm
+    }
+
     /// Asynchronous causal impact flow resolution
     pub fn analyze_impact(&self, target: &str) -> ImpactFlow<'_> {
-        let mut norm_target = normalize_topic_key(target);
+        let norm = self.topic_target_key(target);
+        // A qualified target (`kafka:orders`, the name of a broker hub) selects one broker's
+        // channel of the name: its sites, the unknown-broker ones included (they join every
+        // channel of the name). A key that literally is the target (a Redis key spelled
+        // `kafka:orders`) is read as that key; when the broker also has sites for the bare
+        // name the target is ambiguous and both readings are listed.
+        let literal = self.topic_producers.contains_key(norm.as_str())
+            || self.topic_consumers.contains_key(norm.as_str());
+        let Some((broker, bare)) = split_qualified_topic_key(&norm) else {
+            return self.impact_for(target, norm, None);
+        };
+        if !literal {
+            return self.impact_for(target, bare.to_string(), Some(broker));
+        }
+        if self.known_brokers(bare) & broker.bit() == 0 {
+            return self.impact_for(target, norm, None);
+        }
+        let mut flow = self.impact_for(target, norm.clone(), None);
+        let channel = self.impact_for(target, bare.to_string(), Some(broker));
+        for (id, key) in channel.via_keys {
+            flow.via_keys.entry(id).or_insert(key);
+        }
+        flow.wildcard_cut |= channel.wildcard_cut;
+        for (mine, theirs) in [
+            (&mut flow.upstream_producers, channel.upstream_producers),
+            (&mut flow.topics, channel.topics),
+            (&mut flow.downstream_consumers, channel.downstream_consumers),
+            (&mut flow.related_sagas, channel.related_sagas),
+        ] {
+            let seen: HashSet<NodeId> = mine.iter().map(|n| n.id).collect();
+            mine.extend(theirs.into_iter().filter(|n| !seen.contains(&n.id)));
+        }
+        flow
+    }
+
+    /// [`Self::analyze_impact`] for one reading of the target: `norm_target` is its key, read
+    /// as `broker_filter`'s channel of that name when given.
+    fn impact_for(
+        &self,
+        target: &str,
+        mut norm_target: String,
+        broker_filter: Option<Broker>,
+    ) -> ImpactFlow<'_> {
         // The value a constant holds (`'event.created'`) is how people often
         // name an event, while the index keys on the member (`event_created`):
         // the tool description itself cited `event.created`, which 7.0.6 did
@@ -630,8 +827,15 @@ impl ContractGraph {
         // A topic whose key *is* the target wins over topics merely containing
         // it: `EVENT_CREATED` must not pull in `WS_EVENT_CREATED_FEEDBACK`.
         // Substring matching remains the fallback when no key is exact.
+        let routes = if broker_filter.is_none() {
+            self.queue_routes(&norm_target)
+        } else {
+            QueueRoutes::default()
+        };
         let exact = self.topic_producers.contains_key(norm_target.as_str())
-            || self.topic_consumers.contains_key(norm_target.as_str());
+            || self.topic_consumers.contains_key(norm_target.as_str())
+            || !routes.is_empty()
+            || routes.known;
         let key_matches = |key: &str| {
             if exact {
                 key == norm_target
@@ -639,6 +843,18 @@ impl ContractGraph {
                 key.contains(norm_target.as_str())
             }
         };
+        let mut contains_only: Vec<CompactStr> = if exact {
+            Vec::new()
+        } else {
+            self.topic_producers
+                .keys()
+                .chain(self.topic_consumers.keys())
+                .filter(|k| k.contains(norm_target.as_str()))
+                .cloned()
+                .collect()
+        };
+        contains_only.sort();
+        contains_only.dedup();
         let mut upstream_producers = Vec::new();
         let mut topics = Vec::new();
         let mut downstream_consumers = Vec::new();
@@ -655,6 +871,10 @@ impl ContractGraph {
                 upstream_producers.extend(
                     self.topic_producers[topic_name]
                         .iter()
+                        .filter(|id| {
+                            broker_filter
+                                .is_none_or(|b| !self.site_excluded_from(true, topic_name, **id, b))
+                        })
                         .filter_map(|id| self.nodes.get(id)),
                 );
             }
@@ -667,8 +887,35 @@ impl ContractGraph {
                 downstream_consumers.extend(
                     self.topic_consumers[topic_name]
                         .iter()
+                        .filter(|id| {
+                            broker_filter.is_none_or(|b| {
+                                !self.site_excluded_from(false, topic_name, **id, b)
+                            })
+                        })
                         .filter_map(|id| self.nodes.get(id)),
                 );
+            }
+        }
+
+        // A Celery queue is no topic: the sites its routes carry join the lists here, each told
+        // by the task it carries, and never reach a registry pair or an edge.
+        let mut queue_tasks = BTreeMap::new();
+        let mut queue_patterns = BTreeSet::new();
+        let queue_known = routes.known;
+        for (sites, listed) in [
+            (&routes.producers, &mut upstream_producers),
+            (&routes.consumers, &mut downstream_consumers),
+        ] {
+            for (id, task) in sites {
+                if let Some(node) = self.nodes.get(id) {
+                    if !listed.iter().any(|n| n.id == *id) {
+                        listed.push(node);
+                        queue_tasks.insert(*id, task.clone());
+                        if routes.by_pattern.contains(id) {
+                            queue_patterns.insert(*id);
+                        }
+                    }
+                }
             }
         }
 
@@ -685,7 +932,21 @@ impl ContractGraph {
             if !interesting {
                 continue;
             }
-            let name = node.name.as_str();
+            // A broker hub is named `kafka:orders` for display; it is the topic `orders`.
+            let hub = Self::is_hub_like(node);
+            if let Some(b) = broker_filter {
+                if hub && Self::hub_broker(node).is_some_and(|nb| nb != b) {
+                    continue;
+                }
+                if !hub && self.node_excluded_from(&norm_target, node.id, b) {
+                    continue;
+                }
+            }
+            let name = if hub {
+                Self::hub_key(node)
+            } else {
+                node.name.as_str()
+            };
             let pattern_topic = name
                 .strip_prefix("produce:")
                 .or_else(|| name.strip_prefix("consume:"));
@@ -699,7 +960,7 @@ impl ContractGraph {
             let matched = if exact && is_topic_like {
                 normalize_topic_key(pattern_topic.unwrap_or(name)) == norm_target
             } else {
-                contains_ignore_ascii_case(node.name.as_str(), &norm_target)
+                contains_ignore_ascii_case(name, &norm_target)
             };
             if !matched {
                 continue;
@@ -711,6 +972,16 @@ impl ContractGraph {
             }
         }
 
+        // Independent of `exact`: a subject nobody registers itself (`payments.refunded` with only a
+        // `payments.*` subscription) is still heard by that subscription.
+        let (via_keys, wildcard_cut) = self.add_wildcard_matches(
+            &norm_target,
+            exact,
+            broker_filter,
+            &mut upstream_producers,
+            &mut downstream_consumers,
+        );
+
         ImpactFlow {
             target: CompactStr::new(target),
             key: CompactStr::new(&norm_target),
@@ -721,8 +992,317 @@ impl ContractGraph {
             downstream_producers: Vec::new(),
             unexpanded: Vec::new(),
             chain_end: Vec::new(),
+            call_linked_producers: Vec::new(),
+            via_keys,
+            wildcard_cut,
+            queue_tasks,
+            queue_patterns,
+            queue_known,
+            contains_only,
             files_scanned: self.file_to_nodes.len(),
         }
+    }
+
+    /// The Celery queue routes of `key` (see [`CELERY_QUEUE_PREFIX`]). A record on a consumer of
+    /// its task is a decorator route: the queue carries the task, so it lists that consumer and
+    /// the task's producers but the sends that route themselves elsewhere (a send's own `queue=`
+    /// wins over the decorator's). A record on a producer of its task is a send route: it lists
+    /// that send and every consumer of the task. A record on neither (an app never proved) is
+    /// ignored. A record with an empty queue (`&=t`) names no queue: a send whose `queue=` is not a
+    /// usable literal is routed elsewhere as far as the decorator route is concerned. Sorted by
+    /// task, then node; a node is listed once.
+    pub(super) fn queue_routes(&self, key: &str) -> QueueRoutes {
+        // (node, queue key, task key) of every route record (`&Q=task`), then the queue a send
+        // names itself; and (settings node, queue key, lowercase pattern) of every `&Q~pattern`,
+        // in source order.
+        let mut records: Vec<(NodeId, String, String)> = Vec::new();
+        let mut patterns: Vec<(NodeId, String, String)> = Vec::new();
+        // `&~name`: the task on this node declared that `name=` (a name of its own).
+        let mut declared: HashSet<(NodeId, String)> = HashSet::new();
+        for (id, r) in &self.rpc_calls {
+            let Some(body) = r.strip_prefix(CELERY_QUEUE_PREFIX) else {
+                continue;
+            };
+            match body.split_once(['=', '~']) {
+                Some((queue, task)) if body[queue.len()..].starts_with('=') => {
+                    records.push((*id, normalize_topic_key(queue), normalize_topic_key(task)));
+                }
+                Some(("", name)) => {
+                    declared.insert((*id, name.to_lowercase()));
+                }
+                Some((queue, pattern)) => {
+                    patterns.push((*id, normalize_topic_key(queue), pattern.to_lowercase()));
+                }
+                None => {}
+            }
+        }
+        // The empty queue is the marker of a send routed elsewhere: it is no queue to ask for.
+        if key.is_empty()
+            || !(records.iter().any(|(_, q, _)| q == key)
+                || patterns.iter().any(|(_, q, _)| q == key))
+        {
+            return QueueRoutes::default();
+        }
+        let on = |map: &HashMap<CompactStr, Vec<NodeId>>, task: &str, id: NodeId| {
+            map.get(task).is_some_and(|ids| ids.contains(&id))
+        };
+        let mut routes = QueueRoutes {
+            known: patterns.iter().any(|(_, q, _)| q == key),
+            ..QueueRoutes::default()
+        };
+        let mut mine: Vec<&(NodeId, String, String)> =
+            records.iter().filter(|(_, q, _)| q == key).collect();
+        mine.sort_by(|a, b| (&a.2, a.0).cmp(&(&b.2, b.0)));
+        for (id, _, task) in mine {
+            let task_key = CompactStr::new(task);
+            if on(&self.topic_consumers, task, *id) {
+                routes.consumers.push((*id, task_key.clone()));
+                for p in self
+                    .topic_producers
+                    .get(task.as_str())
+                    .into_iter()
+                    .flatten()
+                {
+                    let elsewhere = records
+                        .iter()
+                        .any(|(n, q, t)| n == p && t == task && q != key);
+                    if !elsewhere {
+                        routes.producers.push((*p, task_key.clone()));
+                    }
+                }
+            }
+            if on(&self.topic_producers, task, *id) {
+                routes.producers.push((*id, task_key.clone()));
+                for c in self
+                    .topic_consumers
+                    .get(task.as_str())
+                    .into_iter()
+                    .flatten()
+                {
+                    routes.consumers.push((*c, task_key.clone()));
+                }
+            }
+        }
+        let dedupe = |routes: &mut QueueRoutes| {
+            for sites in [&mut routes.producers, &mut routes.consumers] {
+                let mut seen = HashSet::new();
+                sites.retain(|(id, _)| seen.insert(*id));
+            }
+        };
+        dedupe(&mut routes);
+        // `task_routes` patterns of the queue: in each settings file a task takes the first
+        // exact key naming it, else the first glob matching it; the queue it names carries the
+        // task. A send's own `queue=` (or its marker) still wins, as for a decorator route; the
+        // decorator's own `queue=` is not compared (Celery's precedence is not encoded), so a task
+        // with both is listed under both queues.
+        let mut settings: Vec<NodeId> = patterns
+            .iter()
+            .filter(|(_, q, _)| q == key)
+            .map(|(id, ..)| *id)
+            .collect();
+        settings.sort_unstable();
+        settings.dedup();
+        if !settings.is_empty() {
+            let direct: HashSet<NodeId> = routes
+                .producers
+                .iter()
+                .chain(&routes.consumers)
+                .map(|(id, _)| *id)
+                .collect();
+            // Only a Celery task (a `Queue` node of a .py file) under its OWN task name is a
+            // candidate: a topic a task also consumes (a Kafka `subscribe`) is no task name.
+            let mut tasks: Vec<(&CompactStr, NodeId, &ContractNode, bool)> = Vec::new();
+            for (task, ids) in &self.topic_consumers {
+                for id in ids {
+                    let Some(node) = self.nodes.get(id).filter(|n| {
+                        n.kind == NodeKind::Queue
+                            && n.file_path.extension().is_some_and(|e| e == "py")
+                    }) else {
+                        continue;
+                    };
+                    let declared = declared.contains(&(*id, task.to_string()));
+                    tasks.push((task, *id, node, declared));
+                }
+            }
+            tasks.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+            for settings_node in settings {
+                let Some(home) = self.nodes.get(&settings_node) else {
+                    continue;
+                };
+                let root = self.root_of(home);
+                let rules: Vec<&(NodeId, String, String)> = patterns
+                    .iter()
+                    .filter(|(id, ..)| *id == settings_node)
+                    .collect();
+                for (task, id, node, declared) in &tasks {
+                    let names = task_names(&home.file_path, root, node, task, *declared);
+                    let wins = |glob: bool| {
+                        rules.iter().find(|(_, _, p)| {
+                            p.contains('*') == glob && names.iter().any(|n| glob_matches(p, n))
+                        })
+                    };
+                    if wins(false)
+                        .or_else(|| wins(true))
+                        .is_none_or(|(_, q, _)| q != key)
+                    {
+                        continue;
+                    }
+                    let task_key = (*task).clone();
+                    routes.consumers.push((*id, task_key.clone()));
+                    for p in self
+                        .topic_producers
+                        .get(task.as_str())
+                        .into_iter()
+                        .flatten()
+                    {
+                        let elsewhere = records
+                            .iter()
+                            .any(|(n, q, t)| n == p && t == task.as_str() && q != key);
+                        if !elsewhere {
+                            routes.producers.push((*p, task_key.clone()));
+                        }
+                    }
+                }
+            }
+            dedupe(&mut routes);
+            routes.by_pattern = routes
+                .producers
+                .iter()
+                .chain(&routes.consumers)
+                .map(|(id, _)| *id)
+                .filter(|id| !direct.contains(id))
+                .collect();
+        }
+        routes
+    }
+
+    /// The workspace root `node` lies under: the one of its own `repo_id`, else the most
+    /// specific one (none when the graph knows no roots).
+    fn root_of(&self, node: &ContractNode) -> Option<&Path> {
+        let roots = &self.mark_roots;
+        roots
+            .get(usize::from(node.repo_id))
+            .filter(|r| node.file_path.starts_with(r))
+            .or_else(|| {
+                roots
+                    .iter()
+                    .filter(|r| node.file_path.starts_with(r))
+                    .max_by_key(|r| r.components().count())
+            })
+            .map(|r| r.as_path())
+    }
+
+    /// The wildcard side of a subject (9.0 T19). A concrete `norm_target` (`kitchen.accepted`) is
+    /// also heard by the consumers of every wildcard subscription that covers it (`kitchen.*`); a
+    /// wildcard target (`kitchen.*`) is also fed by the producers of every concrete subject it
+    /// covers. Sites are added to `producers` / `consumers` and each is recorded in the returned map
+    /// with the key it matched through (a link by pattern, never `exact`). Left out: a site of a
+    /// broker known to differ from the other side's (a NATS subscription does not hear a Kafka
+    /// producer), a site whose brokers all read a pattern as a literal name (Kafka, SQS, Kinesis,
+    /// Pulsar, ...: only NATS, MQTT and RabbitMQ take wildcards; a Kafka / queue node kind is left
+    /// out too, as in `topic_unit_edges`) and any site past [`MAX_WILDCARD_PRODUCERS`] (the flag
+    /// says it was hit). A target no site registers (`exact` false) is read as a subject only when
+    /// the pattern has a literal token, so `*` or `>` alone does not answer every query.
+    fn add_wildcard_matches<'g>(
+        &'g self,
+        norm_target: &str,
+        exact: bool,
+        broker_filter: Option<Broker>,
+        producers: &mut Vec<&'g ContractNode>,
+        consumers: &mut Vec<&'g ContractNode>,
+    ) -> (BTreeMap<NodeId, CompactStr>, bool) {
+        let mut via: BTreeMap<NodeId, CompactStr> = BTreeMap::new();
+        let mut cut = false;
+        let masks = |is_producer: bool, key: &str| -> Vec<u32> {
+            let map = if is_producer {
+                &self.topic_producers
+            } else {
+                &self.topic_consumers
+            };
+            map.get(key)
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+                .iter()
+                .map(|id| self.site_mask(is_producer, key, *id))
+                .collect()
+        };
+        // Two sites may meet unless both are on a known broker and no broker is common to them.
+        let compat = |a: u32, b: u32| a == 0 || b == 0 || a & b != 0;
+        if !is_subject_pattern(norm_target) {
+            let producer_masks = masks(true, norm_target);
+            let mut patterns: Vec<&CompactStr> = self
+                .topic_consumers
+                .keys()
+                .filter(|k| is_subject_pattern(k) && subject_matches(k, norm_target))
+                .filter(|k| exact || has_literal_token(k))
+                .collect();
+            patterns.sort();
+            for pattern in patterns {
+                for id in &self.topic_consumers[pattern] {
+                    let Some(node) = self.nodes.get(id) else {
+                        continue;
+                    };
+                    let cm = self.site_mask(false, pattern, *id);
+                    if matches!(node.kind, NodeKind::KafkaTopic | NodeKind::Queue)
+                        || !Broker::mask_takes_wildcards(cm)
+                        || broker_filter
+                            .is_some_and(|b| self.site_excluded_from(false, pattern, *id, b))
+                    {
+                        continue;
+                    }
+                    if !producer_masks.is_empty()
+                        && !producer_masks.iter().any(|pm| compat(*pm, cm))
+                    {
+                        continue;
+                    }
+                    if !consumers.iter().any(|n| n.id == node.id) {
+                        consumers.push(node);
+                        via.insert(node.id, pattern.clone());
+                    }
+                }
+            }
+        } else {
+            let consumer_masks = masks(false, norm_target);
+            let mut subjects: Vec<&CompactStr> = self
+                .topic_producers
+                .keys()
+                .filter(|k| !is_subject_pattern(k) && subject_matches(norm_target, k))
+                .filter(|_| exact || has_literal_token(norm_target))
+                .collect();
+            subjects.sort();
+            let mut added = 0usize;
+            'subjects: for subject in subjects {
+                for id in &self.topic_producers[subject] {
+                    let Some(node) = self.nodes.get(id) else {
+                        continue;
+                    };
+                    if broker_filter.is_some_and(|b| self.site_excluded_from(true, subject, *id, b))
+                    {
+                        continue;
+                    }
+                    let pm = self.site_mask(true, subject, *id);
+                    if !Broker::mask_takes_wildcards(pm) {
+                        continue;
+                    }
+                    if !consumer_masks.is_empty()
+                        && !consumer_masks.iter().any(|cm| compat(pm, *cm))
+                    {
+                        continue;
+                    }
+                    if producers.iter().any(|n| n.id == node.id) {
+                        continue;
+                    }
+                    if added >= MAX_WILDCARD_PRODUCERS {
+                        cut = true;
+                        break 'subjects;
+                    }
+                    added += 1;
+                    producers.push(node);
+                    via.insert(node.id, subject.clone());
+                }
+            }
+        }
+        (via, cut)
     }
 
     /// Same causal blast-radius report as [`Self::analyze_impact`], extended with
@@ -767,146 +1347,74 @@ impl ContractGraph {
             flow.unexpanded = unexpanded;
             return flow;
         }
-        let mut expanded: Vec<NodeId> = Vec::new();
-
-        let mut visited_topics: HashSet<NodeId> = flow.topics.iter().map(|n| n.id).collect();
-        let mut visited_nodes: HashSet<NodeId> = flow
+        // Hops past the first come from the chain engine (`flow`), the same one
+        // `trace_flow` renders: from each consumer, the resolved calls to every
+        // publish they reach; producers declared in the consumer's own file only
+        // when no call path reaches a publish (the 8.x same-file rule, heuristic).
+        // `depth` counts the direct hop, so the engine follows `depth - 1` levels.
+        // No fan-out cap: the matrix lists every row and pages them.
+        let starts: Vec<&ContractNode> = flow
+            .downstream_consumers
+            .iter()
+            .chain(flow.related_sagas.iter())
+            .copied()
+            .collect();
+        let seen_topics: HashSet<NodeId> = flow.topics.iter().map(|n| n.id).collect();
+        let trace = self.trace_from(
+            starts,
+            super::flow::FlowStepKind::Consume,
+            Some(flow.key.clone()),
+            seen_topics,
+            super::flow::FlowDirection::Forward,
+            super::flow::FlowBounds {
+                call_depth: super::flow::DEFAULT_CALL_DEPTH,
+                event_depth: depth - 1,
+                fan_out: usize::MAX,
+            },
+            &|_| false,
+        );
+        let mut seen_nodes: HashSet<NodeId> = flow
             .downstream_consumers
             .iter()
             .chain(flow.related_sagas.iter())
             .map(|n| n.id)
             .collect();
-        let mut frontier: HashSet<NodeId> = visited_nodes.clone();
-        let mut visited_producers: HashSet<NodeId> =
-            flow.upstream_producers.iter().map(|n| n.id).collect();
-
-        for _hop in 2..=depth {
-            if frontier.is_empty() {
-                break;
-            }
-            // A consumer rarely carries the `Produces` edge itself: the
-            // re-emission is a separate producer node (a `produce:` pattern
-            // call site, a `client.emit` in another method) in the same file.
-            // 7.0.6 walked only the consumer's own edges, so `depth: 2` gave
-            // the depth-1 answer on Volontariapp's post-processors, silently.
-            expanded.extend(frontier.iter().copied());
-            let frontier_files: HashSet<&FilePath> = frontier
-                .iter()
-                .filter_map(|id| self.nodes.get(id))
-                .map(|n| &n.file_path)
-                .collect();
-
-            // Every topic a node in the current frontier produces onto, in
-            // stable edge-insertion order (not `HashSet` order) so the result
-            // stays deterministic across runs (I5). A single pass over
-            // `self.edges` — not one pass per frontier node — keeps one hop
-            // O(|edges|) regardless of how wide the frontier is.
-            let mut new_topics: Vec<NodeId> = Vec::new();
-            let mut new_topics_set: HashSet<NodeId> = HashSet::new();
-            for edge in &self.edges {
-                if edge.kind != EdgeKind::Produces {
-                    continue;
-                }
-                let own = frontier.contains(&edge.from);
-                let same_file = !own
-                    && self
-                        .nodes
-                        .get(&edge.from)
-                        .is_some_and(|p| frontier_files.contains(&p.file_path));
-                if !(own || same_file) {
-                    continue;
-                }
-                if same_file && visited_producers.insert(edge.from) {
-                    if let Some(producer) = self.nodes.get(&edge.from) {
-                        flow.downstream_producers.push(producer);
-                    }
-                }
-                if visited_topics.insert(edge.to) {
-                    new_topics.push(edge.to);
-                    new_topics_set.insert(edge.to);
-                }
-            }
-            for topic_id in &new_topics {
-                if let Some(topic_node) = self.nodes.get(topic_id) {
-                    flow.topics.push(topic_node);
-                }
-            }
-
-            // Consumers of *any* newly-discovered topic, again in one pass
-            // over `self.edges` rather than one pass per topic — keeps this
-            // hop O(|edges|) too instead of O(new_topics × |edges|).
-            //
-            // `reconcile_edges` emits `Consumes` as topic -> consumer (the
-            // direction events flow, also what the graph renderers draw), while
-            // `add_edge` indexes it as consumer -> topic. The walk used to
-            // accept only the latter, so on an indexed workspace no hop past
-            // the first ever reached a consumer. The topic end is whichever end
-            // was just discovered; the consumer is the other one.
-            let mut next_frontier: HashSet<NodeId> = HashSet::new();
-            for edge in &self.edges {
-                if edge.kind != EdgeKind::Consumes {
-                    continue;
-                }
-                let consumer_id = if new_topics_set.contains(&edge.from) {
-                    edge.to
-                } else if new_topics_set.contains(&edge.to) {
-                    edge.from
-                } else {
-                    continue;
-                };
-                if !visited_nodes.insert(consumer_id) {
-                    continue;
-                }
-                let Some(consumer) = self.nodes.get(&consumer_id) else {
-                    continue;
-                };
-                next_frontier.insert(consumer_id);
+        for consumer in &trace.reached {
+            if seen_nodes.insert(consumer.id) {
                 match consumer.kind {
                     NodeKind::Saga => flow.related_sagas.push(consumer),
                     _ => flow.downstream_consumers.push(consumer),
                 }
             }
-            frontier = next_frontier;
         }
-
-        // Left in `frontier` when the hops ran out: reached, not expanded.
-        let mut unexpanded: Vec<&ContractNode> = frontier
-            .iter()
-            .filter_map(|id| self.nodes.get(id))
-            .collect();
-        by_location(&mut unexpanded);
-        flow.unexpanded = unexpanded;
-
-        // Expanded consumers with no resolved onward publish (a `Produces` edge
-        // of their own or of any node in their file, the file-linked rule the
-        // walk uses). The edge scan runs only when there is something to judge.
-        if !expanded.is_empty() {
-            let mut producing_nodes: HashSet<NodeId> = HashSet::new();
-            let mut producing_files: HashSet<&FilePath> = HashSet::new();
-            for edge in &self.edges {
-                if edge.kind != EdgeKind::Produces {
-                    continue;
-                }
-                producing_nodes.insert(edge.from);
-                if let Some(p) = self.nodes.get(&edge.from) {
-                    producing_files.insert(&p.file_path);
-                }
+        flow.topics.extend(trace.topics.iter().copied());
+        let mut visited_producers: HashSet<NodeId> =
+            flow.upstream_producers.iter().map(|n| n.id).collect();
+        let mut call_linked: Vec<NodeId> = Vec::new();
+        for hop in &trace.hops {
+            let (Some(first), Some(last)) = (hop.steps.first(), hop.steps.last()) else {
+                continue;
+            };
+            // A consumer that publishes itself is not listed again as a producer.
+            if last.kind != super::flow::FlowStepKind::Produce || last.node.id == first.node.id {
+                continue;
             }
-            let mut chain_end: Vec<&ContractNode> = expanded
-                .iter()
-                .filter_map(|id| self.nodes.get(id))
-                .filter(|n| {
-                    !producing_nodes.contains(&n.id) && !producing_files.contains(&n.file_path)
-                })
-                .collect();
-            by_location(&mut chain_end);
-            flow.chain_end = chain_end;
+            if visited_producers.insert(last.node.id) {
+                flow.downstream_producers.push(last.node);
+            }
+            if !hop.fallback {
+                call_linked.push(last.node.id);
+            }
         }
-
+        call_linked.sort_unstable();
+        call_linked.dedup();
+        flow.call_linked_producers = call_linked;
+        flow.unexpanded = trace.unexpanded;
+        flow.chain_end = trace.chain_end;
         flow
     }
 
-    /// Impact matrix of a change to `target` (plan 4 step 4.6a): the gRPC
+    /// Impact matrix of a change to `target`: the gRPC
     /// handlers and clients of the proto method/service it names (resolved like
     /// [`Self::analyze_grpc`]) plus the async producers, topics, consumers and
     /// sagas of the events it names ([`Self::analyze_impact_with_depth`]), each
@@ -1100,13 +1608,22 @@ impl ContractGraph {
                 scope: Self::scope_of(node, owners),
                 confidence,
                 via,
+                broker: None,
+                channel_named: false,
+                via_key: None,
+                queue_task: None,
+                handler: None,
             });
         }
 
         // ── Async: producers / topics / consumers / sagas ──
         let flow = self.analyze_impact_with_depth(norm_target, depth);
         let target_lc = flow.key.to_lowercase();
-        let file_linked_hops = !flow.downstream_producers.is_empty();
+        let file_linked_hops = flow
+            .downstream_producers
+            .iter()
+            .any(|p| flow.call_linked_producers.binary_search(&p.id).is_err());
+        let call_linked_hops = !flow.call_linked_producers.is_empty();
         let event_matched = !flow.topics.is_empty()
             || !flow.upstream_producers.is_empty()
             || !flow.downstream_consumers.is_empty();
@@ -1150,6 +1667,11 @@ impl ContractGraph {
         }
         async_owners.sort_unstable();
         async_owners.dedup();
+        let site_masks = self.site_masks();
+        // A producer call-site node is named after its topic but declares nothing: its own row
+        // is the producer one (Python makes one node per call).
+        let producer_sites: HashSet<NodeId> =
+            self.topic_producers.values().flatten().copied().collect();
         for (nodes, role) in [
             (&flow.upstream_producers, ImpactRole::Producer),
             (&flow.topics, ImpactRole::Topic),
@@ -1168,12 +1690,66 @@ impl ContractGraph {
                 } else {
                     role
                 };
+                if role == ImpactRole::Topic && producer_sites.contains(&node.id) {
+                    continue;
+                }
+                // A call-site producer (9.0) is named after its topic: the row
+                // names the declaration that publishes through `via`.
+                let via = (role == ImpactRole::Producer)
+                    .then(|| self.enclosing_declaration(node))
+                    .flatten();
+                // A site anchored by reference (`signal.connect(handler)`) is handled by the
+                // function the registration names (the stored facts say so even off every
+                // entry -> producer path), never by the one that registers it.
+                let handler = (role == ImpactRole::Consumer)
+                    .then(|| {
+                        if self.is_ref_anchored(node) {
+                            return self
+                                .site_callables(node)
+                                .first()
+                                .map(|c| c.name.clone())
+                                .or_else(|| self.ref_handler_name(node));
+                        }
+                        self.enclosing_callable(node)
+                            .map(|c| c.name.clone())
+                            .or_else(|| self.fact_callable_name(node))
+                    })
+                    .flatten();
+                let broker = self.row_broker(
+                    node,
+                    match role {
+                        ImpactRole::Producer => Some(true),
+                        ImpactRole::Consumer => Some(false),
+                        _ => None,
+                    },
+                    &site_masks,
+                );
+                let via_key = flow.via_keys.get(&node.id).cloned();
+                let queue_task = flow.queue_tasks.get(&node.id).cloned();
+                // A site a queue route carries is registered on its TASK, not on the queue.
+                let mut confidence = match &queue_task {
+                    Some(task) => self.async_match_confidence(node, &task.to_lowercase()),
+                    None => self.async_match_confidence(node, &target_lc),
+                };
+                if flow.queue_patterns.contains(&node.id) {
+                    // Linked by a `task_routes` pattern on the task's dotted name.
+                    confidence = Self::weakest(confidence, EdgeConfidence::Heuristic);
+                }
+                if via_key.is_some() {
+                    // Linked by pattern, not by registration on the target.
+                    confidence = Self::weakest(confidence, EdgeConfidence::Heuristic);
+                }
                 rows.push(ImpactRow {
                     node,
                     role,
                     scope: Self::scope_of(node, &async_owners),
-                    confidence: self.async_match_confidence(node, &target_lc),
-                    via: None,
+                    confidence,
+                    via,
+                    broker,
+                    channel_named: broker.is_some() && self.named_after_channel(node),
+                    via_key,
+                    queue_task,
+                    handler,
                 });
             }
         }
@@ -1222,6 +1798,7 @@ impl ContractGraph {
             no_producer_resolved,
             no_consumer_resolved,
             file_linked_hops,
+            call_linked_hops,
             depth: depth.clamp(1, Self::MAX_IMPACT_DEPTH),
             unexpanded: flow
                 .unexpanded
@@ -1237,6 +1814,10 @@ impl ContractGraph {
                 .collect(),
             event_only_in_tests,
             hidden_rows,
+            wildcard_cut: flow.wildcard_cut,
+            queue_routes: !flow.queue_tasks.is_empty() || flow.queue_known,
+            queue_patterns: !flow.queue_patterns.is_empty() || flow.queue_known,
+            contains_only: flow.contains_only.clone(),
         }
     }
 
@@ -1305,7 +1886,11 @@ impl ContractGraph {
                 .get(target_lc)
                 .is_some_and(|ids| ids.contains(&node.id))
         };
-        let name = node.name.as_str();
+        let name = if Self::is_hub_like(node) {
+            Self::hub_key(node)
+        } else {
+            node.name.as_str()
+        };
         let bare = name
             .strip_prefix("produce:")
             .or_else(|| name.strip_prefix("consume:"))
@@ -1314,8 +1899,18 @@ impl ContractGraph {
             || registered(&self.topic_consumers)
             || bare.eq_ignore_ascii_case(target_lc)
         {
-            // A registration made by a heuristic source (declarative patterns by
-            // default) stays heuristic in the matrix as it does on the edge.
+            // A site of unknown broker on a name two brokers share joins both channels,
+            // so its link is a guess; a registration made by a heuristic source
+            // (declarative patterns by default) stays heuristic in the matrix as it
+            // does on the edge.
+            if (registered(&self.topic_producers) || registered(&self.topic_consumers))
+                && self.known_brokers(target_lc).count_ones() >= 2
+                && [true, false]
+                    .into_iter()
+                    .all(|is_producer| self.site_mask(is_producer, target_lc, node.id) == 0)
+            {
+                return EdgeConfidence::Heuristic;
+            }
             self.topic_confidence(node.id)
         } else {
             EdgeConfidence::Heuristic

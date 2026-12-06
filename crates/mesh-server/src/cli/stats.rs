@@ -251,7 +251,7 @@ impl StatsCommand {
         }
         if entries.is_empty() {
             eprintln!(
-                "ℹ No audit entries found in {} (window: {since_label}{})",
+                "[info] No audit entries found in {} (window: {since_label}{})",
                 path.display(),
                 session.map_or(String::new(), |s| format!(", session: {s}"))
             );
@@ -840,7 +840,7 @@ mod tests {
         assert_eq!(percentile_nearest_rank(&twenty, 0), Some(1));
     }
 
-    /// Plan 4 step 4.8 exit criterion: `stats` on a fixture audit db with known values.
+    /// `stats` on a fixture audit db with known values.
     #[test]
     fn test_stats_on_fixture_audit_db_with_known_values() {
         let temp_dir = tempfile::tempdir().expect("create temp dir");

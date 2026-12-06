@@ -1,0 +1,19 @@
+name: Docs drift
+
+# No path filter: a code change and a docs-only change can each break a claim.
+on:
+  push:
+    branches: [ "main", "p9/base" ]
+  pull_request:
+    branches: [ "main", "p*/**" ]
+
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    name: Docs and skills match the code
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/dev/drift.py

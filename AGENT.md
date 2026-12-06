@@ -1,9 +1,9 @@
 # AGENT.md — Operating Directives for AI Agents Working on MeshMCP
 
-> **Repository**: `VictorAgahi/causalmesh` (MeshMCP)
+> **Repository**: `VictorAgahi/mesh-mcp` (MeshMCP)
 > **Applicability**: any AI coding agent (Claude Code, Cursor, Windsurf, Copilot, ...)
 > **Authoritative rules**: the 7 Commandments and code style in [`CLAUDE.md`](CLAUDE.md). This
-> file summarises them and adds navigation help; if the two disagree, `CLAUDE.md` wins.
+> file adds engineering rules and navigation help; if the two disagree, `CLAUDE.md` wins.
 
 ---
 
@@ -17,7 +17,7 @@ cross-service effects, `search_docs` for the docs. Reading a whole large file is
 not the first move. If the tools are not good enough to navigate this repository, that is a bug
 worth reporting.
 
-This repository's own config is `.agents/mesh-mcp.toml`
+To index this repository with itself, run `mesh-mcp init --auto` at its root: it writes `.agents/mesh-mcp.toml`
 (`roots = ["../crates/*", "../deploy*", "../docs", "../k8s*"]`). The repository root is not a
 root itself, but `smart_search` treats an omitted `scope`, `"."`, `"*"` or the exact workspace
 root as "all configured roots". Any other path outside the roots is rejected by the
@@ -49,63 +49,22 @@ Behaviours worth knowing:
 
 ---
 
-## 2. The 7 Commandments (summary of `CLAUDE.md`)
+## 2. The 7 Commandments
 
-```
-[1] NO DYNAMIC ALLOCATION IN THE HOT LOOP
-    - mimalloc global allocator; CompactStr (<= 24 bytes inline) for names and IDs
-    - RepoId = u16 for roots; FilePath = Arc<Path> interned once per file
-    - ArcSwap<MeshSnapshot>: lock-free reads, one atomic snapshot swap per reload
-
-[2] BOUNDED TREE-SITTER (AstGuard)
-    - files <= 384 KB (1.5 MB for contracts/schemas); lines <= 1,024 bytes
-    - null-byte sniff over the first 4,096 bytes; nesting depth <= 64 before the C parser
-    - parse timeouts: indexing 2 s (INDEX_PARSE_TIMEOUT_MICROS, a hang guard),
-      smart_search decapitation 500 ms (QUERY_PARSE_TIMEOUT_MICROS); never share one constant
-    - indexing parse failures are counted in IndexHealth and retried once, never folded as empty
-    - query cursor: match limit 500, 10,000 iteration steps
-
-[3] STDIO ISOLATION & OUTPUT BOUNDS
-    - stdout belongs to the StdioFramingActor (BufWriter<Stdout>); no println!/print!/dbg!
-      on the server path; logs go to stderr through tracing
-    - responses capped at 48 KB with narrowing guidance; smart_search pages ~8 KB
-
-[4] SECURITY JAIL (ValidatedScope)
-    - no raw PathBuf/&str paths in query engines; ValidatedScope::resolve*
-    - path_clean + dunce::canonicalize; case-folded comparison on macOS/Windows only
-    - follow_links(false) on every walk; an escape is classified -32602 and returned to the
-      client as an isError tool result
-
-[5] STRICT SCHEMAS & NEGATIVE PROMPTING
-    - schemars::JsonSchema + #[serde(deny_unknown_fields)] on every args struct
-    - every tool description has a "DO NOT USE ... (use <other tool>)" clause
-    - secrets masked as [REDACTED_SECRET: USE_ENV_OR_LOCAL_FALLBACK]
-
-[6] ACTIVE GOVERNANCE (RSAH)
-    - stop rules refuse mutating calls on guarded paths, and read calls when
-      read_governance_mode = "enforce_refusal"; structured handoff message for the human
-    - Git pre-commit hook via `mesh-mcp install-hooks` (contract-first, from proto_dirs)
-
-[7] OS POLITENESS, TRACING & AUDIT
-    - watcher reload pool at QOS_CLASS_BACKGROUND (macOS) / nice 10 (Linux) / below-normal
-      (Windows); config-driven reload at QOS_CLASS_UTILITY / nice 5 (RescanPriority)
-    - W3C traceparent trace id recorded in the audit row
-    - append-only SQLite audit DB (~/.cache/mesh-mcp/audit.db, 0600), chained SHA-256
-```
+Read them in [`CLAUDE.md`](CLAUDE.md), section 2. They are not repeated here.
 
 ---
 
 ## 3. Codebase map
 
 ```
-causalmesh/
+mesh-mcp/
 ├── Cargo.toml                 # workspace manifest, release profile (thin LTO), lints
 ├── mesh-mcp.toml              # annotated example configuration
 ├── .agents/                   # this repo's own mesh-mcp.toml and coding-agent skills
 ├── install.sh                 # prebuilt-binary installer (GitHub releases)
 ├── scripts/                   # install_pilot.sh, determinism.sh, golden/, bench/, test_git_storm.sh
 ├── deploy/                    # systemd unit, launchd plist
-├── bin/mesh-mcp.js            # npm runner (downloads a release binary)
 ├── docs/                      # architecture, tools, governance, quality (measurements), benchmarks
 └── crates/
     ├── mesh-core/src/         # types, contracts (graph), state (snapshot), security (jail),
@@ -117,7 +76,7 @@ causalmesh/
     │                          # js_frameworks/, sfc, ts_config), markdown (formatter, 48 KB),
     │                          # graph + topology (rendering)
     ├── mesh-server/src/       # main (CLI, proxy), lib (JSON-RPC loop), framing, protocol,
-    │                          # indexer (WorkspaceIndexer), watcher, tools/ (6 MCP tools),
+    │                          # indexer (WorkspaceIndexer), watcher, tools/ (one file per MCP tool),
     │                          # cli/ (doctor, init, graph, hooks, stats)
     └── mesh-daemon/src/       # main, server (socket / named pipe), host (WorkspaceHost: follows the
                                # config file), idle, sandbox (Linux seccomp)

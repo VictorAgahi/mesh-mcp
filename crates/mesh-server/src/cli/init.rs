@@ -21,18 +21,19 @@ impl InitCommand {
         let config_file = cur_dir.join(".agents").join("mesh-mcp.toml");
         if config_file.exists() && !force {
             eprintln!(
-                "ℹ Kept the existing .agents/mesh-mcp.toml (pass --force to regenerate it from the directory layout)."
+                "[info] Kept the existing .agents/mesh-mcp.toml (pass --force to regenerate it from the directory layout)."
             );
         } else {
             Self::write_generated_config(&cur_dir)?;
         }
 
         if write_ide_config {
-            eprintln!("\n🔌 Auto-Configuring IDEs (--write-ide-config):");
+            eprintln!("\nAuto-Configuring IDEs (--write-ide-config):");
             Self::configure_claude_code(&cur_dir)?;
             Self::configure_cursor(&cur_dir)?;
             Self::configure_vscode(&cur_dir)?;
             Self::write_agent_guidance(&cur_dir)?;
+            Self::write_setup_skill(&cur_dir, force)?;
         }
 
         eprintln!(
@@ -42,7 +43,7 @@ impl InitCommand {
     }
 
     fn write_generated_config(cur_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
-        eprintln!("🔍 Scanning workspace tree for polyglot services and schemas...");
+        eprintln!("Scanning workspace tree for polyglot services and schemas...");
 
         let mut roots = Vec::new();
 
@@ -237,7 +238,7 @@ impl InitCommand {
             None
         };
         if let Some(p) = proto_dir {
-            stop_rules.push(format!("\"{p}\" = \"🛑 STOP CASCADE CI : Contract definitions in '{p}' generate polyglot stubs. Do not modify dependent services directly!\""));
+            stop_rules.push(format!("\"{p}\" = \"STOP CASCADE CI : Contract definitions in '{p}' generate polyglot stubs. Do not modify dependent services directly!\""));
         }
 
         let infra_dir = if cur_dir.join("k8s-infrastructure").exists() {
@@ -252,7 +253,7 @@ impl InitCommand {
             None
         };
         if let Some(infra) = infra_dir {
-            stop_rules.push(format!("\"{infra}\" = \"🛑 STOP INFRASTRUCTURE : Deployment manifests in '{infra}' require infrastructure review!\""));
+            stop_rules.push(format!("\"{infra}\" = \"STOP INFRASTRUCTURE : Deployment manifests in '{infra}' require infrastructure review!\""));
         }
 
         let stop_rules_section = if stop_rules.is_empty() {
@@ -292,7 +293,7 @@ cryptographic_audit_trail = true
         );
 
         fs::write(&config_file, toml_content)?;
-        eprintln!("\n✨ Generated .agents/mesh-mcp.toml with dynamic root expansion.");
+        eprintln!("\nGenerated .agents/mesh-mcp.toml with dynamic root expansion.");
         Ok(())
     }
 
@@ -303,7 +304,7 @@ cryptographic_audit_trail = true
     ///
     /// Why a project file and not only `initialize.instructions` (7.0.19):
     /// agents weigh MCP server instructions as third-party text. In the
-    /// Volontariapp bench, Sonnet ignored the server's routing on 3 of 3
+    /// Shopapp bench, Sonnet ignored the server's routing on 3 of 3
     /// runs and twice said why ("untrusted source", "opaque tool's claim");
     /// the same routing in a project `CLAUDE.md` was followed on 3 of 3.
     fn write_agent_guidance(cur_dir: &Path) -> Result<(), std::io::Error> {
@@ -316,9 +317,32 @@ cryptographic_audit_trail = true
         for (file, for_claude_code) in [("CLAUDE.md", true), ("AGENTS.md", false)] {
             let block = agent_guidance(for_claude_code, team_skill);
             if upsert_guidance(&cur_dir.join(file), &block)? {
-                eprintln!("  ✔ Agent guidance: MeshMCP routing section written to {file}");
+                eprintln!("  [ok] Agent guidance: MeshMCP routing section written to {file}");
             }
         }
+        Ok(())
+    }
+
+    /// `.claude/skills/mesh-mcp-setup/SKILL.md`: the event extraction steps as a Claude Code
+    /// skill. An existing file is kept unless `force`, like the config (a team may have
+    /// edited it).
+    fn write_setup_skill(cur_dir: &Path, force: bool) -> Result<(), std::io::Error> {
+        let path = cur_dir
+            .join(".claude")
+            .join("skills")
+            .join("mesh-mcp-setup")
+            .join("SKILL.md");
+        if path.exists() && !force {
+            eprintln!(
+                "  [info] Kept the existing .claude/skills/mesh-mcp-setup/SKILL.md (pass --force to rewrite it)."
+            );
+            return Ok(());
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&path, super::setup_skill())?;
+        eprintln!("  [ok] Claude Code skill: .claude/skills/mesh-mcp-setup/SKILL.md written");
         Ok(())
     }
 
@@ -329,7 +353,7 @@ cryptographic_audit_trail = true
         Self::upsert_mcp_server(&cur_dir.join(".mcp.json"), "mcpServers", entry, None).map(
             |written| {
                 if written {
-                    eprintln!("  ✔ Claude Code: Added 'mesh-mcp' entry to .mcp.json");
+                    eprintln!("  [ok] Claude Code: Added 'mesh-mcp' entry to .mcp.json");
                 }
             },
         )
@@ -362,7 +386,7 @@ cryptographic_audit_trail = true
         )
         .map(|written| {
             if written {
-                eprintln!("  ✔ Detected Cursor: Added 'mesh-mcp' entry to .cursor/mcp.json");
+                eprintln!("  [ok] Detected Cursor: Added 'mesh-mcp' entry to .cursor/mcp.json");
             }
         })
     }
@@ -379,7 +403,7 @@ cryptographic_audit_trail = true
         )
         .map(|written| {
             if written {
-                eprintln!("  ✔ Detected VS Code: Added 'mesh-mcp' entry to .vscode/mcp.json");
+                eprintln!("  [ok] Detected VS Code: Added 'mesh-mcp' entry to .vscode/mcp.json");
             }
         })
     }
@@ -406,7 +430,7 @@ cryptographic_audit_trail = true
                 Ok(v) if v.is_object() => v,
                 _ => {
                     eprintln!(
-                        "  ⚠ {} is not a valid JSON object; left unchanged. Add the 'mesh-mcp' server by hand.",
+                        "  [warn] {} is not a valid JSON object; left unchanged. Add the 'mesh-mcp' server by hand.",
                         path.display()
                     );
                     return Ok(false);
@@ -436,7 +460,7 @@ cryptographic_audit_trail = true
         let servers = obj.entry(root_key).or_insert_with(|| serde_json::json!({}));
         if !servers.is_object() {
             eprintln!(
-                "  ⚠ '{root_key}' in {} is not an object; left unchanged.",
+                "  [warn] '{root_key}' in {} is not an object; left unchanged.",
                 path.display()
             );
             return Ok(false);
@@ -461,21 +485,25 @@ const GUIDANCE_END: &str = "<!-- mesh-mcp:end -->";
 
 /// The routing section, framed as a verifiable starting point rather than an
 /// authority: the imperative, "do not verify" wording of 7.0.18 was what the
-/// bench agents rejected.
+/// bench agents rejected. It leads with the questions an agent asks, not with tool names
+/// (9.0 ticket 61: 0 of 18 unprompted calls, 4 of 18 with the old tool-first routing).
 fn agent_guidance(for_claude_code: bool, team_skill: bool) -> String {
     let mut text = format!(
         "{GUIDANCE_BEGIN}
-## Cross-repository navigation: MeshMCP
+## Cross-repository questions: MeshMCP
 
-This workspace is indexed by MeshMCP (MCP server `mesh-mcp`). For a question that spans several
-repositories, start from the graph, then check what matters with your usual read and search tools:
+This workspace is indexed by MeshMCP (MCP server `mesh-mcp`). For these questions the graph searches
+every indexed root at once; check what matters with your usual read and search tools:
 
-- who imports or uses a package, module or symbol → `find_dependents`
-- events: who publishes, which topics, queues or streams, which consumers → `analyze_impact`
-- gRPC: server handlers, client call sites, `.proto` changes → `analyze_grpc`
+- What does this event, route or handler trigger, who reacts to it, and what ends up publishing this event? → `trace_flow`, `analyze_impact` (flat producer and consumer list)
+- Who calls this RPC, which handler serves it, does this `.proto` change break it? → `analyze_grpc`
+- Who imports or uses this package, module or symbol? → `find_dependents`
+- What does my branch change in the mesh, and what will it break? → `diff_mesh`
+- Where does the event graph look wrong (published never consumed, cycles, fan-out)? → `event_anomalies`
+- What is the event graph as an AsyncAPI 3.0 document, or how does the declared one differ from the code? → `export_asyncapi`
 
-Every row carries a `path:line`: a verifiable starting point, not an answer to take on trust. Rows
-marked `heuristic` or `ambiguous` deserve a check.
+Every row has a `path:line` to verify. 'Not statically resolved' is not 'nobody does it' (runtime-built names,
+unindexed roots). Rows marked `heuristic` or `ambiguous` deserve a check.
 
 For an exact identifier (an enum value, a class name), plain text search is still the right tool.
 "
@@ -484,7 +512,7 @@ For an exact identifier (an enum value, a class name), plain text search is stil
         text.push_str(
             "
 In Claude Code these tools load on demand: `ToolSearch` with
-`select:mcp__mesh-mcp__find_dependents,mcp__mesh-mcp__analyze_impact,mcp__mesh-mcp__analyze_grpc`.
+`select:mcp__mesh-mcp__find_dependents,mcp__mesh-mcp__analyze_impact,mcp__mesh-mcp__analyze_grpc,mcp__mesh-mcp__trace_flow,mcp__mesh-mcp__diff_mesh`.
 ",
         );
     }
@@ -525,7 +553,7 @@ fn upsert_guidance(path: &Path, block: &str) -> Result<bool, std::io::Error> {
         }
         _ => {
             eprintln!(
-                "  ⚠ {} has an incomplete mesh-mcp section; left unchanged.",
+                "  [warn] {} has an incomplete mesh-mcp section; left unchanged.",
                 path.display()
             );
             return Ok(false);
@@ -651,6 +679,29 @@ mod tests {
             forced_text.contains("Generated by 'mesh-mcp init --auto'"),
             "{forced_text}"
         );
+    }
+
+    /// The setup skill is written from the same text as `agent-guide`, and an existing one
+    /// is kept unless forced.
+    #[test]
+    fn setup_skill_matches_agent_guide_and_is_kept_unless_forced() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let skill = tmp.path().join(".claude/skills/mesh-mcp-setup/SKILL.md");
+        InitCommand::write_setup_skill(tmp.path(), false).expect("write");
+        let text = fs::read_to_string(&skill).expect("read");
+        assert!(
+            text.starts_with("---\nname: mesh-mcp-setup\ndescription: "),
+            "{text}"
+        );
+        assert!(text.contains("## Configure event extraction"));
+        assert!(text.contains(super::super::AGENT_CONFIGURE_EVENTS));
+        assert!(super::super::agent_guide().contains(super::super::AGENT_CONFIGURE_EVENTS));
+
+        fs::write(&skill, "team edit").expect("write");
+        InitCommand::write_setup_skill(tmp.path(), false).expect("kept");
+        assert_eq!(fs::read_to_string(&skill).expect("read"), "team edit");
+        InitCommand::write_setup_skill(tmp.path(), true).expect("forced");
+        assert_eq!(fs::read_to_string(&skill).expect("read"), text);
     }
 
     /// No config yet: one is created with just our entry.
@@ -889,6 +940,23 @@ mod tests {
         );
         let agents = fs::read_to_string(tmp.path().join("AGENTS.md")).expect("AGENTS.md created");
         assert!(agents.contains("find_dependents") && !agents.contains("ToolSearch"));
+        // 9.0 ticket 61: the first bullet is the question, and it comes before any tool name.
+        for text in [&first, &agents] {
+            let question =
+                text.find("What does this event, route or handler trigger, who reacts to it");
+            let tool = crate::tools::ToolRegistry::list_tools()
+                .as_array()
+                .expect("tools array")
+                .iter()
+                .filter_map(|t| text.find(t["name"].as_str().expect("name")))
+                .min();
+            assert!(
+                question.is_some() && tool.is_some() && question < tool,
+                "the routing text must open with the question, not a tool name: {text}"
+            );
+        }
+        assert!(first.contains("'Not statically resolved' is not 'nobody does it'"));
+        assert!(first.contains("plain text search is still the right tool"));
 
         fs::write(&claude, first.clone() + "\nAfter the section.\n").expect("user edit");
         InitCommand::write_agent_guidance(tmp.path()).expect("second write");

@@ -4,10 +4,13 @@ use mesh_core::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+mod flow;
+pub use flow::{TraceView, FLOW_PAGE_BYTES};
+
 pub const MAX_OUTPUT_BYTES: usize = 48 * 1024; // 48 KB hard limit
 
 /// Headroom kept out of a page's own budget for content `ToolRegistry::invoke` adds
-/// around it (step 4.1 review): the bounded project-skill hint and the Git-operation
+/// around it: the bounded project-skill hint and the Git-operation
 /// note, both prepended, plus slack for the header. Neither is passed into this crate,
 /// so this is an upper bound on their combined size, not an exact count.
 pub const NON_RESULT_RESERVE_BYTES: usize = 1536;
@@ -94,6 +97,8 @@ pub fn declaration_label(node: &ContractNode) -> Option<&'static str> {
         NodeKind::PostProcessor => Some("post-processor"),
         NodeKind::Saga => Some("saga"),
         NodeKind::Module => Some("module"),
+        NodeKind::Callable => Some("callable"),
+        NodeKind::Schedule => Some("schedule"),
         NodeKind::Interface => match keyword {
             "type" => type_kind(),
             _ => Some("interface"),
@@ -213,6 +218,17 @@ fn declaration_tokens(signature: &str) -> Vec<&str> {
     tokens
 }
 
+/// What a `find_dependents` target resolved to, so a zero result says what was checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DependentsTarget {
+    /// A package or module the graph knows (declared by an indexed file).
+    Package,
+    /// A declared symbol name.
+    Symbol,
+    /// Neither: no indexed file declares it and nothing imports it.
+    Unmatched,
+}
+
 pub struct MarkdownFormatter;
 
 impl MarkdownFormatter {
@@ -225,7 +241,7 @@ impl MarkdownFormatter {
     /// (`idx` is 0-based within the page).
     pub fn format_search_entry(idx: usize, r: &SearchResult) -> String {
         let snippet = r.snippet.trim();
-        // Plan 4 step 4.12c: a snippet showing Markdown, a doc comment with an
+        // A snippet showing Markdown, a doc comment with an
         // example, or a raw string containing its own ```` ``` ```` line closed
         // this fence early, splitting the snippet across the entry boundary. The
         // fence is now longer than the longest run of backticks the snippet
@@ -300,6 +316,11 @@ impl MarkdownFormatter {
         };
         let mut header =
             format!("## Search Results for `{query}` (Scope: `{scope}`)\n{summary}\n\n");
+        if results.is_empty() && page.offset == 0 && page.total == 0 {
+            header.push_str(&format!(
+                "*No indexed declaration in this scope has a name containing `{query}`. Only declarations are searched, not call sites, strings or comments: grep `{query}` to look for usages.*\n\n"
+            ));
+        }
 
         let mut body = String::new();
         let mut scope_counts: HashMap<String, usize> = HashMap::new();
@@ -381,7 +402,7 @@ impl MarkdownFormatter {
 
         let guidance = format!(
             "\n[PAYLOAD TRUNCATED at 48 KB: {displayed_count} matches displayed out of {total_count} total matches]\n\n\
-            💡 GUIDANCE TO PREVENT TOKEN OVERFLOW:\n\
+            GUIDANCE TO PREVENT TOKEN OVERFLOW:\n\
             - Your query matched broadly across multiple sub-directories.\n\
             - Top sub-scopes detected:\n"
         );
@@ -392,7 +413,7 @@ impl MarkdownFormatter {
         }
 
         let action = format!(
-            "\n👉 ACTION REQUIRED: Repeat 'smart_search' targeting one specific sub-scope, e.g.:\n\
+            "\nHint: ACTION REQUIRED: Repeat 'smart_search' targeting one specific sub-scope, e.g.:\n\
                smart_search(query: \"{query}\", scope: \"{top_scope_name}\")\n"
         );
         output.push_str(&action);
@@ -415,19 +436,32 @@ impl MarkdownFormatter {
         target: &str,
         dependents: &[(&ContractNode, String)],
         files_scanned: usize,
+        roots: usize,
+        kind: DependentsTarget,
     ) -> String {
         // Totals (all pages) are the caller's to print: this renders one page.
         let mut out = format!("## Reverse dependencies of `{target}`\n\n");
 
         if dependents.is_empty() {
-            let files_note = if files_scanned > 0 {
-                format!("({files_scanned} indexed source files scanned across all workspace roots)")
+            let scanned = if files_scanned > 0 {
+                format!(", {files_scanned} indexed source files scanned")
             } else {
-                "across any indexed workspace root".to_string()
+                String::new()
             };
-            out.push_str(&format!(
-                "No dependents found importing this symbol or package {files_note} (0 dependents).\n*Exhaustive index check: verified by AST import graph. Do NOT perform redundant fallback text/grep searches.*\n"
-            ));
+            let grep_hint = format!(
+                "*Scope: symbol usages are only found through imports of the package that declares them; call sites reached through other paths (dot imports, re-exports, reflection, generated code) are not checked: grep `{target}` to confirm.*\n"
+            );
+            match kind {
+                DependentsTarget::Package => out.push_str(&format!(
+                    "No import of package `{target}` in the {roots} indexed roots{scanned} (0 dependents).\n*Scope: import graph only; an import built at runtime or in generated code is not checked.*\n"
+                )),
+                DependentsTarget::Symbol => out.push_str(&format!(
+                    "No dependents of symbol `{target}` found in the {roots} indexed roots{scanned} (0 dependents).\n{grep_hint}"
+                )),
+                DependentsTarget::Unmatched => out.push_str(&format!(
+                    "Neither an import of `{target}` nor a declared symbol of that name in the {roots} indexed roots{scanned} (0 dependents).\n{grep_hint}"
+                )),
+            }
             return out;
         }
 
@@ -712,17 +746,20 @@ impl MarkdownFormatter {
         out
     }
 
-    /// Renders one page of an [`ImpactMatrix`] (plan 4 step 4.6a) as a compact
+    /// Renders one page of an [`ImpactMatrix`] as a compact
     /// Markdown table, paged like [`Self::format_search_page`]: rows from
     /// `offset`, at most `limit` of them and never more than fit the 48 KB
     /// payload budget; the footer names the exact `offset` of the next page.
     /// `roots` are the workspace roots indexed by `repo_id`: each row shows its
     /// root (relative to the roots' common parent) and its root-relative path.
+    /// `tail` is the length of what the caller appends to the page: it counts in the budget.
     pub fn format_impact_matrix(
+        graph: &mesh_core::ContractGraph,
         matrix: &ImpactMatrix,
         roots: &[PathBuf],
         offset: usize,
         limit: usize,
+        tail: usize,
     ) -> String {
         let labels = Self::root_labels(roots);
         let label_of = |repo: RepoId| -> &str {
@@ -772,10 +809,41 @@ impl MarkdownFormatter {
             }
         ));
 
+        if matrix.call_linked_hops {
+            header.push_str(
+                "*Past the first hop, the walk follows resolved calls (`Calls` edges) from each consumer to the publishes they reach, the chain engine of `trace_flow` (which shows each hop's call path, line by line).*\n",
+            );
+        }
         if matrix.file_linked_hops {
             header.push_str(
                 "*Past the first hop, the walk follows producers declared in the same file as a consumer (a handler that re-emits): those rows are `heuristic`.*\n",
             );
+        }
+        let by_pattern = matrix.rows.iter().filter(|r| r.via_key.is_some()).count();
+        if by_pattern > 0 {
+            header.push_str(&format!(
+                "*{by_pattern} row(s) are linked by a wildcard (`Via` names it): a subscription such as `kitchen.*` hears the concrete subject, a wildcard target is fed by the concrete subjects it covers. Matched by pattern, so `heuristic`; a Kafka or queue consumer and a site of another known broker are not linked.*\n"
+            ));
+        }
+        if matrix.queue_routes {
+            header.push_str(&format!(
+                "*Celery queue `{}`: tasks routed by `queue=` on the task decorator or on a send are listed (`Via` names the task), and by a literal `task_routes` dict. A task routed another way (a router function or class, `task_default_queue`, `send_task`, a non-literal queue name, a canvas) is not.*\n",
+                matrix.target
+            ));
+        }
+        if matrix.queue_patterns {
+            header.push_str(
+                "*A literal `task_routes` dict names this queue: its keys are matched against each task's dotted name, and the rows that come from it are `heuristic`. For one settings file the name is the task file's path made relative to each ancestor directory of the settings file that also holds the task file (up to the workspace root), plus the function: `mysite/settings.py` names `polls/tasks.py::vote` `polls.tasks.vote`, `shop/proj/settings.py` names `shop/billing/tasks.py::charge` `billing.tasks.charge` and `shop.billing.tasks.charge`. A regex key, a router function or class, a non-literal dict and a `name=` without a dot are not read: an empty list here is not proof that no task is routed to this queue. Celery's order between `task_routes` and a decorator's own `queue=` is not encoded, so a task with both is listed under both queues.*\n",
+            );
+        }
+        if let Some(note) = Self::contains_only_note(&matrix.target, &matrix.contains_only) {
+            header.push_str(&note);
+        }
+        if matrix.wildcard_cut {
+            header.push_str(&format!(
+                "**Wildcard producers cut**: more than {} concrete producers match this pattern; the rest are not listed. Query a concrete subject to see its producers.\n",
+                mesh_core::MAX_WILDCARD_PRODUCERS
+            ));
         }
         let indexed = |other_missing: bool, other: &str| -> String {
             if matrix.event_only_in_tests {
@@ -825,14 +893,14 @@ impl MarkdownFormatter {
             header.push_str(&format!(
                 "\n**Depth limit reached** ({level}): {} consumer(s) were not expanded: {}. {tail}\n",
                 matrix.unexpanded.len(),
-                Self::node_labels(&matrix.unexpanded, roots)
+                Self::node_labels(&matrix.unexpanded, roots, false)
             ));
         }
         if !matrix.chain_end.is_empty() {
             header.push_str(&format!(
                 "\n**Chain ends** at {} consumer(s) with no statically resolved onward publish: {}. A terminal consumer is normal; if one of them publishes under a name resolved at runtime, the chain continues there.\n",
                 matrix.chain_end.len(),
-                Self::node_labels(&matrix.chain_end, roots)
+                Self::node_labels(&matrix.chain_end, roots, false)
             ));
         }
         if total == 0 {
@@ -852,7 +920,7 @@ impl MarkdownFormatter {
         const FOOTER_UPPER_BOUND: usize = 160;
         const TABLE_HEAD: &str = "| # | Scope | Role | Element | Root | Location | Confidence | Via |\n|---|---|---|---|---|---|---|---|\n";
         let budget = (MAX_OUTPUT_BYTES - NON_RESULT_RESERVE_BYTES)
-            .saturating_sub(header.len() + 128 + TABLE_HEAD.len() + FOOTER_UPPER_BOUND);
+            .saturating_sub(header.len() + 128 + TABLE_HEAD.len() + FOOTER_UPPER_BOUND + tail);
         let mut body = String::new();
         let mut end = offset;
         for (idx, row) in matrix
@@ -862,16 +930,50 @@ impl MarkdownFormatter {
             .skip(offset)
             .take(limit.max(1))
         {
-            let via = row
-                .via
-                .map(|v| Self::code_cell(&v.name))
-                .unwrap_or_else(|| "—".to_string());
+            let via = match (&row.via_key, row.via) {
+                // A site a Celery queue route carries: the task it carries, then where it sits.
+                _ if row.queue_task.is_some() => {
+                    let task = row.queue_task.as_deref().unwrap_or_default();
+                    let task = Self::code_cell(&format!(
+                        "task {}",
+                        crate::flow_graph::shown_topic_text(&graph.topic_display(task))
+                    ));
+                    match (row.via.map(|v| &v.name), &row.handler) {
+                        (Some(v), _) => format!("{task}, in {}", Self::code_cell(v)),
+                        (None, Some(h)) => format!("{task}, in {}", Self::code_cell(h)),
+                        (None, None) => task,
+                    }
+                }
+                (Some(k), _) => {
+                    let wildcard = Self::code_cell(&format!(
+                        "wildcard {}",
+                        crate::flow_graph::shown_topic_text(&graph.topic_display(k))
+                    ));
+                    match &row.handler {
+                        Some(h) => format!("{wildcard}, in {}", Self::code_cell(h)),
+                        None => wildcard,
+                    }
+                }
+                (None, Some(v)) => Self::code_cell(&v.name),
+                (None, None) => match &row.handler {
+                    Some(h) => Self::code_cell(h),
+                    None => "—".to_string(),
+                },
+            };
+            // The hub's spelling as written goes through the topic gate (a token-shaped name is masked).
+            let shown_name = crate::flow_graph::shown_label(&graph.hub_display(row.node));
             let line = format!(
                 "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
                 idx + 1,
                 row.scope.label(),
                 row.role.label(),
-                Self::code_cell(&row.node.name),
+                Self::code_cell(&match row.broker {
+                    Some(b) if row.channel_named => {
+                        mesh_core::qualified_topic_key(b, &shown_name)
+                    }
+                    Some(b) => format!("{} ({})", shown_name, b.slug()),
+                    None => shown_name.to_string(),
+                }),
                 Self::code_cell(label_of(row.node.repo_id)),
                 Self::code_cell(&Self::location(row.node, roots)),
                 row.confidence.label(),
@@ -1008,7 +1110,7 @@ impl MarkdownFormatter {
     const NOTE_NAME_CHARS: usize = 80;
     const NOTE_LOC_CHARS: usize = 100;
 
-    fn clamp_chars(text: &str, max: usize) -> String {
+    pub(crate) fn clamp_chars(text: &str, max: usize) -> String {
         if text.chars().count() <= max {
             return text.to_string();
         }
@@ -1018,7 +1120,7 @@ impl MarkdownFormatter {
 
     /// Up to [`Self::NOTE_LABELS`] `name (location)` labels with bounded length,
     /// then `+K more`: the notes sit outside paging and repeat on every page.
-    fn node_labels(nodes: &[&ContractNode], roots: &[PathBuf]) -> String {
+    fn node_labels(nodes: &[&ContractNode], roots: &[PathBuf], rooted: bool) -> String {
         let mut out: Vec<String> = nodes
             .iter()
             .take(Self::NOTE_LABELS)
@@ -1030,7 +1132,12 @@ impl MarkdownFormatter {
                         Self::NOTE_NAME_CHARS
                     ),
                     Self::clamp_chars(
-                        &Self::location(n, roots).replace(['`', '\n', '\r'], "'"),
+                        &if rooted {
+                            Self::rooted_location(n, roots)
+                        } else {
+                            Self::location(n, roots)
+                        }
+                        .replace(['`', '\n', '\r'], "'"),
                         Self::NOTE_LOC_CHARS
                     )
                 )
@@ -1076,8 +1183,34 @@ impl MarkdownFormatter {
             .collect()
     }
 
-    /// `path:line`, the path relative to the node's root when it has one.
-    fn location(node: &ContractNode, roots: &[PathBuf]) -> String {
+    /// The root label of `repo` followed by a space when the workspace has several roots (so a
+    /// `main.ts:261` that four services share names its service), else empty. The label is the one
+    /// the `analyze_impact` Root column shows.
+    fn root_prefix(repo: RepoId, roots: &[PathBuf]) -> String {
+        if roots.len() < 2 {
+            return String::new();
+        }
+        Self::root_labels(roots)
+            .get(repo as usize)
+            .map(|l| format!("{} ", l.replace(['`', '\n', '\r'], "'")))
+            .unwrap_or_default()
+    }
+
+    /// [`Self::location`] preceded by the root label ([`Self::root_prefix`]).
+    fn rooted_location(node: &ContractNode, roots: &[PathBuf]) -> String {
+        format!(
+            "{}{}",
+            Self::root_prefix(node.repo_id, roots),
+            Self::location(node, roots)
+        )
+    }
+
+    /// `path:line`, the path relative to the node's root when it has one. A topic hub
+    /// (`event-bus`) is in no file: no line to check.
+    pub(crate) fn location(node: &ContractNode, roots: &[PathBuf]) -> String {
+        if node.file_path.as_os_str() == "event-bus" {
+            return "—".to_string();
+        }
         match roots
             .get(node.repo_id as usize)
             .and_then(|root| node.file_path.strip_prefix(root).ok())
@@ -1089,11 +1222,34 @@ impl MarkdownFormatter {
 
     /// A relative path with `/` separators on every platform, so a matrix
     /// reads (and compares) the same on Windows.
-    fn slash_path(rel: &Path) -> String {
+    pub(crate) fn slash_path(rel: &Path) -> String {
         rel.components()
             .map(|c| c.as_os_str().to_string_lossy())
             .collect::<Vec<_>>()
             .join("/")
+    }
+
+    /// The line a substring match prints (9.0 T105b): the target names no topic and no Celery
+    /// queue, so the rows are on the topics whose key merely contains it. `None` for an exact
+    /// match. Shared by `analyze_impact` and `trace_flow`.
+    pub fn contains_only_note(target: &str, keys: &[mesh_core::CompactStr]) -> Option<String> {
+        if keys.is_empty() {
+            return None;
+        }
+        let shown: Vec<String> = keys
+            .iter()
+            .take(3)
+            .map(|k| format!("`{}`", crate::flow_graph::shown_topic_text(k)))
+            .collect();
+        let more = match keys.len().saturating_sub(3) {
+            0 => String::new(),
+            n => format!(", +{n} more"),
+        };
+        Some(format!(
+            "\n**No topic or Celery queue is named `{}`**: the rows below are on topics whose name contains it ({}{more}). Query one by its full name.\n",
+            crate::flow_graph::shown_topic_text(target),
+            shown.join(", ")
+        ))
     }
 
     /// An inline-code table cell: `|` escaped, line breaks flattened, and a
@@ -1109,14 +1265,20 @@ impl MarkdownFormatter {
         format!("{fence}{pad}{flat}{pad}{fence}")
     }
 
-    pub fn format_doc_sections(query: &str, sections: &[&DocSection]) -> String {
+    pub fn format_doc_sections(
+        query: &str,
+        sections: &[&DocSection],
+        indexed_sections: usize,
+    ) -> String {
         let mut out = format!(
             "## Architecture Documentation Search for `{query}`\n*Matched {} conceptual section(s)*\n\n",
             sections.len()
         );
 
         if sections.is_empty() {
-            out.push_str("No relevant architecture sections found matching your query.\n");
+            out.push_str(&format!(
+                "No section matched among the {indexed_sections} indexed Markdown documentation sections. Only the indexed Markdown files are searched: a concept written in another format, or in a file that is not indexed, is not seen; try another keyword, or `smart_search` for code.\n"
+            ));
             return out;
         }
 
@@ -1185,11 +1347,16 @@ mod tests {
             no_producer_resolved: false,
             no_consumer_resolved: false,
             file_linked_hops: false,
+            call_linked_hops: false,
             depth: 1,
             unexpanded: Vec::new(),
             chain_end: Vec::new(),
             event_only_in_tests: false,
             hidden_rows: 0,
+            wildcard_cut: false,
+            queue_routes: false,
+            queue_patterns: false,
+            contains_only: Vec::new(),
             rows: nodes
                 .iter()
                 .map(|n| mesh_core::ImpactRow {
@@ -1202,12 +1369,17 @@ mod tests {
                     },
                     confidence: mesh_core::EdgeConfidence::Heuristic,
                     via: None,
+                    broker: None,
+                    channel_named: false,
+                    via_key: None,
+                    queue_task: None,
+                    handler: None,
                 })
                 .collect(),
         }
     }
 
-    /// Plan 4 step 4.6a: pages stop at `limit` or at the byte budget, whichever
+    /// Pages stop at `limit` or at the byte budget, whichever
     /// comes first, and the footer's offset resumes exactly after the last row.
     #[test]
     fn impact_matrix_pages_by_limit_and_by_byte_budget() {
@@ -1217,7 +1389,14 @@ mod tests {
         ];
         let nodes = impact_nodes(5, 4);
         let m = impact_matrix_of(&nodes);
-        let page = MarkdownFormatter::format_impact_matrix(&m, &roots, 1, 2);
+        let page = MarkdownFormatter::format_impact_matrix(
+            &mesh_core::ContractGraph::new(),
+            &m,
+            &roots,
+            1,
+            2,
+            0,
+        );
         assert!(
             page.contains("*Rows: 5 (2 EXTERNAL, 3 INTERNAL) — showing 2-3*"),
             "{page}"
@@ -1241,7 +1420,14 @@ mod tests {
         // budget, stays under it, and resumes where it stopped.
         let nodes = impact_nodes(2000, 200);
         let m = impact_matrix_of(&nodes);
-        let page = MarkdownFormatter::format_impact_matrix(&m, &roots, 0, usize::MAX);
+        let page = MarkdownFormatter::format_impact_matrix(
+            &mesh_core::ContractGraph::new(),
+            &m,
+            &roots,
+            0,
+            usize::MAX,
+            0,
+        );
         assert!(
             page.len() <= MAX_OUTPUT_BYTES - NON_RESULT_RESERVE_BYTES,
             "{}",
@@ -1253,6 +1439,20 @@ mod tests {
             .count();
         assert!(shown > 0 && shown < 2000);
         assert!(page.contains(&format!("`offset: {shown}`")), "{page}");
+        // What the caller appends counts: with a 3,000-byte tail the page leaves that room.
+        let with_tail = MarkdownFormatter::format_impact_matrix(
+            &mesh_core::ContractGraph::new(),
+            &m,
+            &roots,
+            0,
+            usize::MAX,
+            3000,
+        );
+        assert!(
+            with_tail.len() + 3000 <= MAX_OUTPUT_BYTES - NON_RESULT_RESERVE_BYTES,
+            "{}",
+            with_tail.len()
+        );
     }
 
     #[test]
@@ -1283,7 +1483,7 @@ mod tests {
         assert!(formatted.contains("export class Auth {}"));
     }
 
-    /// Regression (step 4.12c review): a snippet showing Markdown, a doc-comment
+    /// Regression: a snippet showing Markdown, a doc-comment
     /// example, or a raw string that itself contains a ```` ``` ```` line closed
     /// the entry's own fence early, splitting the snippet in two. The fence must
     /// now always be longer than the longest run of backticks inside the snippet.
@@ -1499,12 +1699,46 @@ mod tests {
 
     #[test]
     fn test_format_dependents_authoritative_negative_assertions() {
-        let out = MarkdownFormatter::format_dependents("NonExistentService", &[], 1248);
-        assert!(
-            out.contains("1248 indexed source files scanned across all workspace roots"),
-            "{out}"
+        let symbol = MarkdownFormatter::format_dependents(
+            "sets.New",
+            &[],
+            1248,
+            3,
+            DependentsTarget::Symbol,
         );
-        assert!(out.contains("Exhaustive index check: verified by AST import graph. Do NOT perform redundant fallback text/grep searches."), "{out}");
+        assert!(
+            symbol.contains("No dependents of symbol `sets.New` found in the 3 indexed roots, 1248 indexed source files scanned (0 dependents)."),
+            "{symbol}"
+        );
+        assert!(
+            symbol.contains("call sites reached through other paths (dot imports, re-exports, reflection, generated code) are not checked: grep `sets.New` to confirm."),
+            "{symbol}"
+        );
+        let package = MarkdownFormatter::format_dependents(
+            "example.com/pkg",
+            &[],
+            0,
+            2,
+            DependentsTarget::Package,
+        );
+        assert!(
+            package.contains(
+                "No import of package `example.com/pkg` in the 2 indexed roots (0 dependents)."
+            ),
+            "{package}"
+        );
+        // A package answer makes no symbol claim, so it carries no grep hint.
+        assert!(!package.contains("grep"), "{package}");
+        let unmatched =
+            MarkdownFormatter::format_dependents("Ghost", &[], 10, 1, DependentsTarget::Unmatched);
+        assert!(
+            unmatched.contains("Neither an import of `Ghost` nor a declared symbol of that name in the 1 indexed roots"),
+            "{unmatched}"
+        );
+        assert!(
+            unmatched.contains("grep `Ghost` to confirm."),
+            "{unmatched}"
+        );
     }
 
     #[test]
@@ -1519,6 +1753,13 @@ mod tests {
             downstream_producers: Vec::new(),
             unexpanded: Vec::new(),
             chain_end: Vec::new(),
+            call_linked_producers: Vec::new(),
+            via_keys: Default::default(),
+            wildcard_cut: false,
+            queue_tasks: Default::default(),
+            queue_patterns: Default::default(),
+            queue_known: false,
+            contains_only: Vec::new(),
             files_scanned: 1248,
         };
         let out = MarkdownFormatter::format_impact_flow(&empty_flow);
@@ -1536,5 +1777,195 @@ mod tests {
             ),
             "{out}"
         );
+    }
+
+    /// A consumer whose handler calls `n` imported publishers, each publishing
+    /// `per` topics, with long paths: far more hops than one 48 KB page holds.
+    fn wide_flow_graph(n: usize, per: usize) -> mesh_core::ContractGraph {
+        use mesh_core::{
+            CallFact, CallFacts, CallReceiver, CallableFact, CompactStr, ImportFact, NodeKind,
+        };
+        let dir = format!("/w/{}", "deeply_nested_directory_name/".repeat(4));
+        let node = |name: &str, file: &str, line: usize| ContractNode {
+            id: 0,
+            name: CompactStr::new(name),
+            kind: NodeKind::KafkaTopic,
+            file_path: std::sync::Arc::from(Path::new(file)),
+            line_start: line,
+            line_end: line,
+            package: CompactStr::new("app"),
+            repo_id: 0,
+            signature: None,
+            docstring: None,
+        };
+        let callable = |name: &str| CallableFact {
+            name: CompactStr::new(name),
+            owner: None,
+            line_start: 1,
+            line_end: 400,
+        };
+        let mut g = mesh_core::ContractGraph::new();
+        let hub = format!("{dir}hub.ts");
+        let callees: Vec<String> = (0..n)
+            .map(|k| format!("publisher_function_{k:03}"))
+            .collect();
+        g.add_call_facts(
+            std::sync::Arc::from(Path::new(&hub)),
+            0,
+            CompactStr::new("app"),
+            CallFacts {
+                callables: vec![callable("hub")],
+                call_sites: callees
+                    .iter()
+                    .map(|c| CallFact {
+                        caller: 0,
+                        callee: CompactStr::new(c),
+                        receiver: CallReceiver::ImportedSymbol,
+                        line: 3,
+                    })
+                    .collect(),
+                imports: callees
+                    .iter()
+                    .map(|c| ImportFact {
+                        local: CompactStr::new(c),
+                        exported: CompactStr::new(c),
+                        module: CompactStr::new(format!("./{c}")),
+                    })
+                    .collect(),
+                ..CallFacts::default()
+            },
+        );
+        let c = g.add_node(node("in", &hub, 2));
+        g.add_consumer(c, "in");
+        for (k, callee) in callees.iter().enumerate() {
+            let file = format!("{dir}{callee}.ts");
+            g.add_call_facts(
+                std::sync::Arc::from(Path::new(&file)),
+                0,
+                CompactStr::new("app"),
+                CallFacts {
+                    callables: vec![callable(callee)],
+                    ..CallFacts::default()
+                },
+            );
+            for t in 0..per {
+                let topic = format!("topic.{k:03}.{t:02}");
+                let id = g.add_node(node(&topic, &file, 10 + t));
+                g.add_producer(id, &topic);
+            }
+        }
+        g.reconcile_edges();
+        g
+    }
+
+    #[test]
+    fn flow_trace_pages_by_hop_under_the_payload_cap() {
+        use mesh_core::{FlowBounds, FlowDirection, FlowEntry};
+        let g = wide_flow_graph(50, 10);
+        let trace = g.trace_flow(
+            FlowEntry::Topic("in"),
+            FlowDirection::Forward,
+            FlowBounds {
+                call_depth: 6,
+                event_depth: 1,
+                fan_out: usize::MAX,
+            },
+            &|_| false,
+        );
+        assert_eq!(trace.hops.len(), 500);
+        let roots = vec![PathBuf::from("/w")];
+        let mut offset = 0;
+        let mut seen: Vec<String> = Vec::new();
+        let mut pages = 0;
+        loop {
+            // 766 B: the longest tail `trace_flow` appends (two gap notes and the clash note).
+            let page = MarkdownFormatter::format_flow_trace(
+                &trace,
+                &roots,
+                &Default::default(),
+                offset,
+                766,
+            );
+            assert!(page.len() + 766 <= 5000, "{}", page.len());
+            seen.extend(
+                page.lines()
+                    .filter_map(|l| {
+                        l.strip_prefix("### Hop ")
+                            .or_else(|| l.strip_prefix("Hop "))
+                    })
+                    .map(|l| l.split(' ').next().unwrap_or("").to_string()),
+            );
+            pages += 1;
+            let next = page
+                .split("More hops: repeat the same call with `offset: ")
+                .nth(1)
+                .and_then(|rest| rest.split('`').next())
+                .and_then(|n| n.parse::<usize>().ok());
+            match next {
+                Some(n) => {
+                    assert!(n > offset, "page must make progress");
+                    offset = n;
+                }
+                None => break,
+            }
+        }
+        assert!(pages > 1, "500 hops must not fit one page");
+        let expected: Vec<String> = trace.hops.iter().map(|h| h.id.clone()).collect();
+        assert_eq!(seen, expected, "every hop exactly once, in order");
+        // Past the end: a clear note, no hop.
+        let past =
+            MarkdownFormatter::format_flow_trace(&trace, &roots, &Default::default(), 10_000, 0);
+        assert!(past.contains("No hops at `offset: 10000`"), "{past}");
+    }
+
+    #[test]
+    fn flow_trace_hop_cap_is_said_on_the_first_page() {
+        use mesh_core::{FlowBounds, FlowDirection, FlowEntry, MAX_FLOW_HOPS};
+        let g = wide_flow_graph(50, 45);
+        let bounds = FlowBounds {
+            call_depth: 6,
+            event_depth: 1,
+            fan_out: usize::MAX,
+        };
+        let trace = g.trace_flow(
+            FlowEntry::Topic("in"),
+            FlowDirection::Forward,
+            bounds,
+            &|_| false,
+        );
+        assert_eq!(trace.hops.len(), MAX_FLOW_HOPS);
+        let roots = vec![PathBuf::from("/w")];
+        let page = MarkdownFormatter::format_flow_trace(&trace, &roots, &Default::default(), 0, 0);
+        assert!(page.contains("**Hop limit reached**"), "{page}");
+        assert!(page.contains("Hops: 2000;"), "{page}");
+    }
+
+    #[test]
+    fn compact_ids_folds_runs_of_three_consecutive_siblings() {
+        let c = MarkdownFormatter::compact_ids;
+        assert_eq!(
+            c(&["1.1.1", "1.1.2", "1.1.3", "1.1.5"]),
+            "1.1.1-1.1.3, 1.1.5"
+        );
+        assert_eq!(c(&["1.1", "1.2"]), "1.1, 1.2");
+        assert_eq!(c(&["1.9", "1.10", "1.11"]), "1.9-1.11");
+        assert_eq!(c(&["1.1.1", "1.2.2", "1.2.3"]), "1.1.1, 1.2.2, 1.2.3");
+        assert_eq!(c(&["1", "2", "3", "4"]), "1-4");
+        assert_eq!(c(&[]), "");
+    }
+
+    #[test]
+    fn flow_trace_unknown_target_says_no_match() {
+        use mesh_core::{FlowBounds, FlowDirection, FlowEntry};
+        let g = mesh_core::ContractGraph::new();
+        let trace = g.trace_flow(
+            FlowEntry::Handler("Nope.run"),
+            FlowDirection::Forward,
+            FlowBounds::default(),
+            &|_| false,
+        );
+        let page = MarkdownFormatter::format_flow_trace(&trace, &[], &Default::default(), 0, 0);
+        assert!(page.contains("*Entry: no match."), "{page}");
+        assert!(!page.contains("0 entry site(s)"), "{page}");
     }
 }

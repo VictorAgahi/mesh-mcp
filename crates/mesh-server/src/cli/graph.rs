@@ -1,5 +1,5 @@
 use crate::indexer::WorkspaceIndexer;
-use mesh_parsers::GraphRenderer;
+use mesh_parsers::{FlowGraph, GraphRenderer};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -24,7 +24,7 @@ impl GraphCommand {
         let (graph, file_count) = WorkspaceIndexer::build_graph(&config, &allowed_roots, None);
 
         eprintln!(
-            "✔ Scanned {file_count} files across {} roots: {} contracts/nodes, {} causal links/edges.",
+            "[ok] Scanned {file_count} files across {} roots: {} contracts/nodes, {} causal links/edges.",
             allowed_roots.len(),
             graph.node_count(),
             graph.edge_count()
@@ -33,21 +33,26 @@ impl GraphCommand {
         let workspace_name = &config.workspace.name;
         let repo_names = WorkspaceIndexer::repo_names(&allowed_roots);
         let rendered = match format.to_lowercase().as_str() {
-            "mermaid" => GraphRenderer::to_mermaid(&graph, workspace_name, &repo_names),
+            // The service map and the chains (9.0 T18); `mermaid-full` is the old dump of every
+            // node, for a small workspace or a debugging session.
+            "mermaid" => {
+                FlowGraph::build(&graph, workspace_name, &repo_names, &allowed_roots).to_mermaid()
+            }
+            "mermaid-full" => GraphRenderer::to_mermaid(&graph, workspace_name, &repo_names),
             "json" => GraphRenderer::to_json(&graph, workspace_name, &repo_names),
-            _ => GraphRenderer::to_html(&graph, workspace_name, &repo_names),
+            _ => FlowGraph::build(&graph, workspace_name, &repo_names, &allowed_roots).to_html(),
         };
 
         let final_path = if let Some(out) = output_path {
             std::fs::write(out, &rendered)?;
-            eprintln!("✔ Saved topology visualization to: {}", out.display());
+            eprintln!("[ok] Saved topology visualization to: {}", out.display());
             Some(out.to_path_buf())
         } else if format.eq_ignore_ascii_case("html") {
             let cache_dir = dirs_or_temp_cache().join("mesh");
             std::fs::create_dir_all(&cache_dir)?;
             let temp_html = cache_dir.join("topology.html");
             std::fs::write(&temp_html, &rendered)?;
-            eprintln!("✔ Generated HTML topology: {}", temp_html.display());
+            eprintln!("[ok] Generated HTML topology: {}", temp_html.display());
             Some(temp_html)
         } else {
             // Commandment 3 exemption: this is the `graph` CLI subcommand's own output,
@@ -63,7 +68,7 @@ impl GraphCommand {
 
         if open_browser {
             if let Some(target_file) = final_path {
-                eprintln!("🚀 Opening topology in your default browser...");
+                eprintln!("Opening topology in your default browser...");
                 open_in_browser(&target_file);
             }
         }
@@ -85,7 +90,7 @@ impl GraphCommand {
 
         if let Some(out) = output_path {
             std::fs::write(out, format!("{rendered}\n"))?;
-            eprintln!("✔ Saved fingerprint to: {}", out.display());
+            eprintln!("[ok] Saved fingerprint to: {}", out.display());
         } else {
             // Same Commandment 3 exemption as `run` above: the `graph` subcommand
             // never runs the JSON-RPC loop, so its own output may use stdout.

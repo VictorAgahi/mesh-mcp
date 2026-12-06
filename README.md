@@ -3,51 +3,148 @@
 [![License: MIT/Apache-2.0](https://img.shields.io/badge/license-MIT%2FApache--2.0-green.svg)](LICENSE-APACHE)
 
 MeshMCP is a local [Model Context Protocol](https://modelcontextprotocol.io) server, written in
-Rust, that indexes a multi-language, multi-service codebase and answers structural questions for
-an AI coding agent: where a symbol is declared, who depends on a contract, which services
-implement and call a gRPC method, who produces and consumes an event, and what the team's own
-documentation says. It runs on the developer's machine, reads only the directories it is
-configured with, and its runtime binaries (`mesh-mcp`, `meshd`) contain no network client code; only the installer downloads anything.
+Rust, that builds a verifiable map of a polyglot workspace: event and job flows (producers,
+consumers, topics, queues), gRPC contracts, HTTP routes and package dependencies. A person, a CI
+job or an agent can query the map and diff it between two Git states. Every row carries a
+`path:line` to open and check. It runs on the developer's machine, reads only the directories it
+is configured with, and its runtime binaries (`mesh-mcp`, `meshd`) contain no network client
+code; only the installer downloads anything.
+
+**What it is not.** Our measurements show that MeshMCP does **not** make a coding agent faster,
+cheaper or more complete on questions that name the job or the event (for example "what triggers
+job X and what does X trigger"). A capable agent with plain search answered those as well and as
+fast without it, and left alone it never called MeshMCP. The value is elsewhere: reviewing what a
+branch changes in contracts and flows, checking gRPC callers, handlers and `.proto` changes,
+listing every producer and consumer of an event, and giving an exhaustive, source-linked listing
+that a human audits. The numbers are in "What we measured" below, with their limits.
 
 ---
 
-## The problem
+## What we measured
 
-A coding agent explores a repository the way a newcomer does: it greps, opens files one at a
-time, and infers relationships from names. In a single-language repository this works. In a
-workspace where a `.proto` contract is implemented in Go, called from TypeScript and Java, and
-followed by Kafka events consumed in Python, the relationships the agent needs are spread across
-files it has no reason to open. The usual results are missed callers, changes that break a
-consumer in another service, and a context window filled with function bodies that were only
-read to find a signature.
+Every figure here is measured. The agent benchmark and the out-of-sample checks used blind truth
+and pass bars written before the runs; the other sections state their own method. The method,
+the scoring rules and what each result does not show are in [docs/quality.md](docs/quality.md).
 
-MeshMCP builds that cross-service map once, keeps it in memory, updates it as files change, and
-exposes it through seven MCP tools.
+### An agent with and without MeshMCP (three unseen systems)
+
+Question type, fixed: "I must modify job X: give me everything that ends up triggering X, and
+everything X triggers to the end of the chain", answered with `path:line`. Systems: PostHog
+(Python, Django, Celery, Temporal; about 3M lines of Python), Twenty (TypeScript, NestJS, BullMQ;
+about 740k lines of server code), Squidex (C#, .NET, event-sourced CMS; about 127k lines). Three
+tasks per system; the truth was built blind by agents that never ran MeshMCP, hand-checked and
+re-checked in a second pass. A blind agent configured MeshMCP by following `mesh-mcp agent-guide`.
+Model `claude-sonnet-5-5`, 3 runs per task per arm, 81 runs, 13.91 USD in total. The pass bar was
+written before the runs.
+
+- **Unprompted use: 0 of 27.** With MeshMCP installed and the routing text that `mesh-mcp init`
+  writes into `CLAUDE.md` (arm C), the agent called MeshMCP in none of the 27 runs. The routing
+  text tells it that plain search is right for an exact name, and every task names its job.
+  Pre-registered verdict, agent alone (A) against arm C: no gain on any of the three systems.
+- **Forced use** (arm F: MeshMCP named in the prompt, 1 to 2 calls per run). Recall is the share
+  of the truth found by name (lenient scoring); time and cost are medians per run.
+
+| System | Agent alone (A): recall / time / cost | MeshMCP forced (F): recall / time / cost |
+| :--- | :--- | :--- |
+| PostHog | 0.93 / 49 s / 0.18 USD | 0.95 / 70 s / 0.21 USD |
+| Twenty | 0.77 / 57 s / 0.23 USD | 0.70 / 54 s / 0.19 USD |
+| Squidex | 0.40 / 32 s / 0.11 USD | 0.40 / 32 s / 0.15 USD |
+
+Strict scoring (name and same file as the truth): PostHog A 0.62, F 0.72; Twenty A 0.77, F 0.70;
+Squidex A 0.32, F 0.33.
+
+**Reading.** MeshMCP did not make the agent faster, cheaper or more complete on these questions.
+An agent with grep follows job chains whose hops are literal names quickly; where grep fails
+(runtime registries, a C# command bus), MeshMCP fails too. Not tested: questions that name
+nothing ("what happens when a user cancels"), cross-repository joins, weaker models. An earlier
+run (6 smaller tasks, 54 runs, 5.04 USD) was correct in all 54 runs in every arm, MeshMCP was
+used in 0 of 18 runs in one arm and 4 of 18 in another, and there was no net cost difference;
+with forced use, cost was +13 %, time -8 %, and one task was clearly faster because the answer
+was compact and complete.
+
+### The tool alone, without an agent
+
+Strict recall of the expected rows in the tool's own answer, on the same three systems:
+
+- PostHog, zero configuration: 0.75 to 1.0 on 5 of 6 directions (upstream and downstream, three
+  tasks), 0 on the sixth; with the blind configuration the result is identical. Index plus 6
+  queries took about 60 s, peak RSS about 3.6 GB, index cache 662 MB, cold index 66 s.
+- Twenty: 0 everywhere with zero configuration; with the blind configuration, task 2 upstream
+  7 of 8 and downstream 4 of 4, task 3 downstream 2 of 3, the rest low.
+- Squidex: about 0 with or without configuration. C# has no call facts: the hops are same-file
+  guesses and the route, command, aggregate path is not connected.
+
+### Out-of-sample checks (blind truth, blind configuration, bar written before the run)
+
+| Repository | Result |
+| :--- | :--- |
+| immich (TypeScript) | 0 of 6 tasks pass (control 0 of 6) |
+| paperless-ngx (Python, Django) | 0 of 6 pass |
+| baserow (Python, Django) | blind configuration 0 of 5, zero configuration 1 of 5 (Django signal receivers) |
+| saleor, novu, vendure (blind configuration) | event coverage 2.2 % to 95.1 % after ignore rules (35.6 % raw); task recall mostly unchanged; best in-sample run (after fixes) 2 of 6 |
+
+After fixes designed from the baserow failure (Celery canvas, queue names), the same repository
+scores 2 of 5 as an in-sample diagnostic: that is not a generalisation claim. Reading: zero
+configuration covers common library calls; a codebase's own dispatch idioms need configuration;
+an agent that writes the configuration reaches high coverage numbers mostly through ignore rules.
+
+### Extraction recall at scale
+
+Method: cold regex truth, checked by hand (no pre-registered bar), on 30 public repositories, default configuration:
+**541 of 1016 producer and consumer sites (53 %)**; **43 %** on the held-out repositories.
+Supported: Axon, Spring Cloud Stream, NestJS CQRS. Partial: NATS, RabbitMQ, MediatR. Minimal:
+Kafka clients (26 of 103). Not read: Eventuate Tram, in-house C# typed buses, Dapr, Wolverine,
+Debezium, hand-made Python buses. Per stack: [docs/eda-support-matrix.md](docs/eda-support-matrix.md)
+(generated; Python Celery and Django signal support was added after that run and is not in it).
+
+### Contracts and determinism
+
+- gRPC golden: 27 hand-written gRPC edges in online-boutique and otel-demo: precision 1.0,
+  recall 1.0. bank-of-anthos has no gRPC edges; it only checks that none is invented. Enforced on
+  every pull request. This is a regression gate on hand-written regression truth (not blind), not
+  a measure of accuracy on your code.
+- Event golden corpus (synthetic and example fixtures): 352 true positives, 1 false positive,
+  14 false negatives, 36 of 40 chains in order; two runs were byte-identical.
+- Indexing the same content twice gives the same index (`scripts/determinism.sh`, a CI gate).
+
+### Performance (kubernetes, 30,526 files)
+
+Method: one machine, measured once (2026-11-19), not a guarantee for your hardware.
+
+Cold ready in 8 to 17 s depending on load; daemon RSS 350 to 380 MB for one view; a second
+worktree is ready in 2.5 s (shared cache); 4 concurrent sessions are ready in 8.1 s with one
+daemon and about 410 MB in total; incremental reload on 30k files, median 106 ms.
 
 ---
 
-## What it is for, and what it is not
+## When to use it, and when not to
 
-**Fits**
-- Cross-repository questions in a polyglot workspace: who imports this package, which services
-  implement and call this RPC, who produces and consumes this event, what a route handler touches.
-- Checking a change before making it: the blast radius of a contract, and whether an edit to a
-  `.proto` breaks the wire format against a Git base.
-- Reading less: declarations come back with function bodies stripped, ranked and paginated.
-- Looking up the team's own ADRs and Markdown docs from the same server.
+**Use it for**
+- `diff_mesh` in CI or review: what a branch changes in contracts and flows (declarations, RPCs,
+  routes, topics, imports), who called or consumed what was removed, and whether a `.proto` change
+  breaks the wire format against a Git base.
+- gRPC checks: caller, handler and `.proto` for an RPC, across languages.
+- An inventory of producers and consumers of a topic or queue, as an exhaustive list a human audits.
+- An answer with `path:line` that you can open and verify, including across several repositories.
 
-**Does not do**
-- It is not a language server. There is no type inference and no intra-language call graph: it
-  records declarations, imports and the contract idioms listed in [docs/parser-support.md](docs/parser-support.md).
-- It does not see what is built at runtime: a topic name read from a registry or config, a route
-  assembled from variables, reflection, generated code outside the workspace. These show up as
-  "not statically resolved", not as a fact.
-- HTTP client calls (`fetch`, `axios`, `HttpService`) are not linked to the routes they hit.
-- It does not link tests to the code they cover, and no MCP tool writes to your files (only the `init` and `install-hooks` commands do).
+**Do not expect it to**
+- Speed up, cheapen or complete an agent's work on a question that already names the job or the
+  event: measured above, no gain.
+- Resolve runtime registries, in-house dispatch, topic names built at runtime or C# call chains.
+  These come back as "not statically resolved" (or nothing), never as a fact.
+- Find every site out of the box: zero-configuration recall is about half of the sites on public
+  repositories (53 %, 43 % held out). A codebase's own idioms need `[[engines.contracts.patterns]]`
+  or `[[engines.calls.dispatch]]` rules ([SETUP.md](SETUP.md)).
+- Act as a language server: no type inference. It records declarations, imports and the contract
+  idioms listed in [docs/parser-support.md](docs/parser-support.md); HTTP client calls
+  (`fetch`, `axios`, `HttpService`) are not linked to the routes they hit; tests are not linked to
+  the code they cover. No MCP tool writes to your files (only `init` and `install-hooks` do).
 
 ---
 
-## The seven tools
+## The ten tools
+
+MeshMCP exposes ten MCP tools.
 
 | Tool | Answers |
 | :--- | :--- |
@@ -58,6 +155,9 @@ exposes it through seven MCP tools.
 | `search_docs` | What do our Markdown docs, ADRs and RFCs say about this term? |
 | `visualize_mesh` | Per-service topology as Mermaid, JSON or HTML, bounded in size, with zoom (a zoom also lists the service's HTTP routes in Mermaid). |
 | `diff_mesh` | What does my branch change in the mesh, and what will it break? Contract-level diff of the working tree against a Git base (declarations, RPCs, routes, topics, imports), the callers and dependents of what was removed or changed, and the wire-format check of every changed `.proto`. |
+| `trace_flow` | What does handling this event, route or handler trigger end to end, or what ends up publishing this event? One block per hop: entry site, each resolved call (callee declaration and call site `path:line`), the publish, then the next consumers; per-step and per-chain confidence, bounded and paged by hop; a reverse trace of more than one page lists each place once (`view: places`, `view: hops` for the hops). |
+| `event_anomalies` | Where does the event graph look wrong? Topics published but never consumed, consumed but never published, cycles (chains that loop back), abnormal fan-out, test-only consumers and publisher-versus-consumer payload mismatches (TypeScript / JavaScript and Java payload types) in one report; a placeholder, wildcard or dead-letter topic is listed as unresolved, never as an anomaly. |
+| `export_asyncapi` | What does the event graph look like as an AsyncAPI 3.0 document, and does it match the declared one? `mode: export`: the observed channels, `send` / `receive` operations with `path:line`, payload schemas where the type is known, one server per known broker; unresolved topics are counted, never exported. `mode: diff`: declared channels, operations, payloads and brokers against the code. |
 
 Arguments, output formats and error handling: [docs/mcp-tools.md](docs/mcp-tools.md).
 
@@ -65,11 +165,11 @@ Arguments, output formats and error handling: [docs/mcp-tools.md](docs/mcp-tools
 
 ## Installation
 
-**Prebuilt binaries (recommended).** `install.sh` downloads the rolling `latest` build of `main` for macOS
+**Prebuilt binaries (recommended).** `install.sh` downloads the latest tagged release (pin one with `MESH_VERSION=vX.Y.Z`) for macOS
 (arm64, x86-64), Linux x86-64 and Windows x86-64, and falls back to `cargo install` elsewhere:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/VictorAgahi/causalmesh/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/VictorAgahi/mesh-mcp/main/install.sh | bash
 ```
 
 **Connect an agent:**
@@ -83,9 +183,9 @@ mesh-mcp doctor                                   # config, roots, parsers, daem
 nothing, idempotent):
 
 ```bash
-git clone https://github.com/VictorAgahi/causalmesh.git
+git clone https://github.com/VictorAgahi/mesh-mcp.git
 cd /path/to/your/workspace
-/path/to/causalmesh/scripts/install_pilot.sh        # cargo build --release, then init after confirmation
+/path/to/mesh-mcp/scripts/install_pilot.sh        # cargo build --release, then init after confirmation
 ```
 
 It copies `mesh-mcp` and `meshd` into `~/.local/bin`, runs
@@ -104,8 +204,9 @@ and stop rules, is in [SETUP.md](SETUP.md). A five-language example workspace is
 | `mesh-mcp run [--standalone]` | MCP server on stdio (daemon-backed by default). Refuses to scan `/`, a drive root or your home directory when no config file is found. |
 | `mesh-mcp init --auto [--write-ide-config] [--force]` | Generate `.agents/mesh-mcp.toml` from the directory layout (an existing one is kept unless `--force`); optionally write Claude Code / Cursor / VS Code MCP entries and a managed MeshMCP routing section in `CLAUDE.md` / `AGENTS.md`. |
 | `mesh-mcp agent-guide` | Print the setup guide for an AI agent installing MeshMCP for you (Markdown). |
+| `mesh-mcp coverage [--min 0.90] [--json] [--limit N]` | Publish/consume-like sites found in the source vs sites the graph binds, per root, with the unbound ones as `path:line`. Exit code 2 below `--min`, 3 when nothing was measured. See SETUP.md, "Measuring event coverage". |
 | `mesh-mcp doctor [--fix] [--json]` | Diagnose configuration (including custom patterns), index health, socket, daemon version and the config it serves, cache and sandbox; `--fix` repairs what is safe to repair (never the audit log). |
-| `mesh-mcp graph [--format html\|mermaid\|json\|fingerprint] [--open]` | Render the full topology, or print a content fingerprint of the index. |
+| `mesh-mcp graph [--format html\|mermaid\|mermaid-full\|json\|fingerprint] [--open]` | Service map and event chains (html, mermaid), the full node dump (mermaid-full, json), or a content fingerprint of the index. |
 | `mesh-mcp stats [--since 7d\|24h\|all] [--session ID] [--db PATH] [--json]` | Local audit summary: calls per tool and per agent session, `isError` rate, p50/p95 latency per tool, cache hit rate, `meshd` restarts. `MESH_AUDIT_DB` moves the audit database. |
 | `mesh-mcp install-hooks` | Install the Git pre-commit hook. |
 
@@ -169,165 +270,72 @@ flowchart TD
 
 ---
 
-## Languages and what is extracted
+## Languages and libraries
 
-Verified against `crates/mesh-parsers/src/languages/` at the time of writing: this lists what the extractors recognise, not how accurate they are on your code. Depth per language, with what each one does not get: [docs/parser-support.md](docs/parser-support.md). "Declarations" means
-classes, interfaces, functions/methods and similar symbols usable by `smart_search`.
+Three tiers, decided by where work goes: **Priority** languages are the ones we keep deepening;
+**Existing, best effort** languages are kept as they are, with no further investment; **Formats**
+are contract and document sources. "Call facts" are what `trace_flow` needs to follow a call chain
+from a handler to a publish: `partial` means calls are recorded only through declared types, injected
+fields, imports and the enclosing class (calls on locals and parameters are dropped, there is no
+type checker); `no` means the language has none, so a chain can only fall back to the publishes of
+the same file, marked `heuristic`. "Measured" repeats results from the section above and from
+[docs/eda-support-matrix.md](docs/eda-support-matrix.md); "not measured" means exactly that. What
+the extractors recognise is not how accurate they are on your code. Depth, limits and examples per
+language: [docs/parser-support.md](docs/parser-support.md).
 
-| Language | Declarations | Imports (`find_dependents`) | gRPC | Events / messaging | HTTP endpoints |
-| :--- | :---: | :---: | :--- | :--- | :--- |
-| Java | yes | yes | `*ImplBase` servers, `@GrpcService`, `newBlockingStub/newStub/newFutureStub` clients | `@KafkaListener`, `KafkaTemplate` | Spring MVC / JAX-RS annotations |
-| Go | yes | yes | `Register*Server`, `New*Client` | kafka-go, sarama, confluent-kafka-go | chi / gin / echo-style route calls |
-| Python | yes | yes | `*Servicer` servers, `*_pb2_grpc.*Stub(...)` clients | confluent_kafka, aiokafka, Celery | Flask / FastAPI routes (path and method) |
-| TypeScript / JavaScript (`.ts`, `.mts`, `.cts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`; script blocks of `.vue`, `.svelte`, `.astro`) | yes; CommonJS `require` and dynamic `import()` count as imports, `tsconfig`/`jsconfig` `paths` and `package.json` `imports` aliases are resolved | yes | NestJS `@GrpcMethod`, `getService<...>()` and the method calls on the client it returns (`this.users.signUp(…)`), imported `new XClient(...)` (ts-proto, `@grpc/grpc-js`) | Rule table gated on the file's imports and on the client it built: Kafka family (kafkajs, node-rdkafka, ...), Redis (pub/sub, streams, list queues), NATS, MQTT, RabbitMQ, BullMQ / Bull, SQS / SNS, Kinesis, EventBridge, Google Pub/Sub, Pulsar, Azure Service Bus, STOMP, NestJS microservices (`@EventPattern`, `@MessagePattern`, `client.emit`) | Express, Fastify, Koa, Hono, Elysia, h3, restify, polka, itty-router, hapi; NestJS, routing-controllers, tsoa, inversify controllers; file-system routers (Next.js, Remix / React Router, SvelteKit, Nuxt / Nitro, Astro); tRPC procedures and GraphQL operations |
-| Rust | yes | yes | tonic service implementations (servers only) | rdkafka | axum `route`, actix-web attribute macros |
-| C++ | yes | yes (quoted `#include`) | servers deriving `::grpc::Service` | — | — |
-| Kotlin | yes | — | `@GrpcService` classes tagged; no clients | `@KafkaListener`, kafka-clients `subscribe`/`send` | Spring annotations |
-| C# | yes | — | — | Confluent.Kafka producers/consumers (string-literal topics) | ASP.NET attributes (`[HttpGet]`) |
-| Ruby, PHP, Swift, Scala | yes | — | — | — | Rails routes, Symfony / Laravel, Vapor, Akka HTTP (one idiom each) |
-| Protobuf | services, methods, messages | `import` | contract source of truth | — | — |
-| OpenAPI / AsyncAPI YAML | paths, channels | — | — | AsyncAPI channels | OpenAPI paths |
-| Spring `application*.yml` / `.properties` | properties (secrets masked) | — | — | used to resolve topic names | — |
-| Markdown | sections for `search_docs` | — | — | — | — |
+### Priority
 
-The language-specific facts and their known limits (routes assembled at runtime, mounts across
-files, template-only components) are recorded release by release in
-[CHANGELOG.md](CHANGELOG.md).
+| Language | Extracted (imports, gRPC, events, routes) | Call facts | Main libraries read by default | Measured |
+| :--- | :--- | :---: | :--- | :--- |
+| JavaScript, TypeScript (`.ts .tsx .js .jsx .mjs .cjs`, scripts of `.vue .svelte .astro`) | imports (tsconfig and `package.json` aliases resolved); gRPC NestJS `@GrpcMethod`, `getService` clients, ts-proto and `@grpc/grpc-js` clients; events; routes | partial | Kafka family (kafkajs, node-rdkafka), Redis, NATS, MQTT, RabbitMQ, BullMQ / Bull, SQS / SNS, Kinesis, EventBridge, Google Pub/Sub, Pulsar, Azure Service Bus, STOMP, NestJS microservices, CQRS, EventEmitter2 and schedules; Express, Fastify, Koa, Hono, NestJS and other controllers, Next.js, Remix, SvelteKit, Nuxt, Astro routers, tRPC, GraphQL | NestJS CQRS 37 of 43 sites; Twenty (NestJS, BullMQ) tool alone: 0 with zero configuration; immich 0 of 6 tasks |
+| Python | imports; gRPC servicers and `*_pb2_grpc` stubs; events; routes | partial | confluent_kafka, kafka-python, aiokafka, Celery (tasks, `delay`, canvas), Django signal receivers, pika, aio-pika, kombu, Redis, NATS, SQS / SNS, Google Pub/Sub; Flask and FastAPI routes | PostHog tool alone 0.75 to 1.0 on 5 of 6 directions, 0 on the sixth; paperless-ngx 0 of 6; baserow 1 of 5 zero configuration, 0 of 5 blind configuration |
+| Go | imports; gRPC `Register*Server` and `New*Client`; events; routes | partial | sarama, kafka-go, confluent-kafka-go, franz-go, RabbitMQ, NATS, Redis, SQS / SNS, Google Pub/Sub; chi, gin, echo style route calls | gRPC golden 1.0 / 1.0 on 27 hand-written edges (across languages); event recall for Go alone: not measured |
+| Java | imports; gRPC `*ImplBase`, `@GrpcService`, stubs; events; routes | partial | Spring Kafka and kafka-clients, Kafka Streams, RabbitMQ, JMS, SQS / SNS, Redis, NATS, Google Pub/Sub, Spring application events and `@Scheduled`, Axon, Spring Cloud Stream; Spring MVC and JAX-RS | Axon 237 of 237, Spring Cloud Stream 118 of 143, NATS (nats.java) 77 of 195, Eventuate Tram 0 of 52 (not read) |
+| Rust | imports; gRPC tonic servers only; events; routes | no | rdkafka; axum and actix-web | not measured |
+| C# | no imports; no gRPC; events; routes | no | Confluent.Kafka (string-literal topics), MassTransit, NServiceBus, Azure Service Bus, MediatR notifications; ASP.NET attributes | Squidex tool alone about 0; MediatR 21 of 59; in-house typed bus 0 of 37; Wolverine 0 of 14 |
 
-Conventions MeshMCP does not recognise (an in-house event bus, an outbox table, a publisher that
-takes its topic from a runtime registry) can be declared as regular expressions in
-`[[engines.contracts.patterns]]`; edges from such a pattern are `heuristic` unless the pattern
-sets `confidence = "exact"`. See [SETUP.md](SETUP.md#custom-contract-patterns).
+### Existing, best effort (no further investment)
 
----
+| Language | Extracted | Call facts | Main libraries read by default | Measured |
+| :--- | :--- | :---: | :--- | :--- |
+| Kotlin | declarations; no imports; `@GrpcService` classes tagged, no clients; events; routes | no | Spring Kafka, kafka-clients, Kafka Streams, Axon, Spring Cloud Stream; Spring annotations | Axon and Spring Cloud Stream rows are shared with Java; otherwise not measured |
+| Scala | declarations; one route idiom | no | Akka HTTP routes | not measured |
+| C++ | declarations; quoted `#include` as imports; gRPC servers | no | gRPC servers deriving `::grpc::Service` | not measured |
+| Ruby | declarations; one route idiom | no | Rails routes | not measured |
+| PHP | declarations; one route idiom | no | Symfony, Laravel routes | not measured |
+| Swift | declarations; one route idiom | no | Vapor routes | not measured |
 
-## Measured results
+### Formats
 
-Every figure below is copied from a dated section of [docs/quality.md](docs/quality.md) or from a
-file in the repository, with the platform it was measured on. Numbers from a developer
-workstation are single-machine measurements, not guarantees for your hardware.
+| Format | Extracted | Measured |
+| :--- | :--- | :--- |
+| Protobuf | services, methods, messages, imports; the source of truth for `analyze_grpc` and its wire-format check against a Git base | gRPC golden 1.0 / 1.0 on 27 hand-written edges in online-boutique and otel-demo |
+| YAML and properties (OpenAPI, AsyncAPI, Spring `application*.yml` and `.properties`) | OpenAPI paths, AsyncAPI channels, properties used to resolve topic names (secrets masked) | not measured |
+| Markdown | sections for `search_docs` | not measured |
 
-### Extraction correctness (gRPC service-to-service edges)
-
-**Scope first:** this is a regression gate on 27 gRPC edges in three open-source demo applications, not a
-measure of accuracy on your code. Only gRPC edges are scored; the callers of an RPC are found in
-whatever language they are written in (the `online-boutique` golden file includes a C# service), which
-is not the same as the C# extractor reading gRPC itself.
-
-Hand-written ground truth (`tests/golden/*.expected.yaml`, read from each project's source, never
-from MeshMCP output), scored by `scripts/golden/score.py` against pinned commits
-(`scripts/golden/repos.txt`).
-
-| Corpus | Golden edges | Precision | Recall |
-| :--- | ---: | ---: | ---: |
-| Google `online-boutique` | 14 | 100 % | 100 % |
-| OpenTelemetry `otel-demo` | 13 | 100 % | 100 % |
-| Google `bank-of-anthos` | 0 (no gRPC) | 100 % | 100 % (nothing fabricated) |
-
-Source: `docs/quality.md`, 2026-09-26, Plan 4 step 4.5 (release binary, before/after on the same
-corpus). Enforced on every pull request by `.github/workflows/golden.yml` on `ubuntu-latest`,
-which fails below 1.0/1.0 on all three corpora.
-
-**Scope of this claim:** only gRPC edges are scored, on three open-source demo applications (27
-edges in total). Kafka topic chains and HTTP routes have hand-written ground truth
-(`otel-demo`'s `orders` topic, `bank-of-anthos`'s 22 Flask routes) but no scorer yet.
-
-### Determinism
-
-Indexing the same content twice gives the same index: `scripts/determinism.sh` requires a single
-content fingerprint over 5 sequential and 8 concurrent runs per example workspace. It is a
-blocking CI job on `ubuntu-latest` and `macos-latest` (`.github/workflows/ci.yml`).
-
-### Performance budgets (synthetic 5,000-file workspace)
-
-The nightly job (`.github/workflows/nightly-bench.yml`, `ubuntu-latest`) generates a fixed-seed
-5,000-file workspace with 8 service roots (`scripts/bench/gen_synthetic.py`) and fails if
-`scripts/bench/scale_bench.py` exceeds `scripts/bench/budgets.json`. A second nightly job runs the
-50,000-file tiers (plain and contract mix, median of 3 cold runs, `scripts/bench/tier_bench.py`
-against `budgets-50k.json`); its figures are in `docs/quality.md`, step 4.3. The table below is
-the 5,000-file job:
-
-| Metric | Budget (`budgets.json`) | Measured at 6.0.0 (not re-measured since) |
-| :--- | ---: | ---: |
-| Boot to first `initialize` response | 3,000 ms | 0.30–0.31 s |
-| Peak RSS | 300 MB | 49 MB |
-| `smart_search` p50 / p95 | 300 / 800 ms | 2.2–2.4 / 3.7–7.8 ms |
-| Reload after a file edit, until searchable | 3,000 ms | 205–209 ms |
-
-Measured column: `docs/quality.md`, "Plan 3 closeout (2026-09-26, 6.0.0)", release build on the
-developer workstation, two runs outside the repository. The budgets were set at 4–5x the CI-runner medians
-(the workstation column is far below them). Larger-repository budgets: see [docs/quality.md](docs/quality.md).
-
-### Resource use and payload size
-
-| What | Before | After | Source (`docs/quality.md`) and platform |
-| :--- | ---: | ---: | :--- |
-| Idle `meshd` CPU, macOS, 3,000 files in 503 directories, 10 min | 4.21 % (2 s polling) | 0.000 % (FSEvents) | 2026-09-27, step 4.2, macOS, shared loaded machine |
-| `git checkout` rewriting 3,000 files while searching | 3 partial index generations served mid-checkout | 1 generation after the checkout, identical to a cold index | 2026-09-27, step 4.2 (`scripts/test_git_storm.sh`) |
-| Parser memory for a 1.5 MB OpenAPI spec | 42.92 MB (28.7x file size) | 3.36 MB (2.2x) | 2026-09-27, step 4.9, Apple M2 |
-| 30 KB YAML file with alias fan-out (process peak delta) | 1,847.70 MB | 3.00 MB | 2026-09-27, step 4.9, Apple M2 |
-| Parse cache, 5,000-file corpus | 1,070 B/entry, one machine-wide file, no eviction | 1,171 B/entry, one file per workspace, quota + LRU; warm boot 127–136 ms | 2026-09-26, step 4.4, developer workstation |
-| `analyze_impact` on the `polyglot-shop` fixture, median of 51 calls | — | 24.5–26.7 µs (test asserts < 100 ms) | 2026-09-27, step 4.6a, Apple M2 |
-| Heaviest default `smart_search` page on the golden corpora | 15,418 bytes | 8,424 bytes | 2026-09-27, steps 4.13 and 4.1 note, macOS arm64 |
-| Empty `smart_search` page, `bank-of-anthos` | 2,133 bytes | 248 bytes | 2026-09-27, step 4.1 note, macOS arm64 |
-
-### What is not measured yet
-
-- **Token or cost savings.** MeshMCP makes no quantified claim here. Bodies are stripped from
-  search results and pages are capped, but whether an agent ends up using fewer tokens on real
-  tasks is what the pilot's A/B protocol in [docs/pilot-scorecard.md](docs/pilot-scorecard.md)
-  will measure. That grid is empty until the pilot has run.
-- Accuracy of event (Kafka) and HTTP route extraction, and of `analyze_impact` beyond one hop,
-  against ground truth.
-- Behaviour on large real repositories (the scale corpora are synthetic), and a long-lived
-  `meshd` over weeks. The full list is in `docs/quality.md`, "What's NOT measured yet".
+An in-house convention (an event bus, an outbox table, a publisher that takes its topic from a
+registry) can be declared as a regular expression in `[[engines.contracts.patterns]]`; edges
+from such a pattern are `heuristic` unless the pattern sets `confidence = "exact"`
+([SETUP.md](SETUP.md#custom-contract-patterns)). Ready-made recipes are in
+`scripts/bench/eda/recipes/`. A site found never means "nobody else publishes this topic".
 
 ---
 
 ## Memory, large workspaces and git worktrees
 
-**Will RAM explode on a very large codebase (hundreds of repositories, several worktrees each)?**
-Short answer: there is no measurement at that size, so no figure is given for it, and one number from
-real code is a warning: a real TypeScript repository peaked at 2.76 GB for 18,208 indexed files. Do not
-point one workspace at hundreds of repositories without measuring a subset first, and do not give every
-worktree its own config: each config is its own daemon, its own in-memory index and its own disk cache.
-What is known:
+**Measured** (kubernetes, 30,526 files, one root): daemon RSS 350 to 380 MB for one view. On
+PostHog (about 3M lines of Python, in the agent benchmark above): peak RSS about 3.6 GB, index
+cache 662 MB, cold index 66 s. Do not extrapolate from one repository to another. Not measured: hundreds of roots in one workspace, many
+worktrees at once, a `meshd` left running for weeks. Do not point one workspace at hundreds of
+repositories without measuring a subset first, and do not give every worktree its own config:
+each config is its own daemon, its own in-memory index and its own disk cache. To get your own
+number, run `mesh-mcp doctor` (file counts, rejected files, daemon state).
 
 **What is held in memory.** Source files are read, parsed, reduced to facts (declarations, imports,
 contract edges, doc sections, properties) and the syntax tree is dropped
-([architecture](docs/architecture.md)). The resident state is that graph, not the code. The peak,
-though, is reached during the first parallel parse, not at rest
-(`docs/quality.md`, step 3.5: "dominated by the parallel parse phase and the resident graph").
-
-**Measured peaks** (`docs/quality.md`, Plan 4 step 4.3; Apple M2, 16 GB, macOS; peak memory footprint
-of the server over a cold boot, median of 3 runs; synthetic corpora are small uniform files):
-
-| Corpus | Files indexed | Peak footprint | Boot |
-| :--- | ---: | ---: | ---: |
-| synthetic, 8 roots | 5,000 | 39 MB | 0.3 s |
-| synthetic, 8 roots | 50,000 | 203 MB | 4.1 s |
-| synthetic with contracts (protos, gRPC, YAML, Markdown), 8 roots | 62,000 | 268 MB | 4.9 s |
-| synthetic, 8 roots | 200,000 | 641 MB | 19.0 s |
-| synthetic with contracts, 8 roots | 248,000 | 942 MB | 21.9 s |
-| `kubernetes` (one root, real) | 30,527 | 319 MB | 12.6 s |
-| `vscode` (one root, real) | 18,208 | **2,760 MB** | 13.7 s |
-
-Linux (GitHub runner, 50k files, provisional): 205 MB plain, 299 MB with contracts. The 49 MB
-peak RSS in the 5,000-file budget table above is a different metric and an older build (6.0.0) from the
-39 MB footprint here (macOS peak memory footprint, step 4.3 binary); the two are not comparable.
-
-What this shows, and what it does not:
-- Memory is **not a function of file count alone**. `vscode` peaks at 4x the 200,000-file synthetic
-  corpus with a tenth of the files. The likely driver is large TypeScript sources, but that is
-  recorded in `docs/quality.md` as **not measured**, an open finding. Do not extrapolate from the
-  synthetic rows to your code.
-- Boot time is also real-code dependent: about 5x the synthetic rate per file on `kubernetes`.
-  Until the first snapshot is installed, a tool call answers "still indexing".
-- Not measured: hundreds of roots in one workspace, many worktrees at once, a `meshd` left running
-  for weeks. The multi-root real workspace cited in the changelog has 16 roots and 3,565 files (7.1.9).
-- To get your own number, run `mesh-mcp doctor` (file counts, rejected files, daemon state) and,
-  for a peak, the harness against your checkout, read-only:
-  `scripts/bench/tier_bench.py --repo <path> --workdir /tmp/mesh-real` ([docs/benchmarks.md](docs/benchmarks.md)).
+([architecture](docs/architecture.md)). The resident state is that graph, not the code. The peak
+is reached during the first parallel parse, not at rest. Until the first snapshot is installed, a
+tool call answers "still indexing".
 
 **How worktrees behave** (from the code, not from a benchmark):
 - Inside a Git repository one `meshd` serves every worktree and config file of the repository
@@ -392,24 +400,28 @@ Details: [docs/architecture.md](docs/architecture.md) (jail, sandbox, audit) and
 
 ## Status and known limitations
 
-- **Version 8.0.0** on `main`. Single Rust workspace (`mesh-core`, `mesh-parsers`,
-  `mesh-server`, `mesh-daemon`); CI runs formatting, strict Clippy, and the test suite on Linux,
-  macOS and Windows, plus the determinism and golden-corpus gates.
-- **Ready for a pilot, not yet validated in production use.** The A/B pilot is the next
-  measurement.
-- Extraction is pattern-based per language and framework (table above). Code that reaches a
-  service through reflection, dependency-injection strings or generated code outside the
+- **Version 1.0.0.** Single Rust workspace (`mesh-core`, `mesh-parsers`, `mesh-server`,
+  `mesh-daemon`); pull-request CI runs formatting, strict Clippy, and the test suite on Linux, plus
+  the determinism and golden-corpus gates; macOS and Windows run weekly and never block a merge.
+- The measured limits are in "What we measured" and "When to use it" above; the open ones per
+  stack are in [docs/eda-known-limits.md](docs/eda-known-limits.md).
+- Extraction is pattern-based per language and framework. Code that reaches a service through
+  reflection, dependency-injection strings, a runtime registry or generated code outside the
   workspace is not linked. Edges carry a confidence (`exact`, `heuristic`, `ambiguous`) so the
-  agent can weigh them. A zero is worded as "not statically resolved in the indexed roots", never
-  as proof of absence: a topic name taken from a runtime registry, or a producer in a root that is
-  not indexed, is not seen.
-- Files over 384 KB (1.5 MB for `.proto`, protobuf-generated stubs and files named exactly `openapi`/`asyncapi` (`.yaml`/`.json`)), with a line over 1 KB, a null
-  byte in the first 4 KB, or nesting deeper than 64 are not parsed. They are listed by
-  `mesh-mcp doctor`, and rejected source files are named in the `smart_search` /
-  `find_dependents` results whose scope covers them.
+  reader can weigh them. A zero is worded as "not statically resolved in the indexed roots", never
+  as proof of absence.
+- Files over 384 KB (1.5 MB for `.proto`, protobuf-generated stubs and files named exactly
+  `openapi`/`asyncapi` (`.yaml`/`.json`)), with a line over 1 KB, a null byte in the first 4 KB, or
+  nesting deeper than 64 are not parsed. They are listed by `mesh-mcp doctor`, and rejected source
+  files are named in the `smart_search` / `find_dependents` results whose scope covers them.
 - File watching: one recursive FSEvents stream per root on macOS; per-directory watches on Linux
   and Windows, where very large trees can exhaust `inotify` watches (`doctor` checks the limit).
 - The network sandbox exists on Linux only (see above).
+
+### Versioning
+
+Version numbers restart at 1.0.0. Earlier releases (the 8.x line and before) and their tags were
+removed. If you installed 8.x, reinstall with `install.sh`, which takes the latest release.
 
 ---
 
@@ -419,19 +431,22 @@ Details: [docs/architecture.md](docs/architecture.md) (jail, sandbox, audit) and
 | :--- | :--- |
 | [SETUP.md](SETUP.md) | Installation and configuration walkthrough, config reference, troubleshooting. |
 | [docs/mcp-tools.md](docs/mcp-tools.md) | Tool schemas, output formats, error codes. |
-| [docs/parser-support.md](docs/parser-support.md) | What each language and file format contributes to the graph, by level, and where it stops. |
-| [docs/architecture/](docs/architecture/README.md) | Step-by-step architecture guide, no Rust required: problem, facts, graph, queries, processes, safety, Rust primer, code tour. |
+| [docs/parser-support.md](docs/parser-support.md) | What each language and file format contributes to the graph, by tier and level, and where it stops. |
+| [docs/eda-support-matrix.md](docs/eda-support-matrix.md) | Measured event extraction per stack, generated from the benchmark. |
+| [docs/eda-known-limits.md](docs/eda-known-limits.md) | What is not read and why, with an example per limit. |
+| [docs/architecture/](docs/architecture/README.md) | Step-by-step architecture guide, no Rust required. |
 | [docs/architecture.md](docs/architecture.md) | Architecture reference: snapshot model, indexing, parser guards, jail, daemon, cache, sandbox, audit. |
 | [docs/governance-rsah.md](docs/governance-rsah.md) | Stop rules, RSAH refusals, project skills, pre-commit hook. |
-| [docs/quality.md](docs/quality.md) | Every measurement, dated, with method and command. |
+| [docs/quality.md](docs/quality.md) | Measurements: method, results, limits, what is not measured. |
 | [docs/benchmarks.md](docs/benchmarks.md) | The measurement harnesses and how to run them. |
 | [docs/development.md](docs/development.md) | Building, testing, adding a language or a JS / TS framework, `doctor`, daemon config reload. |
 | [docs/agent-setup.md](docs/agent-setup.md) | Setup guide written for an AI agent installing MeshMCP (`mesh-mcp agent-guide`). |
-| [CHANGELOG.md](CHANGELOG.md) | Every release, with behaviour changes and known limits. |
-| [docs/pilot-scorecard.md](docs/pilot-scorecard.md) | A/B protocol for the pilot. |
+| [CHANGELOG.md](CHANGELOG.md) | Release notes. |
 
-Contributors: the architectural invariants a change must preserve are in [CLAUDE.md](CLAUDE.md)
-and [AGENT.md](AGENT.md); task-specific guides for coding agents are in
+## Contributing
+
+The architectural invariants a change must preserve are in [CLAUDE.md](CLAUDE.md) and
+[AGENT.md](AGENT.md); task-specific guides for coding agents are in
 [`.agents/skills/`](.agents/skills/README.md).
 
 ---

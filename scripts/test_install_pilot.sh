@@ -21,7 +21,7 @@ BIN_DIR="${MESH_BIN_DIR:-${CARGO_TARGET_DIR:-$REPO_ROOT/target}/release}"
 BIN_DIR="$(cd "$BIN_DIR" && pwd -P)"
 
 fail() {
-  echo "✖ test_install_pilot: $*" >&2
+  echo "[error] test_install_pilot: $*" >&2
   exit 1
 }
 
@@ -87,4 +87,4 @@ if (cd "$WS" && bash "$INSTALLER" --bin-dir "$BIN_DIR" </dev/null) >"$T/noyes.lo
 fi
 grep -q 'confirmation needed' "$T/noyes.log" || fail "unconfirmed run failed without explanation: $(cat "$T/noyes.log")"
 
-echo "✔ install_pilot.sh idempotent: $(wc -l <"$T/state1" | tr -d ' ') state lines identical across two runs"
+echo "[ok] install_pilot.sh idempotent: $(wc -l <"$T/state1" | tr -d ' ') state lines identical across two runs"

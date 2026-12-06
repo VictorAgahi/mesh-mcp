@@ -264,8 +264,6 @@ fn route_registrations_belong_to_the_declaration_that_makes_them() {
     assert_eq!(routes(&fi), r(&["GET /a"]));
 }
 
-// ---- review round 1 (PR #83) --------------------------------------------------------------
-
 #[test]
 fn chained_constructor_idioms_register_routes_even_with_other_apps_in_the_file() {
     let fi = index(

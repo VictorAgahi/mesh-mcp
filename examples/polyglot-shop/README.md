@@ -8,26 +8,26 @@ A small example workspace: three `.proto` contracts and five services in five la
                       │        (Protobuf Contracts)            │
                       └──────────────────┬─────────────────────┘
                                          │ Implements / CallsRpc
-                                         ▼
+                                         v
 ┌──────────────────────┐   gRPC Call    ┌──────────────────────┐
 │    order-gateway     │───────────────>│    payment-worker    │
 │ (TypeScript / NestJS)│                │         (Go)         │
 └──────────┬───────────┘                └──────────┬───────────┘
            │ Produces                              │ Produces
-           ▼                                       ▼
+           v                                       v
 ┌──────────────────────┐                ┌──────────────────────┐
 │ order-created-topic  │                │payment-settled-topic │
 └──────────┬───────────┘                └──────────┬───────────┘
            │                                       │
      ┌─────┴──────────────────┐                    │
      │ Consumes               │ Consumes           │ Consumes
-     ▼                        ▼                    ▼
+     v                        v                    v
 ┌──────────────────┐   ┌──────────────┐   ┌────────────────────┐
 │   billing-saga   │   │ notification │<──│ inventory-manager  │
 │(Java/Spring Boot)│   │  hub (Python)│   │       (Rust)       │
 └────────┬─────────┘   └──────────────┘   └─────────┬──────────┘
-         │ Produces           ▲                     │ Produces
-         ▼                    │ Consumes            ▼
+         │ Produces           ^                     │ Produces
+         v                    │ Consumes            v
 ┌────────────────────────┐    │           ┌────────────────────┐
 │invoice-generated-topic │    └───────────│stock-reserved-topic│
 └────────────────────────┘                └────────────────────┘

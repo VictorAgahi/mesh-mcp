@@ -1,6 +1,6 @@
 [Unit]
-Description=MeshMCP — Universal Polyglot Architecture Mesh & Contract Governance Server
-Documentation=https://github.com/causalmesh/mesh-mcp
+Description=MeshMCP — Polyglot Architecture Mesh & Contract Governance Server
+Documentation=https://github.com/VictorAgahi/mesh-mcp
 After=network.target
 
 [Service]

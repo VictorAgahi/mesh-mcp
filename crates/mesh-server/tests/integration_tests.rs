@@ -774,8 +774,8 @@ exact_phrase_boost = 60
 }
 
 #[tokio::test]
-async fn test_volontariapp_fixture_end_to_end_indexing() {
-    let fixture_dir = std::path::Path::new("examples/volontariapp-fixture");
+async fn test_shopapp_fixture_end_to_end_indexing() {
+    let fixture_dir = std::path::Path::new("examples/shopapp-fixture");
     if !fixture_dir.exists() {
         return;
     }
@@ -822,7 +822,7 @@ async fn test_volontariapp_fixture_end_to_end_indexing() {
     );
 
     // 3. Verify search_docs finds architectural documentation
-    let docs = snap.doc_index.search("Volontariapp Architecture", 3);
+    let docs = snap.doc_index.search("Shopapp Architecture", 3);
     assert!(!docs.is_empty(), "Docs in fixture should be indexed");
 }
 

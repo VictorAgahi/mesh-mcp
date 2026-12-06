@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 /// Per-command budget: every call runs on an agent's synchronous request path.
 pub(crate) const GIT_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Default base chain, in order (plan 4.6b). Never `HEAD~1`.
+/// Default base chain, in order. Never `HEAD~1`.
 const DEFAULT_BASE_CHAIN: [&str; 3] = ["origin/HEAD", "origin/main", "main"];
 
 /// Longest `base` accepted: a ref name or an expression like `main~3`, never a blob.

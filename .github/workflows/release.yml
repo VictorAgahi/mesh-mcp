@@ -103,6 +103,9 @@ jobs:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
           name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'Latest Release (Rolling)' }}
           prerelease: false
+          # Only a tagged release may be what `releases/latest` (install.sh) serves; the rolling
+          # build of main must never take the flag, whatever order the two runs finish in.
+          make_latest: ${{ startsWith(github.ref, 'refs/tags/') }}
           files: |
             ${{ matrix.archive_name }}
             ${{ matrix.archive_name }}.sha256

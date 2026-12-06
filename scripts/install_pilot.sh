@@ -29,13 +29,13 @@ PREFIX="${HOME}/.local/bin"
 ASSUME_YES=0
 
 die() {
-  echo "✖ ${PROG}: $*" >&2
+  echo "[error] ${PROG}: $*" >&2
   exit 1
 }
 info() { echo "${PROG}: $*" >&2; }
 
 on_err() {
-  echo "✖ ${PROG}: command failed (exit $1) at line $2: $3" >&2
+  echo "[error] ${PROG}: command failed (exit $1) at line $2: $3" >&2
 }
 trap 'on_err "$?" "$LINENO" "$BASH_COMMAND"' ERR
 
@@ -106,7 +106,7 @@ for b in mesh-mcp meshd; do
 done
 case ":${PATH}:" in
   *":${PREFIX}:"*) ;;
-  *) info "⚠ $PREFIX is not on your PATH; IDE configs call 'mesh-mcp' by name. Add: export PATH=\"$PREFIX:\$PATH\"" ;;
+  *) info "[warn] $PREFIX is not on your PATH; IDE configs call 'mesh-mcp' by name. Add: export PATH=\"$PREFIX:\$PATH\"" ;;
 esac
 MESH="$PREFIX/mesh-mcp"
 
@@ -174,4 +174,4 @@ if echo "$SUMMARY" | grep -q '^error'; then
   die "doctor reported errors (details above); 'mesh-mcp doctor --fix' repairs the fixable ones"
 fi
 rm -f "$DOCTOR_JSON" "$DOCTOR_LOG"
-info "✔ pilot install complete ($SRC_VERSION)"
+info "[ok] pilot install complete ($SRC_VERSION)"

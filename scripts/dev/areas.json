@@ -1,0 +1,183 @@
+{
+  "_doc": "path glob (** crosses directories, * does not) -> tests to run. A test is 'crate:target[:filter]' (target = test binary name, 'lib' or 'all') or 'cmd:<shell>'. A changed crates/X/tests/N.rs additionally runs X:N. The last entries are crate fallbacks.",
+  "areas": [
+    {
+      "name": "parsers-languages",
+      "playbook": "",
+      "globs": [
+        "crates/mesh-parsers/src/languages/**",
+        "crates/mesh-parsers/src/decapitate.rs",
+        "crates/mesh-parsers/src/markdown.rs",
+        "crates/mesh-parsers/src/guard.rs",
+        "crates/mesh-parsers/src/lib.rs"
+      ],
+      "tests": [
+        "mesh-parsers:all"
+      ]
+    },
+    {
+      "name": "indexer-crawler-watcher",
+      "playbook": "",
+      "globs": [
+        "crates/mesh-server/src/indexer.rs",
+        "crates/mesh-server/src/watcher.rs",
+        "crates/mesh-server/src/git.rs",
+        "crates/mesh-server/src/spawn_lock.rs",
+        "crates/mesh-core/src/crawler.rs",
+        "crates/mesh-core/src/watcher.rs",
+        "crates/mesh-core/src/watcher/**",
+        "crates/mesh-core/src/rescan.rs",
+        "crates/mesh-daemon/**",
+        "crates/mesh-core/src/root_guard.rs",
+        "crates/mesh-core/src/security.rs",
+        "crates/mesh-core/src/paths.rs",
+        "crates/mesh-core/src/vfs.rs"
+      ],
+      "tests": [
+        "mesh-core:lib:watcher",
+        "mesh-core:lib:crawler",
+        "mesh-server:determinism",
+        "mesh-server:shared_cache_worktrees",
+        "mesh-server:stdio_resilience",
+        "mesh-daemon:all",
+        "mesh-core:lib:root_guard",
+        "mesh-core:lib:security"
+      ]
+    },
+    {
+      "name": "contracts-graph-flow",
+      "playbook": "",
+      "globs": [
+        "crates/mesh-core/src/contracts/**",
+        "crates/mesh-parsers/src/graph.rs",
+        "crates/mesh-parsers/src/topology.rs",
+        "crates/mesh-parsers/src/flow_graph.rs",
+        "crates/mesh-parsers/src/flow_view.rs",
+        "crates/mesh-parsers/src/anomalies.rs",
+        "crates/mesh-parsers/src/asyncapi/**",
+        "crates/mesh-server/src/tools/trace_flow.rs",
+        "crates/mesh-server/src/tools/event_anomalies.rs",
+        "crates/mesh-server/src/tools/diff_mesh*.rs",
+        "crates/mesh-server/src/tools/export_asyncapi.rs"
+      ],
+      "tests": [
+        "mesh-core:lib:contracts",
+        "mesh-parsers:lib",
+        "mesh-server:trace_flow",
+        "mesh-server:unresolved_flow",
+        "mesh-server:event_anomalies",
+        "mesh-server:flow_graph",
+        "mesh-server:flow_view",
+        "mesh-server:asyncapi_export",
+        "mesh-server:impact_matrix",
+        "mesh-server:impact_row_brokers"
+      ]
+    },
+    {
+      "name": "mcp-tools-output",
+      "playbook": "",
+      "globs": [
+        "crates/mesh-server/src/tools/**",
+        "crates/mesh-server/src/cli/**",
+        "crates/mesh-server/src/main.rs",
+        "crates/mesh-server/src/lib.rs",
+        "crates/mesh-server/src/protocol.rs",
+        "crates/mesh-server/src/framing.rs",
+        "crates/mesh-server/src/hello.rs",
+        "crates/mesh-core/src/docs.rs",
+        "crates/mesh-core/src/health.rs",
+        "crates/mesh-core/src/audit.rs",
+        "crates/mesh-core/src/governance.rs",
+        "crates/mesh-core/src/identity.rs",
+        "crates/mesh-core/src/socket.rs"
+      ],
+      "tests": [
+        "mesh-core:lib:audit",
+        "mesh-server:integration_tests",
+        "mesh-server:find_dependents_package",
+        "mesh-server:http_routes",
+        "mesh-server:doctor_repairable_health",
+        "mesh-server:payload_types",
+        "mesh-server:stdio_resilience"
+      ]
+    },
+    {
+      "name": "config-reload-cache",
+      "playbook": "",
+      "globs": [
+        "crates/mesh-core/src/config.rs",
+        "crates/mesh-core/src/config_values.rs",
+        "crates/mesh-core/src/index_cache.rs",
+        "crates/mesh-core/src/properties.rs",
+        "crates/mesh-core/src/member_consts.rs",
+        "crates/mesh-core/src/yaml_stream.rs",
+        "crates/mesh-core/src/routes.rs",
+        "crates/mesh-core/src/state.rs",
+        "crates/mesh-core/src/types.rs",
+        "crates/mesh-core/src/config_watch.rs",
+        "crates/mesh-core/src/reload_kind.rs",
+        "crates/mesh-core/src/search_cache.rs"
+      ],
+      "tests": [
+        "mesh-core:lib",
+        "mesh-server:config_secrets",
+        "mesh-server:index_cache_quota",
+        "mesh-server:shared_cache_worktrees",
+        "mesh-server:broker_keys"
+      ]
+    },
+    {
+      "name": "golden-scorer",
+      "playbook": "",
+      "globs": [
+        "scripts/golden/**"
+      ],
+      "tests": [
+        "cmd:python3 -I scripts/golden/test_score_events.py"
+      ]
+    },
+    {
+      "name": "agent-ab",
+      "playbook": "",
+      "globs": [
+        "scripts/bench/agent-ab/**"
+      ],
+      "tests": [
+        "cmd:python3 -I scripts/bench/agent-ab/test_run.py"
+      ]
+    },
+    {
+      "name": "fallback-core",
+      "playbook": "",
+      "globs": [
+        "crates/mesh-core/**"
+      ],
+      "tests": [
+        "mesh-core:lib"
+      ],
+      "fallback": true
+    },
+    {
+      "name": "fallback-parsers",
+      "playbook": "",
+      "globs": [
+        "crates/mesh-parsers/**"
+      ],
+      "tests": [
+        "mesh-parsers:all"
+      ],
+      "fallback": true
+    },
+    {
+      "name": "fallback-server",
+      "playbook": "",
+      "globs": [
+        "crates/mesh-server/**"
+      ],
+      "tests": [
+        "mesh-server:lib"
+      ],
+      "fallback": true
+    }
+  ]
+}

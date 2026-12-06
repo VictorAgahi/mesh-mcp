@@ -137,8 +137,8 @@ enforce_git_hooks = true
 cryptographic_audit_trail = true
 
 [engines.policy.stop_rules]
-"proto-registry" = "🛑 STOP CASCADE CI : proto-registry génère les stubs TS/Go/Java. Ne touche pas aux microservices !"
-"k8s-infrastructure" = "🛑 STOP INFRASTRUCTURE : Modification des manifests K8s sous revue DevOps obligatoire !"
+"proto-registry" = "STOP CASCADE CI: proto-registry generates the TS/Go/Java stubs. Do not touch the microservices!"
+"k8s-infrastructure" = "STOP INFRASTRUCTURE: changes to K8s manifests require DevOps review!"
 
 # ------------------------------------------------------------------------------
 # Project skills: hand the agent your playbook before it proposes a change.

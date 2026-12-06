@@ -1,18 +1,37 @@
+mod axon;
+mod call_support;
 pub mod cpp;
+mod cs_brokers;
 pub mod csharp;
 pub mod go;
+mod go_brokers;
+mod go_calls;
+mod inproc_java;
 pub mod java;
+mod java_calls;
+mod java_topics;
 mod js_frameworks;
+mod jvm_brokers;
 pub mod kotlin;
+mod kstreams;
+mod payload;
 pub mod php;
 pub mod proto;
+mod py_brokers;
+mod py_calls;
+mod py_celery;
+mod py_signals;
+mod py_views;
 pub mod python;
 pub mod ruby;
 pub mod rust_lang;
 pub mod scala;
+mod scs;
 mod sfc;
 mod spec_shape;
+pub mod sql;
 pub mod swift;
+mod ts_calls;
 pub mod ts_config;
 pub mod typescript;
 
@@ -20,12 +39,14 @@ pub use ts_config::TsAliasIndex;
 
 use crate::decapitate::LanguageKind;
 use crate::guard::{AstGuard, ParseOutcome};
+use mesh_core::config::alternative_selects;
 use mesh_core::{
-    CompactStr, ContractGraph, ContractNode, ContractsConfig, CustomPatternConfig, FilePath,
-    NodeKind, PatternKind, RepoId,
+    ArgGate, Broker, CallFacts, CompactStr, ConfigValues, ContractGraph, ContractNode,
+    ContractsConfig, CustomPatternConfig, FilePath, MemberResolution, MemberTable, NodeKind,
+    PatternKind, RepoId,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -59,6 +80,19 @@ pub struct ExtractConfig {
     /// `tsconfig.json` / `jsconfig.json` `paths` and `package.json` `imports`
     /// aliases of the workspace; disabled (rewrites nothing) by default.
     pub ts_aliases: TsAliasIndex,
+    /// `[[engines.contracts.producer_calls]]`: helpers whose calls name a topic or a queue.
+    /// Part of the parse-cache fingerprint (the `Debug` form of this struct).
+    pub producer_calls: Vec<mesh_core::ProducerCallConfig>,
+    /// `[engines.contracts] placeholder_defaults` (9.0 T23): the one rule for the default of a
+    /// `${KEY:default}` topic. Part of the parse-cache fingerprint like the rest of this struct.
+    pub placeholder_defaults: mesh_core::PlaceholderDefaults,
+    /// Receiver names of `[[engines.calls.dispatch]]` rules (9.0 T93): the only locals and
+    /// parameters a Python call extractor records a call on. Empty: extraction is unchanged.
+    pub call_receivers: Vec<String>,
+    /// (callee glob, 1-based position) of the argument-form `[[engines.calls.dispatch]]` rules
+    /// (9.0 T95): the only call sites a Python or TypeScript call extractor reads an argument for.
+    /// Empty: extraction is unchanged.
+    pub call_arg_callees: Vec<(String, usize)>,
 }
 
 impl Default for ExtractConfig {
@@ -71,6 +105,10 @@ impl Default for ExtractConfig {
             asyncapi_spec_files: Vec::new(),
             infer_string_topics: true,
             ts_aliases: TsAliasIndex::default(),
+            producer_calls: Vec::new(),
+            placeholder_defaults: mesh_core::PlaceholderDefaults::Strip,
+            call_receivers: Vec::new(),
+            call_arg_callees: Vec::new(),
         }
     }
 }
@@ -118,6 +156,15 @@ impl ExtractConfig {
             asyncapi_spec_files,
             infer_string_topics,
             ts_aliases: default.ts_aliases,
+            producer_calls: contracts
+                .producer_calls
+                .iter()
+                .take(mesh_core::MAX_PRODUCER_CALLS)
+                .cloned()
+                .collect(),
+            placeholder_defaults: contracts.placeholder_defaults,
+            call_receivers: Vec::new(),
+            call_arg_callees: Vec::new(),
         }
     }
 
@@ -148,7 +195,7 @@ impl ExtractConfig {
 }
 
 /// Matches `path_str` (already lowercased) against a configured spec-file
-/// pattern by suffix or substring, mirroring `CompiledPattern::matches_path`.
+/// pattern by suffix or substring (its own rule, not the `file_pattern` one).
 fn spec_file_matches(path_str: &str, pattern: &str) -> bool {
     let clean = mesh_core::strip_workspace_root_prefix(pattern);
     let needle = clean
@@ -165,7 +212,7 @@ fn spec_file_matches(path_str: &str, pattern: &str) -> bool {
 /// (`ContractGraph` is `&mut` and single-writer). `apply` assigns real `NodeId`s
 /// by inserting into the graph sequentially.
 ///
-/// `Serialize`/`Deserialize`: this is exactly the unit `PersistentIndexCache` (P2 step 3.2)
+/// `Serialize`/`Deserialize`: this is exactly the unit `PersistentIndexCache`
 /// persists per content hash — pre-`NodeId`-numbering, so a cache hit skips tree-sitter
 /// entirely without touching global node numbering (see `mesh_core::index_cache`'s module
 /// doc).
@@ -185,6 +232,19 @@ pub struct FileIndex {
     /// reported `heuristic`, not `exact`.
     #[serde(default)]
     pub heuristic_topic_nodes: Vec<usize>,
+    /// (index into `producers`, broker): the producers whose broker is statically known (9.0,
+    /// ticket T7). A producer with no entry has an unknown broker and joins every broker's
+    /// channel of its topic (`mesh_core::Broker`). Indices past the end are ignored.
+    #[serde(default)]
+    pub producer_brokers: Vec<(usize, Broker)>,
+    /// Same for `consumers`.
+    #[serde(default)]
+    pub consumer_brokers: Vec<(usize, Broker)>,
+    /// (local node index, broker): the nodes that are themselves a broker interaction (a
+    /// TypeScript call site named after its topic). Display only: a query for one broker's
+    /// channel leaves the topic rows of another broker out.
+    #[serde(default)]
+    pub node_brokers: Vec<(usize, Broker)>,
     /// Set when this file's tree-sitter parse itself failed or exceeded its budget
     /// (`AstGuard::ParseOutcome::ParseFailed`) — as opposed to `nodes` legitimately
     /// being empty (a blank file, one with no top-level declarations, ...). Callers
@@ -193,6 +253,114 @@ pub struct FileIndex {
     /// and on an incremental reload keeps its last known-good facts and retries on the
     /// next change, rather than wiping them (idempotence invariant I6).
     pub parse_failed: bool,
+    /// Call facts (9.0 calls layer): callables, call sites, injections, imports and
+    /// type heritage, language-agnostic (`mesh_core::CallFacts`). Empty for a
+    /// language without a call extractor.
+    #[serde(default)]
+    pub calls: CallFacts,
+    /// A Java, Go or Python file that carries no call facts because of its path (test code,
+    /// generated code, a `testing/`, `fixtures/` or `gen/` directory): counted in
+    /// `IndexHealth`, so a chain through such a file is not silently absent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub calls_skipped_path: bool,
+    /// SQL outbox inserts and `pg_notify` calls of this file whose key is not a static literal
+    /// (no event is registered for them): counted in `IndexHealth::sql_sites_unresolved`.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub sql_unresolved: u32,
+    /// A SQL scan cap (tokens, sites, `VALUES` rows, literals) dropped events of this file:
+    /// counted in `IndexHealth::files_sql_capped`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sql_capped: bool,
+    /// The per-file cap on in-process bus sites and schedules (`MAX_INPROC_SITES_PER_FILE`) cut
+    /// events of this file: counted in `IndexHealth::files_inproc_capped`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inproc_capped: bool,
+    /// The per-file cap on string constants (`MAX_CONST_RECORDS_PER_FILE`) dropped members of
+    /// this file: counted in `IndexHealth::files_const_capped`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub const_capped: bool,
+    /// The value imports of enum-like names of this file (`import { JobQueue as Q } from ...`):
+    /// what binds an `Enum.MEMBER` topic to the file that declares the enum (9.0 T14).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_imports: Vec<mesh_core::ImportBinding>,
+    /// The producers and consumers whose topic is an enum member reference (`JobQueue.EMAIL`),
+    /// resolved against the workspace's string constants when the file is folded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_sites: Vec<MemberSite>,
+    /// Names the calls of a declared producer helper stated that could not be read (a
+    /// parameter, a lookup table, a refused value): counted in
+    /// `IndexHealth::declared_call_sites_unread`, never an absence claim.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub declared_unread: u32,
+    /// Producer and consumer sites whose topic literal looked like a credential
+    /// (`member_consts::literal_is_credential`) and was not registered: counted in
+    /// `IndexHealth::credential_topics_refused`, never an absence claim.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub credential_topics_refused: u32,
+    /// Spring Cloud Stream binding sites (9.0 T28): turned into producers and consumers by
+    /// [`Self::link_scs`], which needs the module's configuration.
+    #[serde(default, skip_serializing_if = "mesh_core::ScsSource::is_empty")]
+    pub scs: mesh_core::ScsSource,
+    /// MediatR sites waiting on their C# project (9.0 T29): registered by
+    /// [`Self::link_mediatr`].
+    #[serde(default, skip_serializing_if = "mesh_core::MediatrSource::is_empty")]
+    pub mediatr: mesh_core::MediatrSource,
+    /// The Celery apps this Python file defines, and its sites waiting on an imported one
+    /// (9.0 T33): registered by [`Self::link_celery`].
+    #[serde(default, skip_serializing_if = "mesh_core::CelerySource::is_empty")]
+    pub celery: mesh_core::CelerySource,
+    /// The per-file cap on declared producer calls cut sites of this file: counted in
+    /// `IndexHealth::files_declared_capped`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub declared_capped: bool,
+    /// The per-file cap on JVM broker sites (`MAX_JVM_BROKER_SITES_PER_FILE`: RabbitMQ, JMS,
+    /// SQS / SNS, Redis, NATS, Pub/Sub in Java, and Kafka Streams sources and sinks in Java and
+    /// Kotlin) cut sites or declarations of this file, or the Java dead-letter destination search of
+    /// a method hit its node cap: counted in
+    /// `IndexHealth::files_jvm_brokers_capped`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub jvm_brokers_capped: bool,
+    /// The per-file cap on Python broker sites (`MAX_PY_BROKER_SITES_PER_FILE`: RabbitMQ, Redis,
+    /// NATS, SQS / SNS, Pub/Sub in Python) cut sites of this file: counted in
+    /// `IndexHealth::files_py_brokers_capped`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub py_brokers_capped: bool,
+    /// The per-file cap on Go broker sites (`MAX_GO_BROKER_SITES_PER_FILE`: RabbitMQ, NATS, Redis,
+    /// SQS / SNS, Pub/Sub in Go) cut sites of this file: counted in
+    /// `IndexHealth::files_go_brokers_capped`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub go_brokers_capped: bool,
+    /// The per-file cap on C# broker sites (`MAX_CS_BROKER_SITES_PER_FILE`: MassTransit,
+    /// NServiceBus, Azure Service Bus in C#) cut sites of this file: counted in
+    /// `IndexHealth::files_cs_brokers_capped`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cs_brokers_capped: bool,
+    /// Payload facts (9.0 T11): the payload type each producer / consumer site uses where it is
+    /// statically visible, and the fields of the types this file declares (TypeScript /
+    /// JavaScript and Java). Names, declared types and lines only, never a value.
+    #[serde(default, skip_serializing_if = "mesh_core::PayloadFacts::is_empty")]
+    pub payload: mesh_core::PayloadFacts,
+}
+
+/// A producer or consumer whose topic is an enum member reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberSite {
+    /// `producers` (true) or `consumers` (false).
+    pub producer: bool,
+    /// Index into that vector.
+    pub pair: u32,
+    /// The site's own node, renamed to the resolved value.
+    pub node: Option<u32>,
+    /// A built-in queue site (BullMQ / Bull / bee-queue): resolved by value. Otherwise a custom
+    /// pattern's capture, which joins a queue only when it binds to a queue declaration.
+    pub queue: bool,
+}
+
+/// The prefix of the import records the TypeScript extractor passes through `rpc_calls`.
+pub(crate) const IMPORT_RECORD_PREFIX: char = '%';
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
 }
 
 impl FileIndex {
@@ -207,6 +375,30 @@ impl FileIndex {
         self.nodes.extend(other.nodes);
         self.dependencies
             .extend(other.dependencies.into_iter().map(|(i, t)| (i + offset, t)));
+        let (produced, consumed) = (self.producers.len(), self.consumers.len());
+        self.member_sites
+            .extend(other.member_sites.into_iter().map(|mut m| {
+                m.pair += if m.producer { produced } else { consumed } as u32;
+                m.node = m.node.map(|n| n + offset as u32);
+                m
+            }));
+        for import in other.member_imports {
+            if !self.member_imports.contains(&import) {
+                self.member_imports.push(import);
+            }
+        }
+        self.producer_brokers.extend(
+            other
+                .producer_brokers
+                .into_iter()
+                .map(|(i, b)| (i + produced, b)),
+        );
+        self.consumer_brokers.extend(
+            other
+                .consumer_brokers
+                .into_iter()
+                .map(|(i, b)| (i + consumed, b)),
+        );
         self.producers
             .extend(other.producers.into_iter().map(|(i, t)| (i + offset, t)));
         self.consumers
@@ -215,20 +407,555 @@ impl FileIndex {
             .extend(other.rpc_calls.into_iter().map(|(i, t)| (i + offset, t)));
         self.heuristic_topic_nodes
             .extend(other.heuristic_topic_nodes.into_iter().map(|i| i + offset));
+        self.node_brokers
+            .extend(other.node_brokers.into_iter().map(|(i, b)| (i + offset, b)));
         self.parse_failed |= other.parse_failed;
+        self.calls.merge(other.calls);
+        self.calls_skipped_path |= other.calls_skipped_path;
+        self.sql_unresolved = self.sql_unresolved.saturating_add(other.sql_unresolved);
+        self.sql_capped |= other.sql_capped;
+        self.inproc_capped |= other.inproc_capped;
+        self.const_capped |= other.const_capped;
+        self.declared_unread += other.declared_unread;
+        self.credential_topics_refused += other.credential_topics_refused;
+        self.declared_capped |= other.declared_capped;
+        self.jvm_brokers_capped |= other.jvm_brokers_capped;
+        self.py_brokers_capped |= other.py_brokers_capped;
+        self.go_brokers_capped |= other.go_brokers_capped;
+        self.cs_brokers_capped |= other.cs_brokers_capped;
+        self.payload.merge(other.payload);
+        if !other.scs.is_empty() {
+            self.scs.repo_id = other.scs.repo_id;
+            self.scs.sites.extend(other.scs.sites);
+            self.scs.unresolved += other.scs.unresolved;
+            self.scs.beans_unread += other.scs.beans_unread;
+            self.scs.dropped += other.scs.dropped;
+        }
+        if !other.mediatr.is_empty() {
+            self.mediatr.repo_id = other.mediatr.repo_id;
+            self.mediatr.global_using |= other.mediatr.global_using;
+            self.mediatr.handler |= other.mediatr.handler;
+            self.mediatr
+                .sites
+                .extend(other.mediatr.sites.into_iter().map(|mut s| {
+                    s.owner = s.owner.map(|o| o + offset as u32);
+                    s
+                }));
+        }
+        if !other.celery.is_empty() {
+            self.celery.repo_id = other.celery.repo_id;
+            self.celery.apps.extend(other.celery.apps);
+            self.celery
+                .sites
+                .extend(other.celery.sites.into_iter().map(|mut s| {
+                    s.node += offset as u32;
+                    s
+                }));
+        }
     }
 
-    /// Inserts the extracted nodes and relations into `graph`.
-    pub fn apply(self, graph: &mut ContractGraph) {
-        let ids: Vec<_> = self.nodes.into_iter().map(|n| graph.add_node(n)).collect();
+    /// Registers the waiting Celery sites whose imported app the workspace defines: the task
+    /// becomes a queue consumer, a `.delay()` on it a producer. The sites are consumed: a second
+    /// call adds nothing.
+    pub fn link_celery(&mut self, table: &mesh_core::CeleryTable, path: &std::path::Path) {
+        for site in std::mem::take(&mut self.celery.sites) {
+            if !table.defines(path, &site.module, &site.app) {
+                continue;
+            }
+            let at = site.node as usize;
+            let Some(node) = self.nodes.get_mut(at) else {
+                continue;
+            };
+            if site.producer {
+                let at = if site.line == 0 {
+                    at
+                } else {
+                    // The call's own node, as for a producer whose app is in the file.
+                    let call =
+                        python::call_site_node(node, site.topic.clone(), site.line as usize, true);
+                    self.nodes.push(call);
+                    self.nodes.len() - 1
+                };
+                // A send on the enclosing node (line 0) names no site of its own: no route.
+                if let (Some(queue), true) = (&site.queue, site.line != 0) {
+                    self.rpc_calls
+                        .push((at, python::queue_record(queue, &site.topic)));
+                }
+                self.producers.push((at, site.topic));
+            } else {
+                node.kind = NodeKind::Queue;
+                if let Some(record) = python::declared_name_record(&node.name, &site.topic) {
+                    self.rpc_calls.push((at, record));
+                }
+                if let Some(queue) = &site.queue {
+                    self.rpc_calls
+                        .push((at, python::queue_record(queue, &site.topic)));
+                }
+                self.consumers.push((at, site.topic));
+            }
+        }
+    }
+
+    /// Every link that needs the other files of the workspace. The indexer's fold and the
+    /// `diff_mesh` base comparison both go through here, so neither can miss one.
+    pub fn link_workspace(&mut self, snapshot: &mesh_core::MeshSnapshot, path: &std::path::Path) {
+        self.link_scs(&snapshot.scs_table, path);
+        self.link_mediatr(&snapshot.mediatr_table, path);
+        self.link_celery(&snapshot.celery_table, path);
+    }
+
+    /// Registers the waiting MediatR sites the project of `path` binds: a MediatR name needs
+    /// its global using, the `AddDomainEvent` convention a project that uses MediatR. The sites
+    /// are consumed: a second call adds nothing.
+    pub fn link_mediatr(&mut self, table: &mesh_core::MediatrTable, path: &std::path::Path) {
+        let sites = std::mem::take(&mut self.mediatr.sites);
+        if sites.is_empty() {
+            return;
+        }
+        let project = table.project_of(path);
+        let file_path: mesh_core::FilePath = std::sync::Arc::from(path);
+        let repo_id = self.mediatr.repo_id;
+        for site in sites {
+            let bound = if site.convention {
+                project.uses || table.handler_fallback(repo_id)
+            } else {
+                project.global_using
+            };
+            if bound {
+                self.push_mediatr(&site, &file_path, repo_id);
+            }
+        }
+    }
+
+    /// One MediatR site, an in-process channel named by the event class.
+    pub(crate) fn push_mediatr(
+        &mut self,
+        site: &mesh_core::MediatrSite,
+        file_path: &mesh_core::FilePath,
+        repo_id: mesh_core::RepoId,
+    ) {
+        if !site.producer {
+            let Some(owner) = site.owner.map(|o| o as usize) else {
+                return;
+            };
+            self.consumer_brokers
+                .push((self.consumers.len(), Broker::InProc));
+            self.consumers.push((owner, site.event.clone()));
+            return;
+        }
+        let package = match self.nodes.first() {
+            Some(node) => node.package.clone(),
+            None => mesh_core::detect_service_package(file_path, None),
+        };
+        let signature = if site.convention {
+            "mediatr AddDomainEvent (project convention)"
+        } else {
+            "mediatr Publish"
+        };
+        let index = self.nodes.len();
+        self.nodes.push(ContractNode {
+            id: 0,
+            name: site.event.clone(),
+            kind: NodeKind::EventStream,
+            file_path: file_path.clone(),
+            line_start: site.line as usize,
+            line_end: site.line_end as usize,
+            package,
+            repo_id,
+            signature: Some(CompactStr::new(signature)),
+            docstring: None,
+        });
+        self.node_brokers.push((index, Broker::InProc));
+        self.producer_brokers
+            .push((self.producers.len(), Broker::InProc));
+        self.producers.push((index, site.event.clone()));
+        if site.convention {
+            self.heuristic_topic_nodes.push(index);
+        }
+    }
+
+    /// Registers the producers and consumers this file's Spring Cloud Stream sites stand for
+    /// in the module of `path`. The sites are consumed: a second call adds nothing.
+    pub fn link_scs(&mut self, table: &mesh_core::ScsTable, path: &std::path::Path) {
+        let sites = std::mem::take(&mut self.scs.sites);
+        let links = table.resolve(path, &sites);
+        if links.is_empty() {
+            return;
+        }
+        let file_path: mesh_core::FilePath = std::sync::Arc::from(path);
+        let package = match self.nodes.first() {
+            Some(node) => node.package.clone(),
+            None => mesh_core::detect_service_package(path, None),
+        };
+        for link in links {
+            let Some(site) = sites.get(link.site) else {
+                continue;
+            };
+            let topic = CompactStr::new(&link.topic);
+            let index = self.nodes.len();
+            self.nodes.push(ContractNode {
+                id: 0,
+                name: topic.clone(),
+                kind: NodeKind::EventStream,
+                file_path: file_path.clone(),
+                line_start: site.line as usize,
+                line_end: site.line_end as usize,
+                package: package.clone(),
+                repo_id: self.scs.repo_id,
+                signature: Some(CompactStr::new(format!("scs binding {}", link.binding))),
+                docstring: None,
+            });
+            let (pairs, brokers) = if link.producer {
+                (&mut self.producers, &mut self.producer_brokers)
+            } else {
+                (&mut self.consumers, &mut self.consumer_brokers)
+            };
+            if let Some(broker) = link.broker {
+                brokers.push((pairs.len(), broker));
+                self.node_brokers.push((index, broker));
+            }
+            pairs.push((index, topic));
+            if link.heuristic {
+                self.heuristic_topic_nodes.push(index);
+            }
+        }
+    }
+
+    /// Inserts the extracted nodes and relations into `graph`. A `${key}` topic is resolved
+    /// against nothing, and every placeholder default is stripped (the `strip` rule).
+    pub fn apply(mut self, graph: &mut ContractGraph) {
+        self.apply_placeholder_policy(mesh_core::PlaceholderDefaults::Strip);
+        self.apply_with(graph, &ConfigValues::default(), &MemberTable::default());
+    }
+
+    /// [`Self::apply_placeholder_policy`] with the `keep` rule: the safety net of
+    /// [`Self::apply_with`] for an index built by hand or read from an older cache.
+    pub fn mask_placeholder_defaults(&mut self) {
+        self.apply_placeholder_policy(mesh_core::PlaceholderDefaults::Keep);
+    }
+
+    /// The one rule for the default of a `${KEY:default}` (9.0 T23), applied to the topics, node
+    /// names, signatures and payload-site topics of this file: `Strip` removes every default
+    /// (`${k:orders}` -> `${k}`), `Keep` only a default that is no name or whose key is a
+    /// credential's (`@KafkaListener(topics = "${k:postgres://u:pw@h/x}")` becomes `${k}`). A
+    /// credential written as a default must reach neither the graph, a tool answer nor the
+    /// parse cache.
+    pub fn apply_placeholder_policy(&mut self, policy: mesh_core::PlaceholderDefaults) {
+        let masked = |s: &str| {
+            (s.contains("${"))
+                .then(|| {
+                    mesh_core::config_values::apply_placeholder_defaults(s, policy).into_owned()
+                })
+                .filter(|m| m != s)
+        };
+        for (_, topic) in self.producers.iter_mut().chain(self.consumers.iter_mut()) {
+            if let Some(m) = masked(topic) {
+                *topic = CompactStr::new(m);
+            }
+        }
+        for site in &mut self.celery.sites {
+            if let Some(m) = masked(&site.topic) {
+                site.topic = CompactStr::new(m);
+            }
+        }
+        for node in &mut self.nodes {
+            if let Some(m) = masked(&node.name) {
+                node.name = CompactStr::new(m);
+            }
+            if let Some(sig) = node.signature.as_deref().and_then(masked) {
+                node.signature = Some(CompactStr::new(sig));
+            }
+        }
+        // The literal topic argument of a payload site (9.0 T11): its defaults stripped, and
+        // dropped when it still is not a printable name (it only tells two sites of one node
+        // apart, so nothing is lost but that hint).
+        for site in &mut self.payload.sites {
+            let Some(topic) = site.topic.as_deref() else {
+                continue;
+            };
+            // Every default is stripped (not only the non-name ones): the hint needs the key only.
+            let topic = mesh_core::config_values::strip_placeholder_defaults(topic).into_owned();
+            let probe: String = topic
+                .chars()
+                .filter(|c| !matches!(c, '$' | '{' | '}'))
+                .collect();
+            site.topic = (probe.is_empty() || mesh_core::member_consts::name_is_printable(&probe))
+                .then(|| CompactStr::new(topic));
+        }
+        self.refuse_credential_topics();
+    }
+
+    /// The one gate every producer and consumer topic of every reader passes (9.0 T31): a
+    /// literal that looks like a credential is dropped from `producers` / `consumers` and
+    /// counted, and a node named after it shows the redaction marker, so it reaches neither the
+    /// graph, an answer nor the parse cache. Idempotent. Node signatures and docstrings are
+    /// source text and are not rewritten.
+    pub(crate) fn refuse_credential_topics(&mut self) {
+        use mesh_core::member_consts::literal_is_credential;
+        let mut refused: Vec<CompactStr> = Vec::new();
+        // A waiting Celery site is a topic too: refused here, before the parse cache.
+        let waiting = self.celery.sites.len();
+        self.celery.sites.retain(|site| {
+            let keep = !literal_is_credential(&site.topic);
+            if !keep {
+                refused.push(site.topic.clone());
+            }
+            keep
+        });
+        self.credential_topics_refused += (waiting - self.celery.sites.len()) as u32;
+        for producer in [true, false] {
+            let (pairs, brokers) = if producer {
+                (&mut self.producers, &mut self.producer_brokers)
+            } else {
+                (&mut self.consumers, &mut self.consumer_brokers)
+            };
+            // Old index -> new index, `None` for a refused pair.
+            let mut kept = 0usize;
+            let moved: Vec<Option<usize>> = pairs
+                .iter()
+                .map(|(_, topic)| {
+                    (!literal_is_credential(topic)).then(|| {
+                        kept += 1;
+                        kept - 1
+                    })
+                })
+                .collect();
+            if kept == moved.len() {
+                continue;
+            }
+            self.credential_topics_refused += (moved.len() - kept) as u32;
+            let mut at = 0;
+            pairs.retain(|(_, topic)| {
+                let keep = moved[at].is_some();
+                at += 1;
+                if !keep {
+                    refused.push(topic.clone());
+                }
+                keep
+            });
+            let new_index = |i: usize| moved.get(i).copied().flatten();
+            brokers.retain_mut(|(i, _)| new_index(*i).map(|n| *i = n).is_some());
+            self.member_sites.retain_mut(|site| {
+                site.producer != producer
+                    || new_index(site.pair as usize)
+                        .map(|n| site.pair = n as u32)
+                        .is_some()
+            });
+        }
+        for node in &mut self.nodes {
+            let topic_node = matches!(
+                node.kind,
+                NodeKind::KafkaTopic | NodeKind::Queue | NodeKind::EventStream
+            );
+            if (topic_node && literal_is_credential(&node.name))
+                || refused.iter().any(|t| node.name.contains(t.as_str()))
+            {
+                let marker = mesh_core::PropertyRegistry::REDACTED_PLACEHOLDER;
+                // A signature may repeat the name: AsyncAPI builds `channel <name>` from it.
+                if let Some(signature) = &mut node.signature {
+                    *signature = CompactStr::new(signature.replace(node.name.as_str(), marker));
+                }
+                node.name = CompactStr::new(marker);
+            }
+        }
+    }
+
+    /// The string constants of this file (`Enum.MEMBER=value`, `OBJ.KEY=value`, `NAME=value`),
+    /// as recorded by the TypeScript extractor: what resolves an imported enum member used as a
+    /// queue name in another file (9.0 T14).
+    pub fn const_records(&self) -> impl Iterator<Item = &str> {
+        self.rpc_calls
+            .iter()
+            .filter_map(|(_, r)| r.strip_prefix(mesh_core::CONST_VALUE_PREFIX))
+    }
+
+    /// Moves the import records the TypeScript extractor passed through `rpc_calls` into
+    /// `member_imports` and sets `const_capped` when the file holds as many constant records as
+    /// the extractor keeps at most (the records past the cap were dropped). Idempotent.
+    pub fn finish_member_facts(&mut self) {
+        let mut imports = Vec::new();
+        let mut cap_marker = false;
+        self.rpc_calls
+            .retain(|(_, r)| match r.strip_prefix(IMPORT_RECORD_PREFIX) {
+                Some(rest) => {
+                    let mut parts = rest.splitn(3, '|');
+                    if let (Some(local), Some(exported), Some(module)) =
+                        (parts.next(), parts.next(), parts.next())
+                    {
+                        // The marker the extractor leaves when it kept only part of the imports.
+                        if local.is_empty() {
+                            cap_marker = true;
+                            return false;
+                        }
+                        imports.push(mesh_core::ImportBinding {
+                            local: local.into(),
+                            exported: exported.into(),
+                            module: module.into(),
+                        });
+                    }
+                    false
+                }
+                None => true,
+            });
+        for import in imports {
+            if !self.member_imports.contains(&import) {
+                self.member_imports.push(import);
+            }
+        }
+        self.const_capped |=
+            cap_marker || self.const_records().count() >= typescript::MAX_CONST_RECORDS_PER_FILE;
+    }
+
+    /// Whether this file names an enum member as a topic (a queue site or a pattern capture):
+    /// folded again when the workspace's constants change.
+    pub fn has_member_topic(&self) -> bool {
+        !self.member_sites.is_empty()
+    }
+
+    /// The enum members this file's built-in queue sites name (`JobQueue.EMAIL`).
+    pub fn queue_members(&self) -> Vec<CompactStr> {
+        self.member_sites
+            .iter()
+            .filter(|m| m.queue)
+            .filter_map(|m| {
+                let list = if m.producer {
+                    &self.producers
+                } else {
+                    &self.consumers
+                };
+                list.get(m.pair as usize).map(|(_, t)| t.clone())
+            })
+            .collect()
+    }
+
+    /// Whether a producer or consumer topic of this file is a `${key}` config placeholder.
+    pub fn has_config_topic(&self) -> bool {
+        self.producers
+            .iter()
+            .chain(&self.consumers)
+            .any(|(_, topic)| topic.contains("${"))
+    }
+
+    /// [`Self::apply`] with the workspace's configuration values: a `${key}` topic is
+    /// registered under each topic the configuration resolves it to (more than one when
+    /// profiles disagree), and the site is linked `heuristic` unless exactly one strong
+    /// value says so. A placeholder nothing resolves stays registered as the `${key}` topic
+    /// itself, `heuristic`: visible, never guessed.
+    pub fn apply_with(
+        mut self,
+        graph: &mut ContractGraph,
+        config: &ConfigValues,
+        members: &MemberTable,
+    ) {
+        self.finish_member_facts();
+        // Also masked here: an index built by hand, merged from custom patterns, or read from a
+        // cache written before the rule existed.
+        self.mask_placeholder_defaults();
+        // Call facts are keyed by the file their nodes live in: a file with call
+        // facts always has the declaration nodes they were read from.
+        if let Some(first) = self.nodes.first() {
+            if !self.calls.is_empty() {
+                graph.add_call_facts(
+                    first.file_path.clone(),
+                    first.repo_id,
+                    first.package.clone(),
+                    self.calls,
+                );
+            }
+        }
+        // The indexer stores them by the file's path before this (a file of records has no
+        // node); an index applied by hand keys them by its first node.
+        if !self.payload.is_empty() {
+            if let Some(first) = self.nodes.first() {
+                let facts = std::mem::take(&mut self.payload);
+                graph.add_payload_facts(first.file_path.clone(), facts.repo_id, facts);
+            }
+        }
+        // A call-site node named after its topic shows the resolved name when the
+        // configuration gives exactly one.
+        let mut nodes = self.nodes;
+        let site_dir = nodes
+            .first()
+            .and_then(|n| n.file_path.parent().map(Path::to_path_buf));
+        let scope = site_dir.as_deref();
+        for n in nodes.iter_mut().filter(|n| n.name.contains("${")) {
+            if let Some(r) = config
+                .resolve_at(&n.name, scope)
+                .filter(|r| r.topics.len() == 1)
+            {
+                n.name = CompactStr::new(&r.topics[0].0);
+            }
+        }
+        // Enum-member queue names (9.0 T14): by value when the declaration says one, else the
+        // qualified member key (`jobqueue.email`), `heuristic`: never the bare member, which two
+        // enums share.
+        let mut member_topics: HashMap<(bool, usize), (CompactStr, bool)> = HashMap::new();
+        if let Some(first) = nodes.first() {
+            let (path, repo) = (first.file_path.clone(), first.repo_id);
+            for site in &self.member_sites {
+                let list = if site.producer {
+                    &self.producers
+                } else {
+                    &self.consumers
+                };
+                let Some((_, topic)) = list.get(site.pair as usize) else {
+                    continue;
+                };
+                if !site.queue && !members.is_queue_member(&path, repo, &self.member_imports, topic)
+                {
+                    continue;
+                }
+                let resolved = match members.resolve(&path, repo, &self.member_imports, topic) {
+                    MemberResolution::Value(v) => {
+                        if let Some(n) = site.node.and_then(|n| nodes.get_mut(n as usize)) {
+                            n.name = v.clone();
+                        }
+                        (v, false)
+                    }
+                    MemberResolution::Ambiguous | MemberResolution::Unknown => {
+                        (CompactStr::new(topic.to_lowercase()), true)
+                    }
+                };
+                member_topics.insert((site.producer, site.pair as usize), resolved);
+            }
+        }
+        let ids: Vec<_> = nodes.into_iter().map(|n| graph.add_node(n)).collect();
         for (i, target) in self.dependencies {
             graph.add_dependency(ids[i], &target);
         }
-        for (i, topic) in self.producers {
-            graph.add_producer(ids[i], &topic);
+        let producer_brokers: HashMap<usize, Broker> = self.producer_brokers.into_iter().collect();
+        let mut weak_nodes: BTreeSet<usize> = BTreeSet::new();
+        for (pair, (i, topic)) in self.producers.into_iter().enumerate() {
+            let broker = producer_brokers.get(&pair).copied();
+            for topic in Self::member_or_config_topics(
+                &member_topics,
+                true,
+                pair,
+                &topic,
+                (config, scope),
+                i,
+                &mut weak_nodes,
+            ) {
+                graph.add_producer_on(ids[i], &topic, broker);
+            }
         }
-        for (i, topic) in self.consumers {
-            graph.add_consumer(ids[i], &topic);
+        let consumer_brokers: HashMap<usize, Broker> = self.consumer_brokers.into_iter().collect();
+        for (pair, (i, topic)) in self.consumers.into_iter().enumerate() {
+            let broker = consumer_brokers.get(&pair).copied();
+            for topic in Self::member_or_config_topics(
+                &member_topics,
+                false,
+                pair,
+                &topic,
+                (config, scope),
+                i,
+                &mut weak_nodes,
+            ) {
+                graph.add_consumer_on(ids[i], &topic, broker);
+            }
+        }
+        for i in weak_nodes {
+            graph.mark_heuristic_topic_node(ids[i]);
         }
         for (i, target) in self.rpc_calls {
             graph.add_rpc_call(ids[i], &target);
@@ -236,6 +963,108 @@ impl FileIndex {
         for i in self.heuristic_topic_nodes {
             graph.mark_heuristic_topic_node(ids[i]);
         }
+        for (i, broker) in self.node_brokers {
+            if let Some(id) = ids.get(i) {
+                graph.set_node_broker(*id, broker);
+            }
+        }
+    }
+
+    /// [`Self::config_topics`], except for a site whose topic is an enum member (see
+    /// [`MemberSite`]): the value or qualified key chosen for it.
+    fn member_or_config_topics(
+        member_topics: &HashMap<(bool, usize), (CompactStr, bool)>,
+        producer: bool,
+        pair: usize,
+        topic: &CompactStr,
+        (config, site): (&ConfigValues, Option<&Path>),
+        i: usize,
+        weak: &mut BTreeSet<usize>,
+    ) -> Vec<CompactStr> {
+        match member_topics.get(&(producer, pair)) {
+            Some((t, is_weak)) => {
+                if *is_weak {
+                    weak.insert(i);
+                }
+                vec![t.clone()]
+            }
+            None => Self::config_topics(topic, config, site, i, weak),
+        }
+    }
+
+    /// The topics a recorded topic stands for: itself when it holds no placeholder, else what
+    /// `config` resolves it to. A weak or unresolved link adds node `i` to `weak`.
+    fn config_topics(
+        topic: &CompactStr,
+        config: &ConfigValues,
+        site: Option<&Path>,
+        i: usize,
+        weak: &mut BTreeSet<usize>,
+    ) -> Vec<CompactStr> {
+        if !topic.contains("${") {
+            return vec![topic.clone()];
+        }
+        match config.resolve_at(topic, site) {
+            Some(resolved) if !resolved.topics.is_empty() => resolved
+                .topics
+                .into_iter()
+                .map(|(t, is_weak)| {
+                    if is_weak {
+                        weak.insert(i);
+                    }
+                    CompactStr::new(t)
+                })
+                .collect(),
+            _ => {
+                weak.insert(i);
+                vec![topic.clone()]
+            }
+        }
+    }
+
+    /// Records `broker` for every producer and consumer registered so far that has none: the
+    /// extractors of a language whose only detected broker is one (the Kafka-only Java, Go,
+    /// Kotlin, C# and Rust extractors) call this once, after extraction.
+    pub fn tag_brokers(&mut self, broker: Broker) {
+        let tagged: HashSet<usize> = self.producer_brokers.iter().map(|(i, _)| *i).collect();
+        self.producer_brokers.extend(
+            (0..self.producers.len())
+                .filter(|i| !tagged.contains(i))
+                .map(|i| (i, broker)),
+        );
+        let tagged: HashSet<usize> = self.consumer_brokers.iter().map(|(i, _)| *i).collect();
+        self.consumer_brokers.extend(
+            (0..self.consumers.len())
+                .filter(|i| !tagged.contains(i))
+                .map(|i| (i, broker)),
+        );
+    }
+
+    /// [`Self::tag_brokers`] without the producers and consumers at the given indices, which stay
+    /// without a broker (they join every broker's channel of their topic, `heuristic`).
+    pub fn tag_brokers_except(&mut self, broker: Broker, producers: &[usize], consumers: &[usize]) {
+        let tagged: HashSet<usize> = self
+            .producer_brokers
+            .iter()
+            .map(|(i, _)| *i)
+            .chain(producers.iter().copied())
+            .collect();
+        self.producer_brokers.extend(
+            (0..self.producers.len())
+                .filter(|i| !tagged.contains(i))
+                .map(|i| (i, broker)),
+        );
+        let tagged: HashSet<usize> = self
+            .consumer_brokers
+            .iter()
+            .map(|(i, _)| *i)
+            .chain(consumers.iter().copied())
+            .collect();
+        self.consumer_brokers.extend(
+            (0..self.consumers.len())
+                .filter(|i| !tagged.contains(i))
+                .map(|i| (i, broker)),
+        );
     }
 
     /// Whether any node carries `package`, the package [`PathContext::package_of`] infers
@@ -425,10 +1254,13 @@ pub struct RootRelativeIndex {
 #[derive(Debug, Clone)]
 pub struct CompiledPattern {
     pub kind: PatternKind,
-    /// Normalised `file_pattern` (leading `*`/`.` stripped), matched by suffix or substring.
-    file_needle: Option<String>,
+    /// `file_pattern` alternatives (braces and commas expanded, leading `*` stripped), each
+    /// read by `mesh_core::config::alternative_selects`.
+    file_alternatives: Option<Vec<String>>,
     regex: regex::Regex,
     target_group: usize,
+    /// Fixed topic (trimmed); replaces the captured `target_group`.
+    topic: Option<String>,
     consumer_group: Option<usize>,
     /// `confidence = "exact"` was set; otherwise topic edges are heuristic.
     exact: bool,
@@ -438,9 +1270,10 @@ impl CompiledPattern {
     pub fn compile(cfg: &CustomPatternConfig) -> Result<Self, regex::Error> {
         Ok(Self {
             kind: cfg.kind,
-            file_needle: cfg.file_needle(),
+            file_alternatives: cfg.file_alternatives(),
             regex: regex::Regex::new(&cfg.regex)?,
             target_group: cfg.target_group,
+            topic: cfg.topic.as_deref().map(|t| t.trim().to_string()),
             consumer_group: cfg.consumer_group,
             exact: cfg.is_exact(),
         })
@@ -466,26 +1299,110 @@ impl CompiledPattern {
 
     #[inline]
     fn matches_path(&self, path_str: &str) -> bool {
-        match &self.file_needle {
-            Some(needle) => {
-                path_str.ends_with(needle.as_str()) || path_str.contains(needle.as_str())
-            }
+        match &self.file_alternatives {
+            Some(alts) => alts.iter().any(|a| alternative_selects(a, path_str)),
             None => true,
         }
     }
 }
 
+/// Most in-process bus sites (NestJS EventEmitter2 and CQRS, Spring application events) and
+/// schedules one file registers; the rest are dropped and the file is counted in
+/// `IndexHealth::files_inproc_capped` (never silent).
+pub const MAX_INPROC_SITES_PER_FILE: usize = 2_000;
+
+/// Most JVM broker sites (Java RabbitMQ, JMS, SQS / SNS, Redis, NATS and Pub/Sub listeners,
+/// producers and consumers; Kafka Streams sources and sinks have the same cap of their own) one
+/// file registers; the rest are dropped and the file is counted
+/// in `IndexHealth::files_jvm_brokers_capped` (never silent).
+pub const MAX_JVM_BROKER_SITES_PER_FILE: usize = 2_000;
+
+/// Most Python broker sites (RabbitMQ, Redis, NATS, SQS / SNS, Pub/Sub producers and consumers)
+/// one file registers; the rest are dropped and the file is counted in
+/// `IndexHealth::files_py_brokers_capped` (never silent).
+pub const MAX_PY_BROKER_SITES_PER_FILE: usize = 2_000;
+/// Most Go broker sites (RabbitMQ, NATS, Redis, SQS / SNS and Pub/Sub producers and consumers)
+/// one file registers; the rest are dropped and the file is counted in
+/// `IndexHealth::files_go_brokers_capped` (never silent).
+pub const MAX_GO_BROKER_SITES_PER_FILE: usize = 2_000;
+/// Most C# broker sites (MassTransit, NServiceBus and Azure Service Bus producers and consumers)
+/// one file registers; the rest are dropped and the file is counted in
+/// `IndexHealth::files_cs_brokers_capped` (never silent).
+pub const MAX_CS_BROKER_SITES_PER_FILE: usize = 2_000;
+
 pub struct PolyglotIndexer;
 
 impl PolyglotIndexer {
+    /// The producers of the calls `[[engines.contracts.producer_calls]]` declares (9.0 T14b): one
+    /// call-site node per name, `heuristic` (a helper the operator vouches for, not a known
+    /// library API). A queue name given as an enum member resolves by value when the file is
+    /// folded; a topic or job type given as one keeps its member key, so a consumer naming the
+    /// same member meets it.
+    fn wire_declared_calls(
+        nodes: &mut Vec<ContractNode>,
+        declared: js_frameworks::declared::Declared,
+        file_path: &Path,
+        repo_id: RepoId,
+        out: &mut FileIndex,
+    ) {
+        out.declared_unread += declared.unread;
+        out.declared_capped |= declared.capped;
+        if declared.sites.is_empty() {
+            return;
+        }
+        let package = mesh_core::detect_service_package(file_path, None);
+        let interned: mesh_core::FilePath = Arc::from(file_path);
+        for site in declared.sites {
+            let idx = nodes.len();
+            nodes.push(ContractNode {
+                id: 0,
+                name: CompactStr::new(&site.topic),
+                kind: if site.queue {
+                    NodeKind::Queue
+                } else {
+                    NodeKind::EventStream
+                },
+                file_path: interned.clone(),
+                line_start: site.line,
+                line_end: site.line,
+                package: package.clone(),
+                repo_id,
+                signature: Some(CompactStr::new(format!(
+                    "declared producer call {}",
+                    site.callee
+                ))),
+                docstring: None,
+            });
+            if mesh_core::is_member_ref(&site.topic) {
+                out.member_sites.push(MemberSite {
+                    producer: true,
+                    pair: out.producers.len() as u32,
+                    node: site.queue.then_some(idx as u32),
+                    queue: site.queue,
+                });
+            }
+            out.producers.push((idx, CompactStr::new(&site.topic)));
+            out.heuristic_topic_nodes.push(idx);
+        }
+    }
+
     /// TypeScript event facts, which 7.0.0 created as nodes but never registered
     /// as producers or consumers (so `analyze_impact` could not link them):
     /// - a method decorated `@EventPattern` / `@MessagePattern` (a `KafkaTopic`
     ///   node named after its pattern) consumes that pattern;
-    /// - a call-site node (`consumer.subscribe`, `producer.send`, NestJS
-    ///   `client.emit` / `client.send`, BullMQ `new Queue` / `new Worker`)
-    ///   is attributed to the smallest declaration enclosing it — the method
-    ///   that publishes or subscribes — or to itself at module level.
+    /// - a call-site producer (`producer.send`, NestJS `client.emit` / `client.send`,
+    ///   BullMQ `new Queue`, `redis.publish`) is the call-site node itself, at the line
+    ///   of the call. Up to 8.0.1 it was attributed to the smallest declaration
+    ///   enclosing it, so it reported the method's declaration line, or the class's
+    ///   when the method was itself an `@EventPattern` handler (8.0.1 defects N2 /
+    ///   N9). The enclosing method is now found by line containment in the calls
+    ///   layer (`ContractGraph::enclosing_callable`);
+    /// - a call-site consumer (`consumer.subscribe`, `new Worker`) is still attributed
+    ///   to the smallest declaration enclosing it: the handler a subscription runs is
+    ///   what a consumer row names, and a topic-named node would say nothing more;
+    /// - a decorator fact (`@Processor('q')`, `@RabbitSubscribe`) spans the
+    ///   declaration it decorates and stays on it, as does a producer call that a
+    ///   one-line declaration spans exactly (same lines, the declaration's name).
     fn wire_ts_events(nodes: &[ContractNode], out: &mut FileIndex) {
         for (i, node) in nodes.iter().enumerate() {
             let signature = node.signature.as_deref().unwrap_or("");
@@ -499,26 +1416,83 @@ impl PolyglotIndexer {
                 }
                 None => continue,
             };
-            let owner = nodes
-                .iter()
-                .enumerate()
-                .filter(|(j, n)| {
-                    *j != i
-                        && n.line_start <= node.line_start
-                        && n.line_end >= node.line_end
-                        && !matches!(
-                            n.kind,
-                            NodeKind::KafkaTopic | NodeKind::Queue | NodeKind::EventStream
-                        )
-                })
-                .min_by_key(|(_, n)| n.line_end - n.line_start)
-                .map_or(i, |(j, _)| j);
+            // A saga's `ofType(Event)` is its own consumer: the field it sits in holds no
+            // declaration of its own to attribute it to, and the class would say line 7 for a
+            // site on line 11.
+            let owner = if signature == js_frameworks::SAGA_CONSUME_SIGNATURE {
+                i
+            } else {
+                nodes
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, n)| {
+                        *j != i
+                            && n.line_start <= node.line_start
+                            && n.line_end >= node.line_end
+                            && (!produces
+                                || (n.line_start, n.line_end) == (node.line_start, node.line_end))
+                            && !matches!(
+                                n.kind,
+                                NodeKind::KafkaTopic | NodeKind::Queue | NodeKind::EventStream
+                            )
+                    })
+                    .min_by_key(|(_, n)| n.line_end - n.line_start)
+                    .map_or(i, |(j, _)| j)
+            };
+            let broker = js_frameworks::signature_broker(signature);
+            if let Some(b) = broker {
+                out.node_brokers.push((i, b));
+            }
+            // A BullMQ / Bull / bee-queue site naming its queue by an enum member.
+            if matches!(broker, Some(Broker::Bull | Broker::BeeQueue))
+                && mesh_core::is_member_ref(&node.name)
+            {
+                out.member_sites.push(MemberSite {
+                    producer: produces,
+                    pair: (if produces {
+                        out.producers.len()
+                    } else {
+                        out.consumers.len()
+                    }) as u32,
+                    node: Some(i as u32),
+                    queue: true,
+                });
+            }
             if produces {
+                if let Some(b) = broker {
+                    out.producer_brokers.push((out.producers.len(), b));
+                }
                 out.producers.push((owner, node.name.clone()));
             } else {
+                if let Some(b) = broker {
+                    out.consumer_brokers.push((out.consumers.len(), b));
+                }
                 out.consumers.push((owner, node.name.clone()));
             }
         }
+    }
+
+    /// Drops the in-process bus sites and schedules of a file past
+    /// [`MAX_INPROC_SITES_PER_FILE`], in node order (the order of the source), so a hostile
+    /// file of thousands of listeners costs a bounded wiring pass. `true` when any was
+    /// dropped: the file is then counted in `IndexHealth::files_inproc_capped`.
+    pub(crate) fn cap_inproc_nodes(nodes: &mut Vec<ContractNode>) -> bool {
+        let is_inproc = |n: &ContractNode| {
+            n.kind == NodeKind::Schedule
+                || n.signature.as_deref().is_some_and(|s| {
+                    s.starts_with("nestjs-event-emitter") || s.starts_with("nestjs-cqrs")
+                })
+        };
+        let mut seen = 0usize;
+        let before = nodes.len();
+        nodes.retain(|n| {
+            if !is_inproc(n) {
+                return true;
+            }
+            seen += 1;
+            seen <= MAX_INPROC_SITES_PER_FILE
+        });
+        nodes.len() != before
     }
 
     /// Whether `nodes[i]` sits inside no other node of the same file (a class,
@@ -591,10 +1565,24 @@ impl PolyglotIndexer {
         // A single-file component is its script blocks, read with the JS / TS grammar;
         // the component itself is a declaration named after its file.
         if sfc::is_sfc(file_path) {
-            return Self::extract_component(file_path, content, repo_id, cfg, timeout_micros);
+            let mut index =
+                Self::extract_component(file_path, content, repo_id, cfg, timeout_micros);
+            index.apply_placeholder_policy(cfg.placeholder_defaults);
+            index.finish_member_facts();
+            return index;
+        }
+        // `.sql`: outbox inserts, NOTIFY and LISTEN (no grammar, a bounded scanner).
+        if sql::is_sql_path(file_path) {
+            let mut index = sql::extract_file(file_path, content, repo_id);
+            index.refuse_credential_topics();
+            return index;
         }
         let lang_kind = LanguageKind::from_path(&file_path.to_string_lossy());
-        Self::extract_as(file_path, content, repo_id, cfg, lang_kind, timeout_micros)
+        let mut index =
+            Self::extract_as(file_path, content, repo_id, cfg, lang_kind, timeout_micros);
+        index.apply_placeholder_policy(cfg.placeholder_defaults);
+        index.finish_member_facts();
+        index
     }
 
     /// `.vue` / `.svelte` / `.astro`: the script is extracted (line numbers are the file's),
@@ -687,6 +1675,33 @@ impl PolyglotIndexer {
         out
     }
 
+    /// Whether a Java, Go or Python file carries call facts: not test code (a chain
+    /// entered from a test is not an architecture flow, and tests only cost memory;
+    /// judged below the workspace root, as for TypeScript) and not generated code
+    /// (stubs, `zz_generated` files: thousands of callables nothing hand-written calls
+    /// through).
+    fn wants_call_facts(cfg: &ExtractConfig, file_path: &Path) -> bool {
+        let rel = Self::routing_path(cfg, file_path);
+        let judged = rel.as_deref().unwrap_or(file_path);
+        let name = file_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        !Self::in_test_path(cfg, file_path)
+            && !mesh_core::is_generated_path(judged)
+            && !name.starts_with("zz_generated")
+    }
+
+    /// Whether the file is test code, judged below the workspace root.
+    fn in_test_path(cfg: &ExtractConfig, file_path: &Path) -> bool {
+        match Self::routing_path(cfg, file_path) {
+            Some(rel) => mesh_core::is_test_path(&rel),
+            None => file_path
+                .file_name()
+                .is_some_and(|n| mesh_core::is_test_path(Path::new(n))),
+        }
+    }
+
     fn extract_as(
         file_path: &Path,
         content: &str,
@@ -736,9 +1751,38 @@ impl PolyglotIndexer {
             }
 
             LanguageKind::Java => {
-                if let Some((nodes, dependencies, producers, rpc_calls)) = parsed!(|tree| {
-                    java::JavaExtractor::extract_relations(file_path, content, repo_id, tree)
+                let with_calls = Self::wants_call_facts(cfg, file_path);
+                out.calls_skipped_path = !with_calls;
+                if let Some((
+                    ((((nodes, dependencies, producers, rpc_calls), walk_cut), calls), payload),
+                    (inproc, brokers, axon_facts, scs_facts, streams),
+                )) = parsed!(|tree| {
+                    (
+                        (
+                            (
+                                java::JavaExtractor::extract_relations_capped(
+                                    file_path, content, repo_id, tree,
+                                ),
+                                if with_calls {
+                                    java_calls::extract(tree, content.as_bytes())
+                                } else {
+                                    CallFacts::default()
+                                },
+                            ),
+                            payload::scan_java(tree, content.as_bytes()),
+                        ),
+                        (
+                            inproc_java::scan(tree, content),
+                            jvm_brokers::scan(tree, content),
+                            axon::scan(tree, content, true),
+                            scs::scan(tree, content, true),
+                            kstreams::scan(tree, content, true),
+                        ),
+                    )
                 }) {
+                    out.calls = calls;
+                    out.payload = payload;
+                    out.payload.repo_id = repo_id;
                     for (i, node) in nodes.iter().enumerate() {
                         if node.kind == NodeKind::KafkaTopic {
                             out.consumers.push((i, node.name.clone()));
@@ -748,30 +1792,105 @@ impl PolyglotIndexer {
                     out.dependencies = dependencies;
                     out.producers = producers;
                     out.rpc_calls = rpc_calls;
+                    // Spring application events and schedules, tagged `InProc` before the
+                    // Kafka default below reaches them.
+                    inproc_java::apply(inproc, &mut out);
+                    // Axon commands and events, `InProc` too.
+                    axon::apply(axon_facts, &mut out, &Arc::from(file_path), repo_id);
+                    // RabbitMQ, JMS, SQS / SNS, Redis, NATS and Pub/Sub (9.0 T8a), each under its
+                    // own broker.
+                    jvm_brokers::apply(brokers, &mut out);
+                    // A dead-letter destination search that hit its node cap (ticket 78).
+                    out.jvm_brokers_capped |= walk_cut;
+                    // Kafka Streams sources and sinks (9.0 T30).
+                    kstreams::apply(streams, &mut out, &Arc::from(file_path), repo_id);
+                    // Whatever is left is Spring Kafka or `kafka-clients`.
+                    out.tag_brokers(Broker::Kafka);
+                    out.scs = scs_facts;
+                    out.scs.repo_id = repo_id;
                 }
             }
             LanguageKind::Go => {
-                if let Some((nodes, relations)) = parsed!(|tree| {
-                    go::GoExtractor::extract_with_relations(file_path, content, repo_id, tree)
+                let with_calls = Self::wants_call_facts(cfg, file_path);
+                out.calls_skipped_path = !with_calls;
+                if let Some((((nodes, relations), calls), brokers)) = parsed!(|tree| {
+                    // The other brokers first: their calls are not Kafka for the heuristics of
+                    // the Go extractor.
+                    let brokers = go_brokers::scan(tree, content);
+                    (
+                        (
+                            go::GoExtractor::extract_claiming(
+                                file_path,
+                                content,
+                                repo_id,
+                                tree,
+                                &brokers.claimed,
+                                &brokers.unsure,
+                            ),
+                            if with_calls {
+                                go_calls::extract(tree, content.as_bytes())
+                            } else {
+                                CallFacts::default()
+                            },
+                        ),
+                        brokers,
+                    )
                 }) {
+                    out.calls = calls;
                     out.nodes = nodes;
                     out.dependencies = relations.dependencies;
                     out.producers = relations.producers;
                     out.consumers = relations.consumers;
                     out.rpc_calls = relations.rpc_calls;
+                    let (unsure_p, unsure_c) =
+                        (relations.unsure_producers, relations.unsure_consumers);
+                    // RabbitMQ, NATS, Redis, SQS / SNS and Pub/Sub (9.0 T8b), each under its own
+                    // broker.
+                    go_brokers::apply(brokers, &mut out);
+                    // Whatever is left is kafka-go, sarama or confluent-kafka-go, except a
+                    // Kafka-shaped call of a receiver nothing shows to be one.
+                    out.tag_brokers_except(Broker::Kafka, &unsure_p, &unsure_c);
                 }
             }
             LanguageKind::Python => {
-                if let Some((nodes, relations)) = parsed!(|tree| {
-                    python::PythonExtractor::extract_with_relations(
-                        file_path, content, repo_id, tree,
+                let with_calls = Self::wants_call_facts(cfg, file_path);
+                out.calls_skipped_path = !with_calls;
+                if let Some(((nodes, relations), calls)) = parsed!(|tree| {
+                    (
+                        python::PythonExtractor::extract_with_relations(
+                            file_path, content, repo_id, tree,
+                        ),
+                        if with_calls {
+                            py_calls::extract(
+                                tree,
+                                content.as_bytes(),
+                                &cfg.call_receivers,
+                                &ArgGate::new(&cfg.call_arg_callees),
+                            )
+                        } else {
+                            CallFacts::default()
+                        },
                     )
                 }) {
+                    out.calls = calls;
                     out.nodes = nodes;
                     out.dependencies = relations.dependencies;
                     out.producers = relations.producers;
                     out.consumers = relations.consumers;
                     out.rpc_calls = relations.rpc_calls;
+                    // Kafka calls on a client bound in the file carry their broker; the others
+                    // of the shape-based reader do not (9.0 T8c).
+                    out.producer_brokers = relations.producer_brokers;
+                    out.consumer_brokers = relations.consumer_brokers;
+                    out.celery = relations.celery;
+                    out.celery.repo_id = repo_id;
+                    // Each producer call is its own node, at the line of the call (9.0 T104c).
+                    python::apply_call_sites(relations.call_sites, &mut out);
+                    // Each `signal.connect(handler)` is a consumer site at its own line (T104d).
+                    python::apply_signal_consumers(&relations.connects, &mut out);
+                    // RabbitMQ, Redis, NATS, SQS / SNS, Pub/Sub and the Kafka gaps, each under
+                    // its own broker.
+                    py_brokers::apply(relations.brokers, &mut out);
                 }
             }
             LanguageKind::TypeScript | LanguageKind::Tsx | LanguageKind::JavaScript => {
@@ -804,7 +1923,38 @@ impl PolyglotIndexer {
                                 tree,
                             ));
                         }
-                        Some((nodes, imports, rpc_calls))
+                        // Test files carry no call facts: a chain entered from a spec is
+                        // not an architecture flow, and they only cost memory.
+                        // Judged below the workspace root: a checkout under `~/tests/` is
+                        // not test code.
+                        let in_test = match Self::routing_path(cfg, file_path) {
+                            Some(rel) => mesh_core::is_test_path(&rel),
+                            None => file_path
+                                .file_name()
+                                .is_some_and(|n| mesh_core::is_test_path(Path::new(n))),
+                        };
+                        let calls = if in_test {
+                            CallFacts::default()
+                        } else {
+                            ts_calls::extract(
+                                tree,
+                                content.as_bytes(),
+                                &|module| cfg.ts_aliases.rewrite(file_path, module),
+                                &ArgGate::new(&cfg.call_arg_callees),
+                            )
+                        };
+                        // Calls of the helpers the project declares as producers (9.0 T14b).
+                        let declared = if cfg.producer_calls.is_empty() {
+                            js_frameworks::declared::Declared::default()
+                        } else {
+                            js_frameworks::detect_declared_calls(
+                                tree.root_node(),
+                                content.as_bytes(),
+                                &cfg.producer_calls,
+                            )
+                        };
+                        let payload = payload::scan_ts(tree, content.as_bytes());
+                        Some((nodes, imports, rpc_calls, calls, declared, payload))
                     })
                 };
                 // Plain JavaScript is parsed by its own grammar. A `.js` file
@@ -822,7 +1972,7 @@ impl PolyglotIndexer {
                         other => other,
                     };
                 }
-                let (nodes, mut imports, rpc_calls) = match outcome {
+                let (nodes, mut imports, rpc_calls, calls, declared, payload) = match outcome {
                     ParseOutcome::Parsed(Some(extracted)) => extracted,
                     ParseOutcome::Parsed(None) | ParseOutcome::NoGrammar => Default::default(),
                     ParseOutcome::ParseFailed => {
@@ -839,13 +1989,42 @@ impl PolyglotIndexer {
                         }
                     }
                 }
+                // The same for the module of a member import (`%local|exported|module`).
+                let mut rpc_calls = rpc_calls;
+                for (_, record) in &mut rpc_calls {
+                    let Some(rest) = record.strip_prefix(IMPORT_RECORD_PREFIX) else {
+                        continue;
+                    };
+                    let mut parts = rest.splitn(3, '|');
+                    if let (Some(local), Some(exported), Some(module)) =
+                        (parts.next(), parts.next(), parts.next())
+                    {
+                        if let Some(relative) = cfg.ts_aliases.rewrite(file_path, module) {
+                            *record = CompactStr::new(format!(
+                                "{IMPORT_RECORD_PREFIX}{local}|{exported}|{relative}"
+                            ));
+                        }
+                    }
+                }
                 out.rpc_calls = rpc_calls;
-                Self::wire_ts_events(&nodes, &mut out);
+                out.calls = calls;
+                out.payload = payload;
+                out.payload.repo_id = repo_id;
+                // An aliased module (`@/dto/order`) is the relative path it stands for, so a
+                // payload type imported through it resolves.
+                for import in &mut out.payload.imports {
+                    if let Some(relative) = cfg.ts_aliases.rewrite(file_path, &import.module) {
+                        import.module = CompactStr::new(relative);
+                    }
+                }
                 let mut nodes = nodes;
+                out.inproc_capped = Self::cap_inproc_nodes(&mut nodes);
+                Self::wire_ts_events(&nodes, &mut out);
+                Self::wire_declared_calls(&mut nodes, declared, file_path, repo_id, &mut out);
                 // A file with imports and no declaration (a barrel of
                 // `export * from …`, a spec of `describe` calls) had nothing
                 // to attach them to, so `find_dependents` never listed it:
-                // Volontariapp 7.0.6, 34 of 57 importing specs and the
+                // Shopapp 7.0.6, 34 of 57 importing specs and the
                 // `bridge` barrel missing. One `Module` node spans the file.
                 if nodes.is_empty() && !imports.is_empty() {
                     let name = file_path
@@ -904,6 +2083,8 @@ impl PolyglotIndexer {
                     rust_lang::RustExtractor::extract_index(file_path, content, repo_id, tree)
                 }) {
                     out.merge(index);
+                    // `rdkafka` is the only broker detected.
+                    out.tag_brokers(Broker::Kafka);
                 }
             }
             LanguageKind::Cpp => {
@@ -914,11 +2095,18 @@ impl PolyglotIndexer {
                 }
             }
             LanguageKind::Kotlin => {
-                if let Some((nodes, relations)) = parsed!(|tree| {
-                    kotlin::KotlinExtractor::extract_with_relations(
-                        file_path, content, repo_id, tree,
-                    )
-                }) {
+                if let Some(((nodes, relations), axon_facts, scs_facts, streams)) =
+                    parsed!(|tree| {
+                        (
+                            kotlin::KotlinExtractor::extract_with_relations(
+                                file_path, content, repo_id, tree,
+                            ),
+                            axon::scan(tree, content, false),
+                            scs::scan(tree, content, false),
+                            kstreams::scan(tree, content, false),
+                        )
+                    })
+                {
                     for (i, node) in nodes.iter().enumerate() {
                         if node.kind == NodeKind::KafkaTopic {
                             out.consumers.push((i, node.name.clone()));
@@ -931,12 +2119,20 @@ impl PolyglotIndexer {
                         out.consumers.push((i, topic));
                     }
                     out.nodes = nodes;
+                    axon::apply(axon_facts, &mut out, &Arc::from(file_path), repo_id);
+                    kstreams::apply(streams, &mut out, &Arc::from(file_path), repo_id);
+                    out.tag_brokers(Broker::Kafka);
+                    out.scs = scs_facts;
+                    out.scs.repo_id = repo_id;
                 }
             }
             LanguageKind::CSharp => {
-                if let Some((nodes, relations)) = parsed!(|tree| {
-                    csharp::CSharpExtractor::extract_with_relations(
-                        file_path, content, repo_id, tree,
+                if let Some(((nodes, relations), brokers)) = parsed!(|tree| {
+                    (
+                        csharp::CSharpExtractor::extract_with_relations(
+                            file_path, content, repo_id, tree,
+                        ),
+                        cs_brokers::scan(tree, content),
                     )
                 }) {
                     for (i, topic) in relations.producers {
@@ -946,6 +2142,18 @@ impl PolyglotIndexer {
                         out.consumers.push((i, topic));
                     }
                     out.nodes = nodes;
+                    // MassTransit, NServiceBus and Azure Service Bus (9.0 T8d), each under its
+                    // own broker where the file shows it, else none.
+                    let anchor: FilePath = Arc::from(file_path);
+                    let (unsure_p, unsure_c) =
+                        cs_brokers::apply(brokers, &mut out, &anchor, repo_id);
+                    // A handler in a test file (a fake, a probe) is no evidence for its repository.
+                    if Self::in_test_path(cfg, file_path) {
+                        out.mediatr.handler = false;
+                    }
+                    // Whatever is left is Confluent.Kafka, except a site whose broker is not
+                    // statically known (a MassTransit consumer of another file's bus setup).
+                    out.tag_brokers_except(Broker::Kafka, &unsure_p, &unsure_c);
                 }
             }
             LanguageKind::Ruby => {
@@ -980,6 +2188,20 @@ impl PolyglotIndexer {
                 Self::extract_yaml_contracts(file_path, content, repo_id, &mut out, cfg);
             }
             LanguageKind::Unknown => {}
+        }
+
+        // SQL held in string literals (outbox inserts, NOTIFY, LISTEN) of the host languages.
+        let host = match lang_kind {
+            LanguageKind::TypeScript | LanguageKind::Tsx | LanguageKind::JavaScript => {
+                Some(sql::Host::Ts)
+            }
+            LanguageKind::Go => Some(sql::Host::Go),
+            LanguageKind::Java => Some(sql::Host::Java),
+            LanguageKind::Python => Some(sql::Host::Python),
+            _ => None,
+        };
+        if let Some(host) = host.filter(|_| !out.parse_failed) {
+            sql::add_embedded(&mut out, file_path, content, repo_id, host);
         }
 
         out
@@ -1030,10 +2252,13 @@ impl PolyglotIndexer {
                 let line = caps
                     .get(0)
                     .map_or(1, |m| line_cursor.line_at(content, m.start()));
-                let target = caps
-                    .get(pat.target_group)
-                    .map(|m| m.as_str().trim())
-                    .unwrap_or("");
+                let target = match &pat.topic {
+                    Some(topic) => topic.as_str(),
+                    None => caps
+                        .get(pat.target_group)
+                        .map(|m| m.as_str().trim())
+                        .unwrap_or(""),
+                };
                 if target.is_empty() {
                     continue;
                 }
@@ -1089,6 +2314,23 @@ impl PolyglotIndexer {
                     docstring: None,
                 });
 
+                if matches!(
+                    pat.kind,
+                    PatternKind::TopicProducer | PatternKind::TopicConsumer
+                ) && mesh_core::is_member_ref(target)
+                {
+                    let producer = matches!(pat.kind, PatternKind::TopicProducer);
+                    out.member_sites.push(MemberSite {
+                        producer,
+                        pair: (if producer {
+                            out.producers.len()
+                        } else {
+                            out.consumers.len()
+                        }) as u32,
+                        node: None,
+                        queue: false,
+                    });
+                }
                 match pat.kind {
                     PatternKind::TopicProducer => {
                         out.producers.push((idx, CompactStr::new(target)));
@@ -1401,7 +2643,29 @@ mod tests {
             consumers: vec![(1, CompactStr::new("orders.paid"))],
             rpc_calls: vec![(0, CompactStr::new("Billing.Charge"))],
             heuristic_topic_nodes: vec![1],
+            producer_brokers: vec![(0, Broker::Kafka)],
+            consumer_brokers: Vec::new(),
+            node_brokers: Vec::new(),
             parse_failed: false,
+            calls: CallFacts::default(),
+            calls_skipped_path: false,
+            sql_unresolved: 0,
+            sql_capped: false,
+            inproc_capped: false,
+            const_capped: false,
+            member_imports: Vec::new(),
+            member_sites: Vec::new(),
+            declared_unread: 0,
+            credential_topics_refused: 0,
+            declared_capped: false,
+            jvm_brokers_capped: false,
+            py_brokers_capped: false,
+            go_brokers_capped: false,
+            cs_brokers_capped: false,
+            payload: mesh_core::PayloadFacts::default(),
+            scs: mesh_core::ScsSource::default(),
+            mediatr: mesh_core::MediatrSource::default(),
+            celery: mesh_core::CelerySource::default(),
         };
         let before = format!("{index:?}");
         let anchored = index.relativize(&root_a).expect("all under root");
@@ -1532,7 +2796,7 @@ mod tests {
         assert!(!FileIndex::default().uses_package("alpha"));
     }
 
-    /// 7.0.1 (Volontariapp report, point 2 and 5): a module import belongs to
+    /// 7.0.1 (Shopapp report, point 2 and 5): a module import belongs to
     /// the file's outermost declarations, once, whatever the number of import
     /// lines; a bare package (`rxjs`) is a module, not a symbol to find in the
     /// body; a subpath import counts for its package; a 1-2 character target
@@ -1602,24 +2866,111 @@ export class BillingController {
             &mut graph,
         );
         graph.reconcile_edges();
-        for (topic, producer, consumer) in [
-            ("order.placed", "place", "order.placed"),
-            ("order.shipped", "publish", "start"),
-        ] {
+        // 9.0: a call-site producer / consumer is the call itself (its line), not the
+        // method enclosing it; an `@EventPattern` handler is still the method.
+        for (topic, producer_line, consumer_line) in
+            [("order.placed", 4, 4), ("order.shipped", 5, 5)]
+        {
             let flow = graph.analyze_impact(topic);
-            let producers: Vec<&str> = flow
+            let producers: Vec<usize> = flow
                 .upstream_producers
                 .iter()
-                .map(|n| n.name.as_str())
+                .map(|n| n.line_start)
                 .collect();
-            let consumers: Vec<&str> = flow
+            let consumers: Vec<usize> = flow
                 .downstream_consumers
                 .iter()
-                .map(|n| n.name.as_str())
+                .map(|n| n.line_start)
                 .collect();
-            assert!(producers.contains(&producer), "{topic}: {producers:?}");
-            assert!(consumers.contains(&consumer), "{topic}: {consumers:?}");
+            assert_eq!(producers, vec![producer_line], "{topic}");
+            assert_eq!(consumers, vec![consumer_line], "{topic}");
         }
+    }
+
+    fn topic_pattern(
+        name: &str,
+        kind: PatternKind,
+        regex: &str,
+        topic: &str,
+    ) -> CustomPatternConfig {
+        CustomPatternConfig {
+            name: name.into(),
+            kind,
+            file_pattern: Some("*.ts".into()),
+            regex: regex.into(),
+            target_group: 1,
+            topic: Some(topic.into()),
+            consumer_group: None,
+            confidence: None,
+        }
+    }
+
+    /// A handle-bound call (`this.reportQueue.add(..)`) names no topic at the call site:
+    /// the pattern's fixed `topic` binds it, spelled differently from the consumer's.
+    #[test]
+    fn fixed_topic_binds_a_handle_call_to_its_channel() {
+        let run = |patterns: &[CustomPatternConfig]| {
+            let compiled = CompiledPattern::compile_all(patterns);
+            let mut graph = ContractGraph::new();
+            for (path, code) in [
+                (
+                    "w/a.ts",
+                    "this.reportQueue = createQueue({ name: 'report-jobs' });\n",
+                ),
+                (
+                    "w/b.ts",
+                    "this.reportQueue.add('x', d);\nthis.otherQueue.add('y', d);\n",
+                ),
+                ("w/c.ts", "new Worker('report-jobs', handler);\n"),
+            ] {
+                PolyglotIndexer::extract_custom_patterns(Path::new(path), code, 0, &compiled)
+                    .apply(&mut graph);
+            }
+            graph.reconcile_edges();
+            let flow = graph.analyze_impact("report-jobs");
+            // analyze_impact lists a consumer once per path to its hub; the sites are the point.
+            let files = |nodes: &[&ContractNode]| {
+                let mut v = nodes
+                    .iter()
+                    .map(|n| format!("{}:{}:{}", n.file_path.display(), n.line_start, n.name))
+                    .collect::<Vec<_>>();
+                v.sort();
+                v.dedup();
+                v
+            };
+            // One hub: the producer's and the consumer's spellings joined on one key.
+            let hubs: Vec<String> = flow
+                .topics
+                .iter()
+                .filter(|n| n.package == "event-bus")
+                .map(|n| n.name.to_string())
+                .collect();
+            (
+                files(&flow.upstream_producers),
+                files(&flow.downstream_consumers),
+                hubs,
+            )
+        };
+        let consumer = topic_pattern(
+            "report-worker",
+            PatternKind::TopicConsumer,
+            r"new Worker\(",
+            "Report-Jobs",
+        );
+        let producer = topic_pattern(
+            "report-add",
+            PatternKind::TopicProducer,
+            r"\breportQueue\.add\(",
+            " report-jobs ",
+        );
+        let (producers, consumers, hubs) = run(&[producer, consumer.clone()]);
+        assert_eq!(hubs, ["report-jobs"]);
+        assert_eq!(producers, ["w/b.ts:1:produce:report-jobs"]);
+        assert_eq!(consumers, ["w/c.ts:1:consume:Report-Jobs"]);
+        // Negative control: without the producer pattern b.ts is no producer.
+        let (producers, consumers, _) = run(&[consumer]);
+        assert!(producers.is_empty(), "{producers:?}");
+        assert_eq!(consumers, ["w/c.ts:1:consume:Report-Jobs"]);
     }
 
     /// 7.0.1 (report point 3): three spellings of one enum member — a type
@@ -1634,6 +2985,7 @@ export class BillingController {
                 file_pattern: Some("*.ts".into()),
                 regex: r"createEvent<([A-Za-z0-9_.]+)>".into(),
                 target_group: 1,
+                topic: None,
                 consumer_group: None,
                 confidence: None,
             },
@@ -1643,6 +2995,7 @@ export class BillingController {
                 file_pattern: Some("*.ts".into()),
                 regex: r"targetServices:\s*\[\s*(\w+\.\w+)".into(),
                 target_group: 1,
+                topic: None,
                 consumer_group: None,
                 confidence: None,
             },
@@ -1652,6 +3005,7 @@ export class BillingController {
                 file_pattern: Some("options.ts".into()),
                 regex: r"streamName:\s*get\w*StreamName\((\w+\.\w+)\)".into(),
                 target_group: 1,
+                topic: None,
                 consumer_group: None,
                 confidence: None,
             },
@@ -1661,6 +3015,7 @@ export class BillingController {
                 file_pattern: Some("*.ts".into()),
                 regex: r"class\s+(\w+)\s+extends\s+BatchPostProcessor<([^>]+)>".into(),
                 target_group: 2,
+                topic: None,
                 consumer_group: Some(1),
                 confidence: None,
             },
@@ -1931,6 +3286,7 @@ channels:
                 file_pattern: Some("*.ts".to_string()),
                 regex: r#"createEvent<([^>]+)>"#.to_string(),
                 target_group: 1,
+                topic: None,
                 consumer_group: None,
                 confidence: None,
             },
@@ -1940,6 +3296,7 @@ channels:
                 file_pattern: Some("*.ts".to_string()),
                 regex: r#"class\s+(\w+)\s+extends\s+\w*PostProcessor<([^>]+)>"#.to_string(),
                 target_group: 2,
+                topic: None,
                 consumer_group: Some(1),
                 confidence: None,
             },
@@ -2106,9 +3463,34 @@ topics:
             }),
             cpp: None,
             patterns: Vec::new(),
+            placeholder_defaults: mesh_core::PlaceholderDefaults::Strip,
+            producer_calls: (0..=mesh_core::MAX_PRODUCER_CALLS)
+                .map(|i| mesh_core::ProducerCallConfig {
+                    name: format!("c{i}"),
+                    callee: "enqueue".to_string(),
+                    arg: 0,
+                    topic_keys: Vec::new(),
+                    queue_keys: Vec::new(),
+                })
+                .collect(),
         };
 
         let cfg = ExtractConfig::from_contracts(&contracts);
+        // Only the first 64 declared helpers are read, in order.
+        assert_eq!(cfg.producer_calls.len(), 64);
+        assert_eq!(
+            cfg.placeholder_defaults,
+            mesh_core::PlaceholderDefaults::Strip
+        );
+        let keep = ContractsConfig {
+            placeholder_defaults: mesh_core::PlaceholderDefaults::Keep,
+            ..ContractsConfig::default()
+        };
+        assert_eq!(
+            ExtractConfig::from_contracts(&keep).placeholder_defaults,
+            mesh_core::PlaceholderDefaults::Keep
+        );
+        assert_eq!(cfg.producer_calls[63].name, "c63");
         assert_eq!(cfg.proto_dirs, vec!["proto-registry".to_string()]);
         assert_eq!(cfg.controller_annotations, vec!["@RpcHandler".to_string()]);
         assert!(!cfg.canonical_fqcn_projection);
@@ -2129,6 +3511,7 @@ topics:
             file_pattern: None,
             regex: regex.into(),
             target_group: 1,
+            topic: None,
             consumer_group: None,
             confidence,
         };
@@ -2207,6 +3590,7 @@ topics:
             file_pattern: None,
             regex: r#"send\("([^"]+)"\)"#.to_string(),
             target_group: 1,
+            topic: None,
             consumer_group: None,
             confidence: None,
         }]);

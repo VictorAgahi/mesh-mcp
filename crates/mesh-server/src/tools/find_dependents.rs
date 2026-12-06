@@ -1,7 +1,9 @@
 use crate::protocol::RequestMeta;
 use crate::tools::{McpTool, ToolError, ToolOutput};
 use mesh_core::{AppState, CompactStr, DependentsMatch};
-use mesh_parsers::{LanguageKind, MarkdownFormatter, MAX_OUTPUT_BYTES, NON_RESULT_RESERVE_BYTES};
+use mesh_parsers::{
+    DependentsTarget, LanguageKind, MarkdownFormatter, MAX_OUTPUT_BYTES, NON_RESULT_RESERVE_BYTES,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -11,7 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub struct FindDependentsArgs {
     #[schemars(
         with = "String",
-        description = "Target contract name (ex: 'UserAuthRequest') or package identifier (ex: '@volontariapp/domain-user') to trace reverse dependencies for."
+        description = "Target contract name (ex: 'UserAuthRequest') or package identifier (ex: '@shopapp/domain-user') to trace reverse dependencies for."
     )]
     pub target: CompactStr,
 
@@ -343,7 +345,7 @@ pub struct FindDependentsTool;
 
 impl McpTool for FindDependentsTool {
     const NAME: &'static str = "find_dependents";
-    const DESCRIPTION: &'static str = "Authoritative reverse dependency graph across packages, shared modules, gRPC services, and event streams: answers who imports or uses a package, module or symbol (imports and symbol usage). For 'who calls this gRPC method / RPC client call sites' use analyze_grpc. If 0 dependents are reported, no indexed import or call resolves to it; only dynamic or string-built references can be missing, so a targeted check of those beats a broad grep. One result per dependent declaration by default, per file with granularity: 'file', per (repo, package) with granularity: 'package'. Test files are left out unless include_tests: true. Paged with limit/offset. DO NOT USE to search freeform text or string literals (use smart_search or ripgrep).";
+    const DESCRIPTION: &'static str = "Who imports or uses this package, module or symbol, and what depends on it? Reads the reverse dependency graph across packages, shared modules, gRPC services and event streams (imports and symbol usage). For 'who calls this gRPC method / RPC client call sites' use analyze_grpc. If 0 dependents are reported for a package, no indexed import of it exists; for a symbol, usages are only found through imports of its declaring package (dot imports, re-exports, reflection and generated code are not checked), so grep the name to confirm. One result per dependent declaration by default, per file with granularity: 'file', per (repo, package) with granularity: 'package'. Test files are left out unless include_tests: true. Paged with limit/offset. DO NOT USE to search freeform text or string literals (use smart_search or ripgrep).";
     type Args = FindDependentsArgs;
 
     fn meta(args: &Self::Args) -> Option<&RequestMeta> {
@@ -432,7 +434,7 @@ impl McpTool for FindDependentsTool {
         let mut text = String::new();
         if resolved.how == DependentsMatch::Substring {
             text.push_str(&format!(
-                "> ⚠ Nothing imports, declares or calls `{}` exactly. The results below are import strings that merely *contain* it (heuristic): check each one.\n\n",
+                "> [warn] Nothing imports, declares or calls `{}` exactly. The results below are import strings that merely *contain* it (heuristic): check each one.\n\n",
                 args.target
             ));
         }
@@ -452,10 +454,20 @@ impl McpTool for FindDependentsTool {
             // indexed. The graph's own `file_count()` only counts files that
             // carry a contract node and read as a contradiction next to it.
             let files_scanned = snapshot.health.files_indexed;
+            let graph = &snapshot.contract_graph;
+            let kind = if graph.declares_symbol(args.target.as_str()) {
+                DependentsTarget::Symbol
+            } else if graph.declares_package(args.target.as_str()) {
+                DependentsTarget::Package
+            } else {
+                DependentsTarget::Unmatched
+            };
             text.push_str(&MarkdownFormatter::format_dependents(
                 args.target.as_str(),
                 &labeled,
                 files_scanned,
+                state.allowed_roots.len(),
+                kind,
             ));
         }
         drop(labeled);
@@ -468,7 +480,7 @@ impl McpTool for FindDependentsTool {
             granularity == Granularity::Package,
         ));
 
-        // Plan 4 step 4.1: this tool's scope is every allowed root, so any
+        // This tool's scope is every allowed root, so any
         // rejected file that could have declared a dependent (source, proto,
         // YAML — not prose) is named in a note appended last and never cut.
         let note = snapshot.health.scope_note(|p| {
@@ -535,7 +547,7 @@ pub(crate) fn is_indexable_source(path: &std::path::Path) -> bool {
 
 /// Cuts `text` at a line boundary so it plus a `note_len`-byte note stays
 /// within the payload cap minus [`NON_RESULT_RESERVE_BYTES`], the headroom the
-/// registry needs for its own prepended additions (step 4.1 review) — the
+/// registry needs for its own prepended additions — the
 /// registry's central truncation, which cuts the *tail*, then never reaches
 /// the note. `format_dependents` emits no code fences, so a line cut leaves
 /// valid Markdown.

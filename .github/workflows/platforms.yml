@@ -1,0 +1,53 @@
+name: Platforms (macOS and Windows, non-blocking)
+
+# Pull-request CI (ci.yml) is Linux only. This workflow keeps platform-only code looked at:
+# cfg(target_os) QoS / nice, Windows path handling, the macOS determinism and release smoke checks.
+# It never gates a merge: every job is continue-on-error, and it only runs weekly or by hand
+# (Actions tab -> Platforms -> Run workflow, on any branch).
+on:
+  schedule:
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  test-suite:
+    name: "Test Suite (${{ matrix.os }})"
+    continue-on-error: true
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2.9.3
+      - name: "Run Workspace Tests"
+        run: cargo test --workspace --verbose
+
+  macos-release:
+    name: "Determinism and release smoke (macos-latest)"
+    continue-on-error: true
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2.9.3
+      - name: "Compile release workspace"
+        run: cargo build --workspace --release
+      - name: "Determinism gate"
+        run: scripts/determinism.sh
+      - name: "Doctor and installer test"
+        shell: bash
+        run: |
+          ./target/release/mesh-mcp --version
+          ./target/release/mesh-mcp doctor
+          MESH_BIN_DIR=target/release scripts/test_install_pilot.sh

@@ -3,7 +3,10 @@
 .DS_Store
 *.log
 *RFC*
-.claude
+.claude/*
 scripts/bench/results/
-scripts/bench/token-compare/out/
 __pycache__/
+.mcp.json
+.agents/mesh-mcp.toml
+.cursor/
+.vscode/mcp.json

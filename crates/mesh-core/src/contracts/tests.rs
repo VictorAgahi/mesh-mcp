@@ -260,7 +260,7 @@ fn edges_from(g: &ContractGraph, from: NodeId, kind: EdgeKind) -> Vec<(NodeId, E
     out
 }
 
-/// Volontariapp 7.0.6 report, defect 7: `import * as path from 'path'`
+/// Shopapp 7.0.6 report, defect 7: `import * as path from 'path'`
 /// resolved to a `const path = require(…)` in another repo. A built-in
 /// module name resolves within the importer's repo only.
 #[test]
@@ -937,7 +937,7 @@ fn analyze_impact_with_depth_follows_reconciled_edge_directions() {
     assert!(deep.topics.iter().any(|t| t.name == "billing.t2"));
 }
 
-/// Plan 4 step 4.6a: a client whose `CallsRpc` edges fan out to two
+/// A client whose `CallsRpc` edges fan out to two
 /// homonymous contracts (`Ambiguous`) gets one row per candidate, each
 /// classified against that candidate's own owner root.
 #[test]
@@ -1195,7 +1195,7 @@ fn unexpanded_consumers_are_ordered_by_id_when_location_ties() {
     }
 }
 
-/// Volontariapp 7.0.6 report, defects 5, 6 and 13: the re-emission of a
+/// Shopapp 7.0.6 report, defects 5, 6 and 13: the re-emission of a
 /// post-processor is a separate `produce:` node in the consumer's file, so
 /// `depth: 2` returned the depth-1 answer; a topic with no resolved
 /// producer was not said; the value spelling `event.created` matched
@@ -1736,12 +1736,12 @@ fn test_grpc_enum_decorator_end_to_end_reconciliation() {
     // 1. Proto RPC declaration node
     let proto_node = ContractNode {
         id: 0,
-        name: CompactStr::new("volontariapp.user.v1.UserService.SignUp"),
+        name: CompactStr::new("shopapp.user.v1.UserService.SignUp"),
         kind: NodeKind::GrpcMethod,
         file_path: Path::new("proto/user.proto").into(),
         line_start: 10,
         line_end: 15,
-        package: CompactStr::new("volontariapp.user.v1"),
+        package: CompactStr::new("shopapp.user.v1"),
         repo_id: 1,
         signature: Some(CompactStr::new(
             "rpc SignUp(SignUpRequest) returns (SignUpResponse)",
@@ -1980,7 +1980,7 @@ fn calls_rpc_targets(g: &ContractGraph, from: NodeId) -> Vec<NodeId> {
     out
 }
 
-/// Plan 4 step 4.5: the stock gRPC health service is infrastructure,
+/// The stock gRPC health service is infrastructure,
 /// never a service-to-service edge — whether it is inferred from code
 /// (Go's `RegisterHealthServer`, no `.proto` behind it), declared by a
 /// vendored `grpc/health/v1/health.proto`, or named by its full proto

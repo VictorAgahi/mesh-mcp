@@ -69,13 +69,22 @@ impl ReloadPlan {
 /// patterns, handled by [`changed_patterns`] (a change is partial).
 fn index_inputs(config: &Config) -> Option<Value> {
     use crate::config::{
-        CacheConfig, ContractsConfig, DocsConfig, EnginesConfig, PolicyConfig, WorkspaceConfig,
+        CacheConfig, CallsConfig, ContractsConfig, DocsConfig, EnginesConfig, PolicyConfig,
+        WorkspaceConfig,
     };
     let Config {
         workspace,
         engines,
         cache,
+        coverage,
     } = config;
+    // `ignore` and `ignore_rule` are applied when a report is rendered. `candidates` shape the
+    // scan that a snapshot caches: a change starts a new snapshot.
+    let crate::config::CoverageConfig {
+        ignore: _,
+        candidates: coverage_candidates,
+        ignore_rule: _,
+    } = coverage;
     let WorkspaceConfig {
         // Display only.
         name: _,
@@ -87,19 +96,26 @@ fn index_inputs(config: &Config) -> Option<Value> {
         roots,
         exclude_patterns,
         mount_aliases,
+        // Decides which files the crawl reads: a change is a full rebuild.
+        crawl_max_depth,
         // Derived from `workspace_root`, compared by `classify`.
         resolved_workspace_root: _,
     } = workspace;
+    let crawl_max_depth = crawl_max_depth.unwrap_or(crate::config::DEFAULT_CRAWL_MAX_DEPTH);
     let EnginesConfig {
         docs,
         contracts,
         policy,
+        // Moves which call sites are recorded and which call edges are derived: any file's facts.
+        calls,
     } = engines;
     // An absent section means the section with its defaults.
     let docs: DocsConfig = match docs {
         Some(d) => d.clone(),
         None => serde_json::from_value(serde_json::json!({})).ok()?,
     };
+    // `[engines.calls]` with no rule is the same as no section.
+    let calls: CallsConfig = calls.clone().unwrap_or_default();
     let contracts: ContractsConfig = match contracts {
         Some(c) => c.clone(),
         None => serde_json::from_value(serde_json::json!({})).ok()?,
@@ -124,6 +140,10 @@ fn index_inputs(config: &Config) -> Option<Value> {
         cpp,
         // Partial reload, see `changed_patterns`.
         patterns: _,
+        // Read from the syntax tree of every TS / JS file: moves any file's facts.
+        producer_calls,
+        // Decides which placeholder defaults the extractors record: moves any file's facts.
+        placeholder_defaults,
     } = contracts;
     // Nothing in the policy engine reaches the index. `AppState::new` rebuilds the
     // governance engine (stop rules, skills, `read_governance_mode`, `enabled`)
@@ -144,6 +164,7 @@ fn index_inputs(config: &Config) -> Option<Value> {
         roots,
         exclude_patterns,
         mount_aliases,
+        crawl_max_depth,
         docs_enabled,
         docs_paths,
         sanitize_prompt_injections,
@@ -153,6 +174,12 @@ fn index_inputs(config: &Config) -> Option<Value> {
         openapi,
         asyncapi,
         cpp,
+        (
+            producer_calls,
+            placeholder_defaults,
+            coverage_candidates,
+            calls,
+        ),
         max_size_mb,
     ))
     .ok()
@@ -251,6 +278,29 @@ mod tests {
     }
 
     #[test]
+    fn a_change_to_an_argument_dispatch_rule_is_a_full_reload() {
+        let rule = |callee: &str, arg: u32| {
+            format!(
+                "{BASE}[[engines.calls.dispatch]]\ncallee = \"{callee}\"\narg = {arg}\n\
+                 to = \"Registry.{{arg}}\"\nreason = \"r\"\n"
+            )
+        };
+        assert_eq!(
+            plan(&rule("fire_*", 2), &rule("fire_*", 2)).kind,
+            ReloadKind::DisplayOnly
+        );
+        assert_eq!(
+            plan(&rule("fire_*", 2), &rule("fire_*", 3)).kind,
+            ReloadKind::Full
+        );
+        assert_eq!(
+            plan(&rule("fire_*", 2), &rule("emit_*", 2)).kind,
+            ReloadKind::Full
+        );
+        assert_eq!(plan(BASE, &rule("fire_*", 2)).kind, ReloadKind::Full);
+    }
+
+    #[test]
     fn display_and_policy_keys_never_reindex() {
         for new in [
             BASE.replace("/api", "/api/v2"),
@@ -262,6 +312,11 @@ mod tests {
             let p = plan(BASE, &new);
             assert_eq!(p.kind, ReloadKind::DisplayOnly, "{new}");
         }
+        // An empty `[engines.calls]` is the absent section.
+        assert_eq!(
+            plan(BASE, &format!("{BASE}[engines.calls]\n")).kind,
+            ReloadKind::DisplayOnly
+        );
         let with_skills = format!("{BASE}[engines.policy.skills]\n\"k\" = \"s.md\"\n");
         assert_eq!(plan(BASE, &with_skills).kind, ReloadKind::DisplayOnly);
         let stop = with_skills.replace("[engines.policy.skills]", "[engines.policy.stop_rules]");
@@ -302,6 +357,7 @@ mod tests {
             ReloadKind::Full
         );
         for new in [
+            BASE.replace("name = \"w\"\n", "name = \"w\"\ncrawl_max_depth = 12\n"),
             format!("{BASE}[engines.contracts.grpc]\nproto_dirs = [\"protos\"]\n"),
             BASE.replace("[engines.docs]\n", "[engines.docs]\nenabled = false\n"),
             BASE.replace(
@@ -324,6 +380,12 @@ mod tests {
             let p = plan(BASE, &new);
             assert_eq!(p.kind, ReloadKind::Full, "{new}");
         }
+    }
+
+    #[test]
+    fn spelling_the_default_crawl_depth_out_is_not_a_change() {
+        let explicit = BASE.replace("name = \"w\"\n", "name = \"w\"\ncrawl_max_depth = 24\n");
+        assert_eq!(plan(BASE, &explicit).kind, ReloadKind::DisplayOnly);
     }
 
     #[test]
@@ -353,7 +415,11 @@ mod tests {
         ("workspace.roots", ReloadKind::Full),
         ("workspace.exclude_patterns", ReloadKind::Full),
         ("workspace.mount_aliases", ReloadKind::Full),
+        ("workspace.crawl_max_depth", ReloadKind::Full),
         ("cache.max_size_mb", ReloadKind::Full),
+        ("coverage.ignore", ReloadKind::DisplayOnly),
+        ("coverage.candidates", ReloadKind::Full),
+        ("coverage.ignore_rule", ReloadKind::DisplayOnly),
         ("engines.docs.enabled", ReloadKind::Full),
         ("engines.docs.paths", ReloadKind::Full),
         ("engines.docs.aliases", ReloadKind::DisplayOnly),
@@ -391,6 +457,10 @@ mod tests {
             ReloadKind::Full,
         ),
         ("engines.contracts.cpp.include_paths", ReloadKind::Full),
+        ("engines.contracts.producer_calls", ReloadKind::Full),
+        ("engines.contracts.placeholder_defaults", ReloadKind::Full),
+        ("engines.calls.dispatch", ReloadKind::Full),
+        ("engines.calls.mark", ReloadKind::Full),
         ("engines.policy.enabled", ReloadKind::DisplayOnly),
         ("engines.policy.enforce_git_hooks", ReloadKind::DisplayOnly),
         (
@@ -415,20 +485,26 @@ mod tests {
     ];
 
     const FULL: &str = "[workspace]\nname = \"w\"\nversion = \"1\"\nworkspace_root = \".\"\n\
-        roots = [\"a\"]\nexclude_patterns = [\"**/x/**\"]\nhttp_prefix = \"/api\"\n\
+        roots = [\"a\"]\nexclude_patterns = [\"**/x/**\"]\nhttp_prefix = \"/api\"\ncrawl_max_depth = 12\n\
         [workspace.mount_aliases]\n\"/ws\" = \"a\"\n\
         [workspace.http_prefixes]\n\"a\" = \"/a\"\n\
         [cache]\nmax_size_mb = 10\n\
+        [[coverage.ignore]]\npath = \"a/x.ts\"\nline = 3\nreason = \"r\"\n\
+        [[coverage.candidates]]\nregex = 'emitDomain'\nfile_pattern = \"*.ts\"\nreason = \"r\"\n\
+        [[coverage.ignore_rule]]\nregex = 'res'\nfile_pattern = \"*.ts\"\nreason = \"r\"\n\
         [engines.docs]\nenabled = true\npaths = [\"docs/**\"]\nstop_words = [\"the\"]\n\
         exact_phrase_boost = 5\nfuzzy_fallback = false\nsanitize_prompt_injections = false\n\
         [engines.docs.aliases]\nk = \"v\"\n\
-        [engines.contracts]\nenabled = true\n\
+        [engines.contracts]\nenabled = true\nplaceholder_defaults = \"keep\"\n\
         [engines.contracts.grpc]\nproto_dirs = [\"p\"]\ncontroller_annotations = [\"@G\"]\ncanonical_fqcn_projection = false\n\
         [engines.contracts.spring]\nenabled = true\nproperty_files = [\"a.properties\"]\nresolve_placeholders = false\nauto_redact_secrets = false\n\
         [engines.contracts.openapi]\nenabled = true\nspec_files = [\"o.yaml\"]\n\
         [engines.contracts.asyncapi]\nenabled = true\nspec_files = [\"a.yaml\"]\ninfer_string_topics = false\n\
         [engines.contracts.cpp]\ninclude_paths = [\"inc\"]\n\
         [[engines.contracts.patterns]]\nname = \"p\"\nkind = \"saga\"\nregex = 'x'\nfile_pattern = \"*.ts\"\ntarget_group = 1\nconsumer_group = 2\nconfidence = \"exact\"\n\
+        [[engines.contracts.producer_calls]]\nname = \"c\"\ncallee = \"createJob\"\narg = 0\ntopic_keys = [\"type\"]\nqueue_keys = [\"target\"]\n\
+        [[engines.calls.dispatch]]\nreceiver = \"registry\"\nto = \"Registry.{callee}\"\nreason = \"r\"\n\
+        [[engines.calls.mark]]\nrole = \"entry\"\nlabel = \"l\"\nreason = \"r\"\nmethod = \"run\"\n\
         [engines.policy]\nenabled = true\nenforce_git_hooks = false\ncryptographic_audit_trail = false\n\
         read_governance_mode = \"audit_warn\"\n\
         [engines.policy.stop_rules]\nr = \"stop\"\n\
@@ -455,6 +531,7 @@ mod tests {
             Value::String(s) => {
                 *s = match s.as_str() {
                     "audit_warn" => "enforce_refusal".to_string(),
+                    "keep" => "strip".to_string(),
                     other => format!("{other}-changed"),
                 }
             }
@@ -463,7 +540,25 @@ mod tests {
                 *value = Value::from(n.as_u64().unwrap_or(0) + 1);
             }
             Value::Array(items) => {
-                if path == "engines.contracts.patterns" {
+                if path == "coverage.ignore" {
+                    items.push(serde_json::json!({ "path": "b", "line": 1, "reason": "r" }));
+                } else if path == "coverage.candidates" || path == "coverage.ignore_rule" {
+                    items.push(serde_json::json!({ "regex": "b", "reason": "r" }));
+                } else if path == "engines.contracts.producer_calls" {
+                    items.push(serde_json::json!({
+                        "name": "added", "callee": "y", "arg": 0,
+                        "topic_keys": [], "queue_keys": []
+                    }));
+                } else if path == "engines.calls.dispatch" {
+                    items.push(serde_json::json!({
+                        "receiver": "added", "caller": null, "to": "A.{callee}", "reason": "r"
+                    }));
+                } else if path == "engines.calls.mark" {
+                    items.push(serde_json::json!({
+                        "role": "sink", "label": "added", "reason": "r", "extends": null,
+                        "method": "x", "path": null, "name": null, "display": null
+                    }));
+                } else if path == "engines.contracts.patterns" {
                     items.push(serde_json::json!({
                         "name": "added", "kind": "saga", "regex": "y",
                         "file_pattern": null, "target_group": 1,

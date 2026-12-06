@@ -1,4 +1,4 @@
-use crate::indexer::{WorkspaceIndexer, SCAN_DEPTH};
+use crate::indexer::WorkspaceIndexer;
 use mesh_core::{
     expand_roots, AuditLogger, CacheDirId, Config, PersistentIndexCache, PropertyRegistry,
     RepoFamily,
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 pub struct DoctorCommand;
 
 /// One doctor finding. Every section produces these, so `--json` renders the
-/// whole report (7.0.0 only rendered the repairable checks of plan 4 step 4.7:
+/// whole report (7.0.0 only rendered the repairable checks:
 /// socket permissions, a stale daemon version, a corrupt or legacy cache, an
 /// orphaned per-version workspace directory — the ones `--fix` can act on).
 #[derive(Debug, Clone, serde::Serialize)]
@@ -79,10 +79,10 @@ impl DoctorCheck {
     }
     fn icon(&self) -> &'static str {
         match self.status {
-            "ok" => "✔",
-            "warn" => "⚠",
-            "error" => "✖",
-            _ => "ℹ",
+            "ok" => "[ok]",
+            "warn" => "[warn]",
+            "error" => "[error]",
+            _ => "[info]",
         }
     }
 }
@@ -90,7 +90,212 @@ impl DoctorCheck {
 impl DoctorCommand {
     /// Scans the workspace once (no persistent cache, nothing written) and
     /// reports the rejected-file summary: counts per reason, first 10 paths.
-    fn index_health_check(config_path: Option<&Path>) -> DoctorCheck {
+    fn index_health_check(config_path: Option<&Path>) -> Vec<DoctorCheck> {
+        let mut declared = Vec::new();
+        let check = Self::index_health_inner(config_path, &mut declared);
+        // The depth line is part of the summary every branch prints, but a cut tree is never "ok".
+        let check = if check.status == "ok" && check.message.contains("Crawl depth limit (") {
+            DoctorCheck::warn(check.name, check.message)
+        } else {
+            check
+        };
+        std::iter::once(check).chain(declared).collect()
+    }
+
+    /// A `file_pattern` (contract pattern, `[[coverage.candidates]]`, `[[coverage.ignore_rule]]`)
+    /// that selects no crawled file does nothing; nothing else says so. Silent when all match.
+    fn file_pattern_check(config_path: Option<&Path>) -> Option<DoctorCheck> {
+        let (config, base_dir) = WorkspaceIndexer::discover_config(config_path).ok()?;
+        WorkspaceIndexer::guard_workspace(config_path, &base_dir).ok()?;
+        let has_pattern = config
+            .engines
+            .contracts
+            .iter()
+            .flat_map(|c| &c.patterns)
+            .any(|p| p.file_pattern.is_some())
+            || config
+                .coverage
+                .candidates
+                .iter()
+                .any(|c| c.file_pattern.is_some())
+            || config
+                .coverage
+                .ignore_rule
+                .iter()
+                .any(|r| r.file_pattern.is_some());
+        if !has_pattern {
+            return None;
+        }
+        let roots = WorkspaceIndexer::resolve_roots(&config, &base_dir);
+        let (files, _crawl) = WorkspaceIndexer::crawl_all_counted(&config, &roots);
+        let unmatched = crate::coverage_scan::unmatched_file_patterns(&config, &files);
+        (!unmatched.is_empty()).then(|| DoctorCheck::warn("File patterns", unmatched.join("; ")))
+    }
+
+    /// `[[engines.calls.dispatch]]` (9.0 T93): the rule count, rules the engine ignores (same
+    /// parser as the engine) and rules that matched nothing in the graph just built (same matcher).
+    /// `None` without rules.
+    fn dispatch_check(config: &Config, graph: &mesh_core::ContractGraph) -> Option<DoctorCheck> {
+        let rules = config
+            .engines
+            .calls
+            .as_ref()
+            .map(|c| c.dispatch.as_slice())?;
+        if rules.is_empty() {
+            return None;
+        }
+        let mut problems: Vec<String> = Vec::new();
+        if rules.len() > mesh_core::MAX_DISPATCH_RULES {
+            problems.push(format!(
+                "{} rules, only the first {} are read",
+                rules.len(),
+                mesh_core::MAX_DISPATCH_RULES
+            ));
+        }
+        for (i, r) in rules.iter().enumerate().take(mesh_core::MAX_DISPATCH_RULES) {
+            if let Err(why) = mesh_core::check_dispatch_rule(r) {
+                problems.push(format!("rule #{}: {why}; the rule is skipped", i + 1));
+            }
+        }
+        let valid = rules
+            .iter()
+            .take(mesh_core::MAX_DISPATCH_RULES)
+            .filter(|r| mesh_core::check_dispatch_rule(r).is_ok())
+            .count();
+        let hits = graph.dispatch_rule_hits();
+        if valid == 0 {
+            problems.push("not evaluated: no rule is valid".to_string());
+        } else if hits.is_empty() {
+            problems.push(
+                "not evaluated: no indexed file holds both an entry and a producer, so no call path exists to connect"
+                    .to_string(),
+            );
+        } else {
+            for (i, n) in hits {
+                if *n == 0 {
+                    let what = match (&rules[*i].receiver, &rules[*i].callee) {
+                        (Some(r), _) => format!(
+                            "no call on a local, parameter or imported object named `{r}`, or no such target class"
+                        ),
+                        (None, Some(c)) => format!(
+                            "no call of a callee matching `{c}` with a readable argument at position {}, or no such target method",
+                            rules[*i].arg.unwrap_or(0)
+                        ),
+                        (None, None) => {
+                            "no callable or class of that shape in the workspace".to_string()
+                        }
+                    };
+                    problems.push(format!(
+                        "rule #{} matched nothing ({what}): {:?}",
+                        i + 1,
+                        rules[*i].reason
+                    ));
+                }
+            }
+        }
+        let unresolved = graph.call_stats().dispatch_arg_unresolved;
+        if unresolved > 0 {
+            problems.push(format!(
+                "{unresolved} call site(s) of a `callee` + `arg` rule name no target in that argument (not a dotted identifier or a list of them, or a keyword argument)"
+            ));
+        }
+        let capped = graph.call_stats().dispatch_capped;
+        if capped > 0 {
+            problems.push(format!(
+                "{capped} rule(s) cut at {} declared edges each",
+                mesh_core::MAX_DECLARED_EDGES_PER_RULE
+            ));
+        }
+        let kept = graph.call_stats().local_files_kept;
+        let kept = if kept > 0 {
+            format!("; {kept} file(s) off every call path kept whole for their local call sites")
+        } else {
+            String::new()
+        };
+        Some(if problems.is_empty() {
+            DoctorCheck::ok(
+                "Call dispatch",
+                format!(
+                    "{} declared rule(s), each matched at least once; their hops are labelled declared, never exact{kept}",
+                    rules.len()
+                ),
+            )
+        } else {
+            DoctorCheck::warn("Call dispatch", format!("{}{kept}", problems.join("; ")))
+        })
+    }
+
+    /// `[[engines.calls.mark]]` (9.0 T94): the rule count, rules the engine ignores (same parser as
+    /// the engine) and rules that matched no callable in the graph just built (same matcher).
+    /// `None` without rules.
+    fn mark_check(config: &Config, graph: &mesh_core::ContractGraph) -> Option<DoctorCheck> {
+        let rules = config.engines.calls.as_ref().map(|c| c.mark.as_slice())?;
+        if rules.is_empty() {
+            return None;
+        }
+        let mut problems: Vec<String> = Vec::new();
+        if rules.len() > mesh_core::MAX_MARK_RULES {
+            problems.push(format!(
+                "{} rules, only the first {} are read",
+                rules.len(),
+                mesh_core::MAX_MARK_RULES
+            ));
+        }
+        for (i, r) in rules.iter().enumerate().take(mesh_core::MAX_MARK_RULES) {
+            if let Err(why) = mesh_core::check_mark_rule(r) {
+                problems.push(format!("rule #{}: {why}; the rule is skipped", i + 1));
+            }
+        }
+        let hits = graph.call_mark_hits();
+        if hits.is_empty() {
+            problems.push("not evaluated: no rule is valid, or no file has call facts".to_string());
+        }
+        for (i, n) in hits {
+            if *n == 0 {
+                problems.push(format!(
+                    "rule #{} matched no callable (selectors {:?}): {:?}{}",
+                    i + 1,
+                    rules[*i]
+                        .extends
+                        .iter()
+                        .chain(&rules[*i].method)
+                        .chain(&rules[*i].path)
+                        .chain(&rules[*i].name)
+                        .collect::<Vec<_>>(),
+                    rules[*i].reason,
+                    if rules[*i].extends.is_some() {
+                        "; no callable matched: check that the base class name is spelled as \
+                         written in the subclass (`class X(Base)`)"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+        }
+        let capped = graph.call_stats().mark_capped;
+        if capped > 0 {
+            problems.push(format!(
+                "{capped} rule(s) cut at {} callables each",
+                mesh_core::MAX_MARKED_PER_RULE
+            ));
+        }
+        Some(if problems.is_empty() {
+            DoctorCheck::ok(
+                "Call marks",
+                format!(
+                    "{} declared entry / sink rule(s), each matched at least once; their steps are labelled declared",
+                    rules.len()
+                ),
+            )
+        } else {
+            DoctorCheck::warn("Call marks", problems.join("; "))
+        })
+    }
+
+    fn index_health_inner(
+        config_path: Option<&Path>,
+        declared: &mut Vec<DoctorCheck>,
+    ) -> DoctorCheck {
         let Ok((config, base_dir)) = WorkspaceIndexer::discover_config(config_path) else {
             return DoctorCheck::info("Index health", "skipped (no config to scan)");
         };
@@ -103,15 +308,70 @@ impl DoctorCommand {
         }
         let roots = WorkspaceIndexer::resolve_roots(&config, &base_dir);
         let snapshot = WorkspaceIndexer::build_snapshot(&config, &roots, None, None, None);
+        declared.extend(Self::dispatch_check(&config, &snapshot.contract_graph));
+        declared.extend(Self::mark_check(&config, &snapshot.contract_graph));
         let health = &snapshot.health;
         let summary = health.render_summary(10);
         let summary = summary.trim_end();
-        if health.rejected.is_empty() && health.rejected_overflow == 0 {
-            DoctorCheck::ok("Index health", summary)
-        } else {
+        if (health.calls_truncated() || health.topics_truncated())
+            && health.rejected.is_empty()
+            && health.rejected_overflow == 0
+        {
             DoctorCheck::warn(
                 "Index health",
-                format!("{summary}\n    Searches cannot return these files; read them directly."),
+                format!(
+                    "{summary}\n    A call path through these files, or a wildcard subscription, may be cut."
+                ),
+            )
+        } else if (health.sql_truncated()
+            || health.inproc_truncated()
+            || health.jvm_brokers_truncated()
+            || health.py_brokers_truncated()
+            || health.go_brokers_truncated()
+            || health.cs_brokers_truncated()
+            || health.declared_truncated())
+            && health.rejected.is_empty()
+            && health.rejected_overflow == 0
+        {
+            DoctorCheck::warn(
+                "Index health",
+                format!(
+                    "{summary}\n    Some SQL events, in-process bus sites, schedules or broker sites (Java, Go, Python, C#) of these files are not registered."
+                ),
+            )
+        } else if health.config_degraded()
+            && health.rejected.is_empty()
+            && health.rejected_overflow == 0
+        {
+            DoctorCheck::warn(
+                "Index health",
+                format!(
+                    "{summary}\n    Some ${{key}} topics may stay unresolved or resolve weakly because of these configuration files."
+                ),
+            )
+        } else if health.const_degraded()
+            && health.rejected.is_empty()
+            && health.rejected_overflow == 0
+        {
+            DoctorCheck::warn(
+                "Index health",
+                format!(
+                    "{summary}\n    Some queue names given as enum members may stay unresolved: the member's own key is used."
+                ),
+            )
+        } else if health.rejected.is_empty() && health.rejected_overflow == 0 {
+            DoctorCheck::ok("Index health", summary)
+        } else {
+            let config_note = if health.config_degraded() {
+                "\n    Some ${key} topics may stay unresolved or resolve weakly because of the configuration files above."
+            } else {
+                ""
+            };
+            DoctorCheck::warn(
+                "Index health",
+                format!(
+                    "{summary}\n    Searches cannot return these files; read them directly.{config_note}"
+                ),
             )
         }
     }
@@ -190,6 +450,44 @@ impl DoctorCommand {
         }
     }
 
+    /// Validates `[[engines.contracts.producer_calls]]` (9.0 T14b): a callee that is a dotted
+    /// identifier path, more than `MAX_PRODUCER_CALLS` entries, an entry nothing would read.
+    fn producer_call_checks(cfg: &Config, checks: &mut Vec<DoctorCheck>) {
+        let Some(calls) = cfg.engines.contracts.as_ref().map(|c| &c.producer_calls) else {
+            return;
+        };
+        if calls.is_empty() {
+            return;
+        }
+        let mut problems: Vec<String> = Vec::new();
+        if calls.len() > mesh_core::MAX_PRODUCER_CALLS {
+            problems.push(format!(
+                "{} entries, only the first {} are read",
+                calls.len(),
+                mesh_core::MAX_PRODUCER_CALLS
+            ));
+        }
+        for c in calls {
+            if c.callee_parts().is_none() {
+                problems.push(format!(
+                    "'{}': `callee` {:?} is not a dotted identifier path (`createJob` or `Outbox.createJob`); entry is skipped",
+                    c.name, c.callee
+                ));
+            }
+        }
+        if problems.is_empty() {
+            checks.push(DoctorCheck::ok(
+                "Producer calls",
+                format!(
+                    "{} declared helper(s); every producer they yield is heuristic",
+                    calls.len()
+                ),
+            ));
+        } else {
+            checks.push(DoctorCheck::warn("Producer calls", problems.join("; ")));
+        }
+    }
+
     /// Config-derived checks (sections 1-1d): syntax, jailed roots, skill files,
     /// dead path patterns, overlapping roots.
     fn config_checks(cfg_path: Option<&Path>, checks: &mut Vec<DoctorCheck>) {
@@ -255,6 +553,12 @@ impl DoctorCommand {
         }
 
         Self::pattern_checks(&cfg, checks);
+        Self::producer_call_checks(&cfg, checks);
+        // Silent for the default list and for an explicit one that keeps the secret excludes.
+        checks.extend(
+            crate::coverage_scan::exclude_secret_warning(&cfg)
+                .map(|w| DoctorCheck::warn("Exclude patterns", w)),
+        );
 
         let Ok(roots) = expand_roots(
             &cfg.workspace.roots,
@@ -324,7 +628,13 @@ impl DoctorCommand {
                 &cfg.workspace.mount_aliases,
                 None,
             )
-            .map(|scope| mesh_core::FilesystemCrawler::crawl_scope(&scope, &[], Some(SCAN_DEPTH)))
+            .map(|scope| {
+                mesh_core::FilesystemCrawler::crawl_scope(
+                    &scope,
+                    &[],
+                    Some(cfg.workspace.crawl_depth()),
+                )
+            })
             .unwrap_or_default()
         };
 
@@ -445,7 +755,7 @@ impl DoctorCommand {
 
         // 1e. The same git submodule checked out in several roots is indexed
         // once per copy — nothing overlaps, so the check above cannot see it.
-        // On Volontariapp, 14 copies of `ci-tools` were ~17% of the index and
+        // On Shopapp, 14 copies of `ci-tools` were ~17% of the index and
         // surfaced in scoped searches.
         let exclude = mesh_core::ExcludeMatcher::compile(&cfg.workspace.exclude_patterns);
         let mut by_url: std::collections::BTreeMap<String, Vec<String>> =
@@ -645,7 +955,7 @@ impl DoctorCommand {
     ) -> Result<(), Box<dyn std::error::Error>> {
         if !json {
             eprintln!(
-                "🔍 Running MeshMCP Diagnostic Healthcheck (v{}, commit: {})...\n",
+                "Running MeshMCP Diagnostic Healthcheck (v{}, commit: {})...\n",
                 env!("CARGO_PKG_VERSION"),
                 option_env!("GIT_HASH").unwrap_or("dev")
             );
@@ -702,11 +1012,12 @@ impl DoctorCommand {
         // 6b. A degenerate workspace root (`/`, a drive root, HOME with no config).
         checks.extend(Self::workspace_root_check(config_path));
 
-        // 7. Index health (plan 4 step 4.1): the files a search can never
+        // 7. Index health: the files a search can never
         // return, with the same reasons and sizes the tools' notes give.
-        checks.push(Self::index_health_check(config_path));
+        checks.extend(Self::index_health_check(config_path));
+        checks.extend(Self::file_pattern_check(config_path));
 
-        // 8. Repairable health (plan 4 step 4.7): socket permissions, daemon
+        // 8. Repairable health: socket permissions, daemon
         // version drift, corrupt or legacy caches, orphaned per-version
         // workspace directories — the checks `--fix` can act on.
         checks.extend(Self::run_repairable_checks(config_path, fix));
@@ -751,12 +1062,12 @@ impl DoctorCommand {
         eprintln!();
         if total_errors > 0 {
             eprintln!(
-                "✖ Diagnostic check failed: {total_errors} error(s), {total_warnings} warning(s)."
+                "[error] Diagnostic check failed: {total_errors} error(s), {total_warnings} warning(s)."
             );
         } else if total_warnings > 0 {
-            eprintln!("⚠ No errors, {total_warnings} warning(s).");
+            eprintln!("[warn] No errors, {total_warnings} warning(s).");
         } else {
-            eprintln!("✔ No errors, no warnings.");
+            eprintln!("[ok] No errors, no warnings.");
         }
 
         Ok(())
@@ -932,7 +1243,7 @@ impl DoctorCommand {
             // A stale record survives a crash, an unclean shutdown, or a
             // reboot — not just the instant between this check and the signal
             // below — so `meta.pid` may since have been reused by an unrelated
-            // process (step 4.7 review). `terminate_process` is only ever
+            // process. `terminate_process` is only ever
             // called once `daemon_is_reachable` also confirms *something* is
             // live on this exact workspace's socket right now: a PID-reuse
             // coincidence would additionally have to bind that exact,
@@ -1182,7 +1493,7 @@ impl DoctorCommand {
         }
     }
 
-    /// Plan 4 step 4.10: whether the running `meshd` actually confined itself.
+    /// Whether the running `meshd` actually confined itself.
     /// By default it only logs a warning and keeps serving when the kernel
     /// refuses its seccomp filter, so this is where the degraded mode shows.
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables, clippy::ptr_arg))]
@@ -1280,7 +1591,7 @@ impl DoctorCommand {
     }
 
     /// Never offers a fix: a corrupt audit trail is evidence, not a disposable
-    /// cache — `doctor --fix` reports it and stops there (plan 4 step 4.7).
+    /// cache — `doctor --fix` reports it and stops there.
     fn check_audit_db(checks: &mut Vec<DoctorCheck>) {
         let path = AuditLogger::default_db_path();
         if !path.exists() {
@@ -1507,6 +1818,152 @@ mod pattern_confidence_tests {
              [[engines.contracts.patterns]]\nname = \"b\"\nkind = \"topic_consumer\"\nregex = 'y(.)'\n"
         ))
         .expect("config")
+    }
+
+    #[test]
+    fn producer_calls_with_a_broken_callee_or_too_many_entries_warn() {
+        let load = |entries: &str| {
+            mesh_core::Config::load_from_str(&format!(
+                "[workspace]\nname = \"w\"\nroots = [\".\"]\n[engines.contracts]\n{entries}"
+            ))
+            .expect("config")
+        };
+        let entry = |callee: &str| {
+            format!("[[engines.contracts.producer_calls]]\nname = \"n\"\ncallee = \"{callee}\"\n")
+        };
+        let mut checks = Vec::new();
+        DoctorCommand::producer_call_checks(&load(&entry("Outbox.enqueue")), &mut checks);
+        assert_eq!(checks[0].status, "ok");
+        assert!(checks[0].message.starts_with("1 declared helper(s)"));
+
+        let mut checks = Vec::new();
+        DoctorCommand::producer_call_checks(&load(&entry("not a path")), &mut checks);
+        assert_eq!(checks[0].status, "warn");
+        assert!(checks[0].message.contains("not a dotted identifier path"));
+
+        let many: String = (0..=mesh_core::MAX_PRODUCER_CALLS)
+            .map(|_| entry("enqueue"))
+            .collect();
+        let mut checks = Vec::new();
+        DoctorCommand::producer_call_checks(&load(&many), &mut checks);
+        assert_eq!(checks[0].status, "warn");
+        assert!(checks[0].message.contains("only the first 64 are read"));
+
+        let mut checks = Vec::new();
+        DoctorCommand::producer_call_checks(&load(""), &mut checks);
+        assert!(checks.is_empty());
+    }
+
+    #[test]
+    fn dispatch_rules_report_invalid_unmatched_and_unevaluated() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dunce::canonicalize(dir.path()).expect("canonical");
+        for (rel, text) in [
+            (
+                "api.py",
+                "from fastapi import FastAPI\napp = FastAPI()\n\n\n@app.post(\"/x\")\ndef handle(e):\n    registry.go(e)\n\n\n@app.post(\"/y\")\ndef other(e, n):\n    fire(registry, Events.GO, e)\n    fire(registry, n, e)\n",
+            ),
+            (
+                "reg.py",
+                "from confluent_kafka import Producer\n\n\nclass Registry:\n    def go(self, e):\n        self.p = Producer({})\n        self.p.produce(\"x.done\", value=e)\n",
+            ),
+        ] {
+            std::fs::write(root.join(rel), text).expect("write");
+        }
+        let head = "[workspace]\nname = \"w\"\nroots = [\".\"]\n";
+        let matched = "[[engines.calls.dispatch]]\nreceiver = \"registry\"\nto = \"Registry.{callee}\"\nreason = \"a\"\n";
+        let unmatched = "[[engines.calls.dispatch]]\nreceiver = \"nothing\"\nto = \"Registry.{callee}\"\nreason = \"b\"\n";
+        let invalid =
+            "[[engines.calls.dispatch]]\nreceiver = \"r\"\nto = \"Registry\"\nreason = \"c\"\n";
+        let run = |rules: &str| {
+            let config =
+                mesh_core::Config::load_from_str(&format!("{head}{rules}")).expect("config");
+            let roots = vec![root.clone()];
+            let (graph, _) = crate::WorkspaceIndexer::build_graph(&config, &roots, None);
+            DoctorCommand::dispatch_check(&config, &graph)
+        };
+        assert!(run("").is_none());
+        let ok = run(matched).expect("check");
+        assert_eq!(ok.status, "ok", "{}", ok.message);
+        assert!(ok.message.starts_with("1 declared rule(s)"));
+        let warn = run(&format!("{matched}{unmatched}{invalid}")).expect("check");
+        assert_eq!(warn.status, "warn");
+        assert!(
+            warn.message.contains("rule #2 matched nothing"),
+            "{}",
+            warn.message
+        );
+        assert!(warn.message.contains("rule #3"), "{}", warn.message);
+        assert!(!warn.message.contains("rule #1"), "{}", warn.message);
+        // The argument form: a rule that reads `Events.GO`, one whose callee no call has, and the
+        // call whose argument is a variable, counted.
+        let by_arg = "[[engines.calls.dispatch]]\ncallee = \"fire\"\narg = 2\nto = \"Registry.{arg}\"\nreason = \"d\"\n";
+        let no_callee = "[[engines.calls.dispatch]]\ncallee = \"nothing\"\narg = 2\nto = \"Registry.{arg}\"\nreason = \"e\"\n";
+        let warn = run(&format!("{by_arg}{no_callee}")).expect("check");
+        assert_eq!(warn.status, "warn");
+        assert!(
+            warn.message
+                .contains("rule #2 matched nothing (no call of a callee matching `nothing`"),
+            "{}",
+            warn.message
+        );
+        assert!(!warn.message.contains("rule #1"), "{}", warn.message);
+        assert!(
+            warn.message
+                .contains("1 call site(s) of a `callee` + `arg` rule name no target"),
+            "{}",
+            warn.message
+        );
+    }
+
+    #[test]
+    fn mark_rules_report_invalid_and_unmatched() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dunce::canonicalize(dir.path()).expect("canonical");
+        std::fs::write(
+            root.join("jobs.py"),
+            "from confluent_kafka import Producer\n\n\nclass Job:\n    def run(self, e):\n        self.p = Producer({})\n        self.p.produce(\"x.done\", value=e)\n",
+        )
+        .expect("write");
+        let head = "[workspace]\nname = \"w\"\nroots = [\".\"]\n";
+        let matched = "[[engines.calls.mark]]\nrole = \"entry\"\nlabel = \"job\"\nreason = \"a\"\nmethod = \"run\"\n";
+        let unmatched = "[[engines.calls.mark]]\nrole = \"sink\"\nlabel = \"s\"\nreason = \"b\"\nmethod = \"nothing\"\n";
+        let invalid = "[[engines.calls.mark]]\nrole = \"sink\"\nlabel = \"s\"\nreason = \"c\"\n";
+        let run = |rules: &str| {
+            let config =
+                mesh_core::Config::load_from_str(&format!("{head}{rules}")).expect("config");
+            let roots = vec![root.clone()];
+            let (graph, _) = crate::WorkspaceIndexer::build_graph(&config, &roots, None);
+            DoctorCommand::mark_check(&config, &graph)
+        };
+        assert!(run("").is_none());
+        let ok = run(matched).expect("check");
+        assert_eq!(ok.status, "ok", "{}", ok.message);
+        assert!(ok.message.starts_with("1 declared entry / sink rule(s)"));
+        let warn = run(&format!("{matched}{unmatched}{invalid}")).expect("check");
+        assert_eq!(warn.status, "warn");
+        assert!(
+            warn.message.contains("rule #2 matched no callable"),
+            "{}",
+            warn.message
+        );
+        assert!(warn.message.contains("rule #3"), "{}", warn.message);
+        assert!(!warn.message.contains("rule #1"), "{}", warn.message);
+        // The base-class hint is for `extends` rules only.
+        assert!(
+            !warn.message.contains("spelled as written"),
+            "{}",
+            warn.message
+        );
+        let extends = "[[engines.calls.mark]]\nrole = \"entry\"\nlabel = \"c\"\nreason = \"d\"\nextends = \"NoSuchBase\"\n";
+        let warn = run(extends).expect("check");
+        assert!(
+            warn.message.contains(
+                "no callable matched: check that the base class name is spelled as written in the subclass (`class X(Base)`)"
+            ),
+            "{}",
+            warn.message
+        );
     }
 
     #[test]

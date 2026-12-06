@@ -23,6 +23,9 @@ pub struct GoRelations {
     /// which is what lets `find_dependents`/`analyze_grpc` resolve a real
     /// cross-service caller instead of only a package-string match.
     pub rpc_calls: Vec<(usize, CompactStr)>,
+    /// Indices into `producers` / `consumers` of the sites whose broker is not known to be Kafka.
+    pub unsure_producers: Vec<usize>,
+    pub unsure_consumers: Vec<usize>,
 }
 
 /// A raw `import_spec`, resolved to the identifier a Go source file would use to
@@ -37,6 +40,12 @@ struct RawImport {
 /// in a `ReaderConfig`/`WriterConfig`-shaped struct literal, or from a
 /// `ReadMessage`/`WriteMessages`-shaped call with no literal topic in scope.
 struct RawEvent {
+    /// Start byte of the call it was read from (none for a struct literal): a call another
+    /// broker pass owns is dropped.
+    call_start: Option<usize>,
+    /// The call is Kafka-shaped but its receiver is not shown to be a Kafka client, in a file of
+    /// the other broker libraries: the site is kept with an unknown broker.
+    unsure: bool,
     line_start: usize,
     line_end: usize,
     topic: CompactStr,
@@ -78,6 +87,28 @@ impl GoExtractor {
         repo_id: RepoId,
         tree: &Tree,
     ) -> (Vec<ContractNode>, GoRelations) {
+        Self::extract_claiming(
+            file_path,
+            content,
+            repo_id,
+            tree,
+            &HashSet::new(),
+            &HashSet::new(),
+        )
+    }
+
+    /// [`Self::extract_with_relations`] without the Kafka readings of the calls that start at
+    /// one of `claimed` (a `Subscribe("x")` of a NATS or Redis client is not a Kafka consumer);
+    /// the calls that start at one of `unsure` keep their reading, flagged in the relations as
+    /// not known to be Kafka.
+    pub(crate) fn extract_claiming(
+        file_path: &Path,
+        content: &str,
+        repo_id: RepoId,
+        tree: &Tree,
+        claimed: &HashSet<usize>,
+        unsure: &HashSet<usize>,
+    ) -> (Vec<ContractNode>, GoRelations) {
         let file_path: FilePath = Arc::from(file_path);
         let mut nodes = Vec::new();
         let mut relations = GoRelations::default();
@@ -116,6 +147,10 @@ impl GoExtractor {
             0,
         );
 
+        raw_events.retain(|e| e.call_start.is_none_or(|s| !claimed.contains(&s)));
+        for e in raw_events.iter_mut() {
+            e.unsure = e.call_start.is_some_and(|s| unsure.contains(&s));
+        }
         Self::resolve_dependencies(content, &nodes, &raw_imports, &mut relations.dependencies);
         Self::resolve_events(
             &mut nodes,
@@ -506,6 +541,8 @@ impl GoExtractor {
             let line_end = node.end_position().row + 1;
             for lit in literals {
                 raw_events.push(RawEvent {
+                    call_start: Some(node.start_byte()),
+                    unsure: false,
                     line_start,
                     line_end,
                     topic: CompactStr::new(lit.as_str()),
@@ -536,6 +573,8 @@ impl GoExtractor {
             return;
         };
         raw_events.push(RawEvent {
+            call_start: None,
+            unsure: false,
             line_start: node.start_position().row + 1,
             line_end: node.end_position().row + 1,
             topic,
@@ -652,6 +691,11 @@ impl GoExtractor {
         if depth > crate::guard::AstGuard::MAX_NESTING_DEPTH {
             return;
         }
+        // `os.Getenv("KAFKA_TOPIC")` argument: the config key, never a topic literal.
+        if let Some(reference) = Self::config_ref(node, source) {
+            out.push(reference.to_string());
+            return;
+        }
         if node.kind() == "interpreted_string_literal" {
             if let Ok(text) = node.utf8_text(source) {
                 let unquoted = text.trim_matches('"');
@@ -727,8 +771,14 @@ impl GoExtractor {
             };
 
             if event.is_producer {
+                if event.unsure {
+                    relations.unsure_producers.push(relations.producers.len());
+                }
                 relations.producers.push((idx, event.topic));
             } else {
+                if event.unsure {
+                    relations.unsure_consumers.push(relations.consumers.len());
+                }
                 relations.consumers.push((idx, event.topic));
             }
         }
@@ -862,6 +912,9 @@ impl GoExtractor {
         if node.kind() == "var_spec" || node.kind() == "const_spec" {
             Self::resolve_var_spec_getenv_default(node, root, source, out);
         }
+        if node.kind() == "short_var_declaration" {
+            Self::collect_short_decl_config_refs(node, source, out);
+        }
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             Self::collect_getenv_default_consts(child, source, root, out, depth + 1);
@@ -891,6 +944,10 @@ impl GoExtractor {
             if value_node.kind() != "call_expression" {
                 continue;
             }
+            if let Some(reference) = Self::config_ref(value_node, source) {
+                out.insert(name.to_string(), reference);
+                continue;
+            }
             let Some(func) = value_node.child_by_field_name("function") else {
                 continue;
             };
@@ -912,6 +969,61 @@ impl GoExtractor {
                 }
             }
         }
+    }
+
+    /// `topic := os.Getenv("KAFKA_TOPIC")`: the local stands for that config key.
+    fn collect_short_decl_config_refs(
+        decl: Node,
+        source: &[u8],
+        out: &mut HashMap<String, CompactStr>,
+    ) {
+        let (Some(left), Some(right)) = (
+            decl.child_by_field_name("left"),
+            decl.child_by_field_name("right"),
+        ) else {
+            return;
+        };
+        let (mut left_cursor, mut right_cursor) = (left.walk(), right.walk());
+        let names = left.named_children(&mut left_cursor);
+        let values = right.named_children(&mut right_cursor);
+        for (name, value) in names.zip(values) {
+            let Ok(name) = name.utf8_text(source) else {
+                continue;
+            };
+            if let Some(reference) = Self::config_ref(value, source) {
+                out.entry(name.to_string()).or_insert(reference);
+            }
+        }
+    }
+
+    /// `os.Getenv("KEY")` or `viper.GetString("a.b")` as the `${KEY}` placeholder the
+    /// configuration files resolve; any other call is not a config read.
+    fn config_ref(call: Node, source: &[u8]) -> Option<CompactStr> {
+        if call.kind() != "call_expression" {
+            return None;
+        }
+        let func = call
+            .child_by_field_name("function")?
+            .utf8_text(source)
+            .ok()?;
+        if !matches!(func, "os.Getenv" | "viper.GetString" | "viper.Get") {
+            return None;
+        }
+        let args = call.child_by_field_name("arguments")?;
+        let first = args.named_child(0)?;
+        if args.named_child_count() != 1
+            || !matches!(
+                first.kind(),
+                "interpreted_string_literal" | "raw_string_literal"
+            )
+        {
+            return None;
+        }
+        let key = first
+            .utf8_text(source)
+            .ok()?
+            .trim_matches(|c: char| c == '"' || c == '`');
+        crate::config_ref::placeholder(key, None).map(CompactStr::new)
     }
 
     #[allow(clippy::manual_find)]

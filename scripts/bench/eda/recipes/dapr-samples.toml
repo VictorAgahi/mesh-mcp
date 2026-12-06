@@ -1,0 +1,36 @@
+# Dapr pub/sub: publish URL, subscription declarations
+
+[[engines.contracts.patterns]]
+name = "dapr-publish-url"
+kind = "topic_producer"
+file_pattern = "*.js"
+regex = '''v1\.0/publish/[\w-]+/([\w-]+)'''
+target_group = 1
+
+[[engines.contracts.patterns]]
+name = "dapr-js-subscription"
+kind = "topic_consumer"
+file_pattern = "*.js"
+regex = '''topic:\s*"([\w-]+)"'''
+target_group = 1
+
+[[engines.contracts.patterns]]
+name = "dapr-py-dict"
+kind = "topic_consumer"
+file_pattern = "*.py"
+regex = ''''topic':\s*'([\w-]+)''''
+target_group = 1
+
+[[engines.contracts.patterns]]
+name = "dapr-py-decorator"
+kind = "topic_consumer"
+file_pattern = "*.py"
+regex = '''\.subscribe\(\s*pubsub="[\w-]+",\s*topic="([\w-]+)"'''
+target_group = 1
+
+[[engines.contracts.patterns]]
+name = "dapr-cs-attribute"
+kind = "topic_consumer"
+file_pattern = "*.cs"
+regex = '''\[Topic\("[\w-]+",\s*"([\w-]+)"\)\]'''
+target_group = 1

@@ -5,9 +5,11 @@ MeshMCP for a user. This guide is written for you. Read it entirely before runni
 `mesh-mcp agent-guide` prints the copy matching the installed binary.
 
 MeshMCP is a local MCP server that indexes several repositories at once (declared symbols,
-imports, gRPC contracts, events/queues, docs) so an agent can answer cross-repository questions
-without reading everything. Its answers are only as good as its configuration, and a wrong
-configuration fails **quietly** (it indexes less, it does not error). Your job is to leave the
+imports, gRPC contracts, events/queues, docs) into a map that a person, a CI job or an agent can
+query, each row with a `path:line` to verify. It does not promise to make you faster or cheaper:
+measurements found no gain on questions that already name the job or the event, and
+zero-configuration recall is about half of the sites on public repositories. Its answers are only
+as good as its configuration, and a wrong configuration fails **quietly** (it indexes less, it does not error). Your job is to leave the
 user with a configuration you have **verified**, and to tell them plainly what you could not verify.
 
 ---
@@ -84,9 +86,12 @@ roots = [                                   # one entry per repository or source
   "${workspace_root}/services/*",           # a glob expands to one root per directory
   "${workspace_root}/docs",
 ]
-exclude_patterns = [                        # .gitignore is honored as well
-  "**/node_modules/**", "**/dist/**", "**/build/**", "**/target/**", "**/coverage/**",
-  "**/.env*", "**/secrets/**", "**/*.pem", "**/*.key",
+exclude_patterns = [                        # REPLACES the default list: keep the secret excludes
+  "**/.env*", "**/secrets/**", "**/*.pem", "**/*.key", "**/id_rsa*", "**/id_ed25519*",
+  "**/id_ecdsa*", "**/.npmrc", "**/.pypirc", "**/.dockercfg", "**/.docker/**", "**/.kube/**",
+  "**/*.jks", "**/*.p12", "**/*.pfx", "**/*.keystore",       # the default list, then your own:
+  "**/node_modules/**", "**/target/**", "**/build/**", "**/.venv/**", "**/.git/**",
+  "**/dist/**", "**/coverage/**",           # .gitignore is honored as well
 ]
 ```
 
@@ -132,7 +137,7 @@ Checklist, in this order:
 - **Docs**: `[engines.docs] paths` should point at real architecture/ADR folders.
 
 The full annotated reference:
-<https://github.com/VictorAgahi/causalmesh/blob/main/mesh-mcp.toml>.
+<https://github.com/VictorAgahi/mesh-mcp/blob/main/mesh-mcp.toml>.
 
 ---
 
@@ -154,12 +159,12 @@ finds `.agents/mesh-mcp.toml` in its working directory and starts or reuses a ba
   warning), and generates `.agents/mesh-mcp.toml` only if none exists.
 
   It also writes a short routing section into `CLAUDE.md` and `AGENTS.md` at the workspace root
-  (which tool answers which question, results as a verifiable `path:line` starting point, and the
+  (the questions an agent asks and the tool that answers each, results as a verifiable `path:line` starting point, and the
   `ToolSearch select:` line in `CLAUDE.md` only). The section sits between
   `<!-- mesh-mcp:begin … -->` and `<!-- mesh-mcp:end -->`; re-running `init` replaces it in place and
   never touches the rest of either file. If `.agents/skills/mesh-mcp/SKILL.md` exists, the section
   points to it: the team skill stays where every agent can read it, no copy under `.claude/`.
-  In one small bench (Volontariapp, one model, 3 runs; `CHANGELOG.md` 7.0.19) the routing was
+  In one small bench (one model, 3 runs) the routing was
   loaded in 0 of 3 runs when it only came from the server and in 3 of 3 once it was in `CLAUDE.md`.
   Treat that as one data point, not a general finding.
 
@@ -174,19 +179,23 @@ the directory). Pass `-c <path-to-mesh-mcp.toml>` if the client cannot start in 
 
 ## 5. Verify (mandatory)
 
+Then, if the workspace publishes or consumes events, run the "Configure event extraction" steps printed
+after section 7 by `mesh-mcp agent-guide` (also installed as the `mesh-mcp-setup` skill by
+`mesh-mcp init --write-ide-config`): they measure with `mesh-mcp coverage` and tell you what to add.
+
 ### 5.1 Health
 
 ```bash
 mesh-mcp doctor          # human-readable; --json for the same checks as JSON
 ```
 
-- No `✖` line may remain. Fix each one (the message says what is wrong) and re-run.
+- No `[error]` line may remain. Fix each one (the message says what is wrong) and re-run.
 - Read **Index health**: `N file(s) scanned, M indexed, K not indexed`. Compare N with what you
   expect (for each root, `git -C <repo> ls-files | wc -l`, minus excluded paths). A root that
   resolves to nothing, or a scanned count far below expectations, means `roots` or
   `exclude_patterns` is wrong. Files listed as not indexed are oversized or binary: an agent must
   read those directly.
-- `⚠ Root overlap`, `⚠ Duplicated submodule` (the same git submodule checked out in several roots,
+- `[warn] Root overlap`, `[warn] Duplicated submodule` (the same git submodule checked out in several roots,
   indexed once per copy) or `matched 0 files — likely dead config` lines point at config mistakes.
 
 ### 5.2 Answers against ground truth

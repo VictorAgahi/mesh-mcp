@@ -13,7 +13,7 @@ read only that range).
 | 3 | `crates/mesh-parsers/src/guard.rs` | the guard constants and `parse_with`: chapter 2, step 2 |
 | 4 | `crates/mesh-parsers/src/languages/mod.rs` | `extract_with_config`: the match on language that calls each extractor, and `FileIndex` |
 | 5 | `crates/mesh-parsers/src/languages/swift.rs` | one of the smallest extractors (declarations plus one route idiom); shows the shape of "walk a tree, emit nodes" |
-| 6 | `crates/mesh-core/src/contracts.rs` | `ContractGraph`, `add_node`, `reconcile_edges`: chapter 3 |
+| 6 | `crates/mesh-core/src/contracts/` | `ContractGraph`, `add_node`, `reconcile_edges`: chapter 3 |
 | 7 | `crates/mesh-core/src/state.rs` | `AppState`, `MeshSnapshot`, `install_snapshot`: chapter 5 |
 | 8 | `crates/mesh-server/src/tools/mod.rs` | the `McpTool` trait and `ToolRegistry::invoke`: chapter 4 |
 | 9 | `crates/mesh-server/src/tools/find_dependents.rs` | one small tool end to end: arguments, query, formatting |
@@ -59,7 +59,5 @@ Each exercise has an observable result. Use a scratch checkout.
 - An answer is stale: check the snapshot `generation` note and whether a Git operation is in progress.
 - A number in the docs: it should come from `docs/quality.md` with a date, platform and command, or it
   is not written (`AGENT.md`, rule 6).
-- A behaviour with a version number in the docs (7.1.8, 7.1.9, ...): read that version's entry in
-  `CHANGELOG.md` for the reason it exists.
 
 Back to the [index](README.md).

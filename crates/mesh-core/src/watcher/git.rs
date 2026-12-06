@@ -1,4 +1,4 @@
-//! Git-operation gate for the file watcher (Plan 4 step 4.2).
+//! Git-operation gate for the file watcher.
 //!
 //! A reload that runs while `git checkout`/`rebase`/`merge` is still rewriting the working tree
 //! reads a half-old, half-new disk and installs a snapshot that mixes both branches. This module
