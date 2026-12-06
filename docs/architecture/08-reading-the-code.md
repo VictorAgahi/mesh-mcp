@@ -59,7 +59,5 @@ Each exercise has an observable result. Use a scratch checkout.
 - An answer is stale: check the snapshot `generation` note and whether a Git operation is in progress.
 - A number in the docs: it should come from `docs/quality.md` with a date, platform and command, or it
   is not written (`AGENT.md`, rule 6).
-- A behaviour with a version number in the docs (7.1.8, 7.1.9, ...): read that version's entry in
-  `CHANGELOG.md` for the reason it exists.
 
 Back to the [index](README.md).

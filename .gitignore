@@ -4,7 +4,9 @@
 *.log
 *RFC*
 .claude/*
-!.claude/skills/
-!.claude/agents/
 scripts/bench/results/
 __pycache__/
+.mcp.json
+.agents/mesh-mcp.toml
+.cursor/
+.vscode/mcp.json

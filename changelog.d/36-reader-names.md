@@ -1,1 +1,0 @@
-- Axon and MediatR readers (review of #150 and #152): a variable typed as a collection or a future no longer names a message after its container, and a C# `using` alias is never taken for the event name (the site is dropped).

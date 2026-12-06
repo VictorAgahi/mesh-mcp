@@ -1,1 +1,0 @@
-- `trace_flow` (hops, places view) and the `visualize_mesh` flow view now print a route with its root's `http_prefix` / `[workspace.http_prefixes]`, like `smart_search` and `analyze_impact`; before, they printed it as declared. With no prefix configured the output is unchanged.

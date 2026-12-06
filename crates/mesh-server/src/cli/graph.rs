@@ -24,7 +24,7 @@ impl GraphCommand {
         let (graph, file_count) = WorkspaceIndexer::build_graph(&config, &allowed_roots, None);
 
         eprintln!(
-            "✔ Scanned {file_count} files across {} roots: {} contracts/nodes, {} causal links/edges.",
+            "[ok] Scanned {file_count} files across {} roots: {} contracts/nodes, {} causal links/edges.",
             allowed_roots.len(),
             graph.node_count(),
             graph.edge_count()
@@ -45,14 +45,14 @@ impl GraphCommand {
 
         let final_path = if let Some(out) = output_path {
             std::fs::write(out, &rendered)?;
-            eprintln!("✔ Saved topology visualization to: {}", out.display());
+            eprintln!("[ok] Saved topology visualization to: {}", out.display());
             Some(out.to_path_buf())
         } else if format.eq_ignore_ascii_case("html") {
             let cache_dir = dirs_or_temp_cache().join("mesh");
             std::fs::create_dir_all(&cache_dir)?;
             let temp_html = cache_dir.join("topology.html");
             std::fs::write(&temp_html, &rendered)?;
-            eprintln!("✔ Generated HTML topology: {}", temp_html.display());
+            eprintln!("[ok] Generated HTML topology: {}", temp_html.display());
             Some(temp_html)
         } else {
             // Commandment 3 exemption: this is the `graph` CLI subcommand's own output,
@@ -68,7 +68,7 @@ impl GraphCommand {
 
         if open_browser {
             if let Some(target_file) = final_path {
-                eprintln!("🚀 Opening topology in your default browser...");
+                eprintln!("Opening topology in your default browser...");
                 open_in_browser(&target_file);
             }
         }
@@ -90,7 +90,7 @@ impl GraphCommand {
 
         if let Some(out) = output_path {
             std::fs::write(out, format!("{rendered}\n"))?;
-            eprintln!("✔ Saved fingerprint to: {}", out.display());
+            eprintln!("[ok] Saved fingerprint to: {}", out.display());
         } else {
             // Same Commandment 3 exemption as `run` above: the `graph` subcommand
             // never runs the JSON-RPC loop, so its own output may use stdout.

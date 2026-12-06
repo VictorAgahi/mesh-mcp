@@ -1807,7 +1807,7 @@ message Outer {
         assert_eq!(same, WireDiff::default());
     }
 
-    /// Volontariapp 7.0.6 report, critical defect 3: a real renumbering
+    /// Shopapp 7.0.6 report, critical defect 3: a real renumbering
     /// (`EVENT_STATE_CANCELLED` 3 -> 5, 3 reused) was "no wire-format
     /// breaking change" because enums were not compared at all.
     #[test]

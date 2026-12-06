@@ -1,1 +1,0 @@
-- `scripts/bench/agent-ab/run.py` starts every `claude -p` without the operator's Claude Code session variables (`CLAUDECODE`, `CLAUDE_PID`, `CLAUDE_EFFORT`, `CLAUDE_CODE_*` except auth/provider names) and with `--setting-sources project,local`, and records `child_loaded` and `operator_leak` per row from the stream-json init event. No behaviour change of the product.

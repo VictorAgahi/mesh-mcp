@@ -27,7 +27,7 @@ Companion pages:
 - [`../parser-support.md`](../parser-support.md): what each language contributes.
 - [`../mcp-tools.md`](../mcp-tools.md): exact tool arguments and outputs.
 - [`../development.md`](../development.md): building, testing, extending.
-- [`../../CHANGELOG.md`](../../CHANGELOG.md): why things are the way they are, release by release.
+- [`../../CHANGELOG.md`](../../CHANGELOG.md): what each release changed.
 
 ## Conventions used in the guide
 

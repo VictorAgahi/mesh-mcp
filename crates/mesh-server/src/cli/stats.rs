@@ -251,7 +251,7 @@ impl StatsCommand {
         }
         if entries.is_empty() {
             eprintln!(
-                "ℹ No audit entries found in {} (window: {since_label}{})",
+                "[info] No audit entries found in {} (window: {since_label}{})",
                 path.display(),
                 session.map_or(String::new(), |s| format!(", session: {s}"))
             );

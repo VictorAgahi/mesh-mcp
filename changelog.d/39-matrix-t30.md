@@ -1,1 +1,0 @@
-- Support matrix regenerated after the Kafka Streams reader: 541/1016 production sites.

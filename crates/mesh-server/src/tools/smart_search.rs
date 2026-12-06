@@ -1032,7 +1032,7 @@ impl SmartSearchTool {
     /// Only the value is replaced — quotes included, trailing `,` / `;` kept —
     /// so the snippet stays valid code or JSON. 7.0.6 replaced everything after
     /// the separator, dropped the `const`/`let` lines entirely (a key with a
-    /// space was "not a key"), and masked non-secrets (Volontariapp report):
+    /// space was "not a key"), and masked non-secrets (Shopapp report):
     /// see [`Self::is_not_a_secret`].
     fn redact_sensitive_line(line: &str, is_code: bool) -> String {
         // A credential written as a `${key:default}` placeholder default (a connection string,
@@ -1245,10 +1245,10 @@ mod tests {
         );
     }
 
-    /// Volontariapp 7.0.6 report, section 3.1: one secret printed in clear,
+    /// Shopapp 7.0.6 report, section 3.1: one secret printed in clear,
     /// three non-secrets masked (one of them breaking the JSON around it).
     #[test]
-    fn redaction_cases_from_the_volontariapp_report() {
+    fn redaction_cases_from_the_shopapp_report() {
         let r = PropertyRegistry::REDACTED_PLACEHOLDER;
         let code = |l: &str| SmartSearchTool::redact_sensitive_line(l, true);
         let conf = |l: &str| SmartSearchTool::redact_sensitive_line(l, false);

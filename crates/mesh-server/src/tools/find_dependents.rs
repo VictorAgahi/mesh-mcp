@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 pub struct FindDependentsArgs {
     #[schemars(
         with = "String",
-        description = "Target contract name (ex: 'UserAuthRequest') or package identifier (ex: '@volontariapp/domain-user') to trace reverse dependencies for."
+        description = "Target contract name (ex: 'UserAuthRequest') or package identifier (ex: '@shopapp/domain-user') to trace reverse dependencies for."
     )]
     pub target: CompactStr,
 
@@ -434,7 +434,7 @@ impl McpTool for FindDependentsTool {
         let mut text = String::new();
         if resolved.how == DependentsMatch::Substring {
             text.push_str(&format!(
-                "> ⚠ Nothing imports, declares or calls `{}` exactly. The results below are import strings that merely *contain* it (heuristic): check each one.\n\n",
+                "> [warn] Nothing imports, declares or calls `{}` exactly. The results below are import strings that merely *contain* it (heuristic): check each one.\n\n",
                 args.target
             ));
         }

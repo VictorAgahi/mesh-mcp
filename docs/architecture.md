@@ -115,9 +115,8 @@ other clients keep being served meanwhile. Indexing runs on Rayon (section 8).
 ### 3.4 Broker-qualified topic keys
 
 A topic key is the lower-cased name (`normalize_topic_key`) and names a channel, not the broker that
-carries it. Up to 8.x a Kafka topic `orders`, a RabbitMQ queue `orders` and an SNS topic `orders`
-collapsed into one key, so a producer of one appeared linked to a consumer of another. Since 9.0
-(ticket T7) each producer and consumer may carry the `Broker` its client library speaks to
+carries it. Were the broker ignored, a Kafka topic `orders`, a RabbitMQ queue `orders` and an SNS topic `orders`
+would collapse into one key, and a producer of one would appear linked to a consumer of another. So each producer and consumer may carry the `Broker` its client library speaks to
 (`mesh_core::Broker`: `kafka`, `rabbitmq`, `redis`, `nats`, `mqtt`, `sqs`, `sns`, `kinesis`,
 `eventbridge`, `pubsub`, `pulsar`, `servicebus`, `eventhubs`, `stomp`, `bull`, `beequeue`,
 `inproc` for the application's own buses, [parser support 3.5](parser-support.md#35-in-process-buses-and-schedules),
@@ -128,7 +127,7 @@ collapsed into one key, so a producer of one appeared linked to a consumer of an
   per-file record `FileIndex::producer_brokers` / `consumer_brokers` carries it through the parse
   cache, `SCHEMA_VERSION` 16).
 - The topic pass makes one hub node per name while at most one broker is known for it: the hub is
-  named `orders`, exactly as before 9.0, and takes every site of the name. When two or more known
+  named `orders`, the bare name, and takes every site of the name. When two or more known
   brokers use the name, it makes one hub per broker, named `kafka:orders`, `rabbitmq:orders` (the
   qualifier is the broker slug). The hubs are in broker declaration order, so the output is
   deterministic and a delta reconcile equals a full one.
@@ -160,7 +159,7 @@ collapsed into one key, so a producer of one appeared linked to a consumer of an
 - Golden files write a name used on two or more brokers of a corpus as `<broker>:<name>`
   (`tests/golden/events/SCHEMA.md`).
 
-### 3.5 Payload types per topic (9.0 T11)
+### 3.5 Payload types per topic
 
 The events analogue of the `.proto` wire check. TypeScript / JavaScript and Java files carry
 `FileIndex::payload` (`mesh_core::PayloadFacts`, parse cache `SCHEMA_VERSION` 26), extracted in
@@ -205,7 +204,7 @@ Placeholder and wildcard hubs are left out.
 
 ---
 
-### 3.6 AsyncAPI export and declared-versus-code diff (9.0 T12)
+### 3.6 AsyncAPI export and declared-versus-code diff
 
 `export_asyncapi` adds no state: it reads the snapshot like `event_anomalies` (the topic hubs per
 broker, the payload facts of 3.5) and, for `mode: diff`, re-reads the declared AsyncAPI files the
@@ -306,7 +305,7 @@ YAML is read event by event (`mesh_core::yaml_stream`, driving libyaml through `
 rather than loaded as a whole document. Alias replay is charged to per-file budgets (events and
 replayed bytes, proportional to the file size), and flattened Spring properties to an output
 budget; a file over budget ingests nothing. Markdown is split into sections under a per-file
-memory budget. The measurements that motivated this are in `quality.md`, step 4.9.
+memory budget. The measurements that motivated this are in `quality.md`.
 
 ---
 
@@ -344,7 +343,7 @@ entirely on how much of it is function bodies; no general percentage is claimed.
   response is flushed before the process exits.
 - Notifications (no `id`) never receive a reply. Methods: `initialize`, `ping`, `tools/list`,
   `tools/call`; anything else is `-32601`.
-- In proxy mode, `mesh-mcp run` first sends one hello line naming its view (8.0.0, see 8.1) and
+- In proxy mode, `mesh-mcp run` first sends one hello line naming its view (see 8.1) and
   waits for the daemon's ack; no client byte is forwarded before it (the client's `initialize`
   waits in the stdin buffer). After the ack it copies bytes between stdio and the daemon socket
   without adding any. If the daemon dies mid-session the proxy exits with status 1 and logs the
@@ -368,8 +367,7 @@ Rayon pool whose threads lower their own priority. It comes in two priorities
 | Linux | `setpriority(PRIO_PROCESS, 0, 10)` | `setpriority(PRIO_PROCESS, 0, 5)` |
 | Windows | `SetThreadPriority(.., THREAD_PRIORITY_BELOW_NORMAL)`, then `THREAD_MODE_BACKGROUND_BEGIN` (the latter alone does not change the reported CPU priority) | `THREAD_PRIORITY_BELOW_NORMAL` only |
 
-The background class is starved on a busy machine; a config edit that waited on it took minutes
-(7.1.9), which is why the second priority exists.
+The background class is starved on a busy machine; a config edit that waited on it took minutes, which is why the second priority exists.
 
 The file watcher (`crates/mesh-core/src/watcher.rs`) debounces events for 150 ms, coalesces a
 burst into one queued reload, and hands the changed paths to `WorkspaceIndexer::reload_paths`,
@@ -392,11 +390,11 @@ only files whose size or mtime changed, confirmed by content hash).
 Files the guards refuse (oversized, binary, a line over 1,024 bytes, nesting) never enter the VFS,
 so they would look changed on every reload. The indexer remembers each refused file with the stat
 it had before it was read and reads it again only once its mtime or size moves; the memo is pruned
-against every crawl (7.1.9).
+against every crawl.
 
 The daemon transport is a Unix domain socket on macOS/Linux and a named pipe on Windows.
 
-### 8.1 One `meshd` per repository, one view per worktree (8.0.0)
+### 8.1 One `meshd` per repository, one view per worktree
 
 Inside a Git repository the daemon is named by the repository: `meshd-<family_id>.sock`
 (`\\.\pipe\mesh-mcp-<user>-<family_id>` on Windows), where `family_id`
@@ -433,9 +431,9 @@ pool, the config-reload pool, the audit logger and the repository's parse cache 
 - **doctor** reads the views (worktree, config, sessions, builds since start) from the meta
   file, which the daemon rewrites atomically whenever a view is built or dropped.
 
-### 8.1b One `meshd` per workspace outside Git (P0 step 1.8)
+### 8.1b One `meshd` per workspace outside Git 
 
-Before P0 step 1.8, every `meshd` on a machine bound the same one-per-user socket
+A single shared socket would have every `meshd` on a machine bind the same one-per-user socket
 (`~/.cache/mesh/meshd.sock`) regardless of which workspace it was indexing — two unrelated
 repos open in two IDE windows would race to bind it, and whichever lost would have its
 `mesh-mcp` sessions silently served by the *other* repo's daemon (idempotence invariant I7: a
@@ -461,7 +459,7 @@ still-empty default snapshot — and `mesh-mcp`'s own wait for the socket to app
 longer a race against a large repo's indexing time, since the socket now exists independently of
 how long that indexing takes.
 
-### 8.1a The daemon follows its config (7.1.7, 7.1.9)
+### 8.1a The daemon follows its config
 
 `meshd` does not hold a fixed `AppState`: it serves a `WorkspaceHost`
 (`crates/mesh-daemon/src/host.rs`). On a request (at most every 250 ms) and on an idle poll every 2 s, it reads and hashes the
@@ -476,13 +474,13 @@ already applied when the next request comes.
 How much work the swap does depends on the edit (`mesh_core::reload_kind`): display-only keys swap
 the config over the running index, a changed `[[engines.contracts.patterns]]` re-extracts only the
 files it applies to, anything else rebuilds the index through the parse cache. The detail, the
-test strategy and the key table are in [`development.md`](development.md#what-a-config-edit-costs-719).
+test strategy and the key table are in [`development.md`](development.md#what-a-config-edit-costs).
 
 A workspace that resolves to `/`, a drive root or the user's home with no config file is refused
 before any daemon is spawned (`mesh_core::guard_workspace_root`, `crates/mesh-core/src/root_guard.rs`):
 the session stays up and answers every `tools/call` with an error naming the directory.
 
-### 8.2 One parse cache per repository, under a quota (plan 4 step 4.4, 8.0.0)
+### 8.2 One parse cache per repository, under a quota
 
 The persistent parse cache (`PersistentIndexCache`, `crates/mesh-core/src/index_cache.rs`) is
 one database per Git repository: `~/.cache/mesh-mcp/workspaces/<cache_family_id>/index-cache.db`
@@ -522,10 +520,10 @@ The cache key of a file folds in its content hash, its `RepoId`, the extraction-
 and, for a JavaScript / TypeScript file, the `tsconfig` / `jsconfig` `paths` and `package.json`
 `imports` aliases that govern it, so editing an alias config re-extracts exactly the files under it.
 The fingerprint does not depend on the workspace roots (adding a root does not invalidate the
-cache). The record schema is versioned (`SCHEMA_VERSION` in `index_cache.rs`, 16 at 9.0.0) and the
+cache). The record schema is versioned (`SCHEMA_VERSION` in `index_cache.rs`) and the
 daemon id folds in the binary version.
 
-### 8.3 Kernel network sandbox of `meshd` (Linux, plan 4 step 4.10)
+### 8.3 Kernel network sandbox of `meshd` (Linux)
 
 MeshMCP has no network code. On Linux, `meshd` also has the kernel guarantee it: right after
 binding its Unix socket (`server::run_uds_server_then`), it installs a seccomp-bpf filter
@@ -596,7 +594,7 @@ compliance control, and a user with access to the file can delete it.
   in the same row — meaning those three fields could be altered without breaking chain
   verification. v2 closes that.
 
-  Error detail (7.1.8). Every row stays chain v2 with the v2 input above, so an older binary
+  Error detail. Every row stays chain v2 with the v2 input above, so an older binary
   still verifies the whole chain (it neither sees nor verifies the detail). An `ERROR` row also
   stores a short sanitized `error_detail` (`{"class","code","message"}`: message cut to 200
   characters; serde-echoed user values dropped, secrets masked, home directories collapsed to

@@ -5,9 +5,11 @@ MeshMCP for a user. This guide is written for you. Read it entirely before runni
 `mesh-mcp agent-guide` prints the copy matching the installed binary.
 
 MeshMCP is a local MCP server that indexes several repositories at once (declared symbols,
-imports, gRPC contracts, events/queues, docs) so an agent can answer cross-repository questions
-without reading everything. Its answers are only as good as its configuration, and a wrong
-configuration fails **quietly** (it indexes less, it does not error). Your job is to leave the
+imports, gRPC contracts, events/queues, docs) into a map that a person, a CI job or an agent can
+query, each row with a `path:line` to verify. It does not promise to make you faster or cheaper:
+measurements found no gain on questions that already name the job or the event, and
+zero-configuration recall is about half of the sites on public repositories. Its answers are only
+as good as its configuration, and a wrong configuration fails **quietly** (it indexes less, it does not error). Your job is to leave the
 user with a configuration you have **verified**, and to tell them plainly what you could not verify.
 
 ---
@@ -162,7 +164,7 @@ finds `.agents/mesh-mcp.toml` in its working directory and starts or reuses a ba
   `<!-- mesh-mcp:begin … -->` and `<!-- mesh-mcp:end -->`; re-running `init` replaces it in place and
   never touches the rest of either file. If `.agents/skills/mesh-mcp/SKILL.md` exists, the section
   points to it: the team skill stays where every agent can read it, no copy under `.claude/`.
-  In one small bench (Volontariapp, one model, 3 runs; `CHANGELOG.md` 7.0.19) the routing was
+  In one small bench (one model, 3 runs) the routing was
   loaded in 0 of 3 runs when it only came from the server and in 3 of 3 once it was in `CLAUDE.md`.
   Treat that as one data point, not a general finding.
 
@@ -187,13 +189,13 @@ after section 7 by `mesh-mcp agent-guide` (also installed as the `mesh-mcp-setup
 mesh-mcp doctor          # human-readable; --json for the same checks as JSON
 ```
 
-- No `✖` line may remain. Fix each one (the message says what is wrong) and re-run.
+- No `[error]` line may remain. Fix each one (the message says what is wrong) and re-run.
 - Read **Index health**: `N file(s) scanned, M indexed, K not indexed`. Compare N with what you
   expect (for each root, `git -C <repo> ls-files | wc -l`, minus excluded paths). A root that
   resolves to nothing, or a scanned count far below expectations, means `roots` or
   `exclude_patterns` is wrong. Files listed as not indexed are oversized or binary: an agent must
   read those directly.
-- `⚠ Root overlap`, `⚠ Duplicated submodule` (the same git submodule checked out in several roots,
+- `[warn] Root overlap`, `[warn] Duplicated submodule` (the same git submodule checked out in several roots,
   indexed once per copy) or `matched 0 files — likely dead config` lines point at config mistakes.
 
 ### 5.2 Answers against ground truth

@@ -7,7 +7,7 @@ The repository comes from corpus.json: name, url (github https), sha, kind, opti
 (list of directories), split ("dev" or "held-out"). A held-out repository is validated (is the truth right?) but
 never read to fix mesh-mcp. Cloned code is untrusted data: nothing in it is run or built.
 
-usage: bench_repo.py NAME [NAME ...] [--binary BIN --label RUN] [--root ~/bench-repos-eda] [--keep-truth]
+usage: bench_repo.py NAME [NAME ...] [--binary BIN --label RUN] [--root $BENCH_REPOS_EDA] [--keep-truth]
 """
 import argparse
 import json
@@ -88,7 +88,7 @@ NOT JUDGED YET.
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("names", nargs="+")
-    ap.add_argument("--root", default=os.path.expanduser("~/bench-repos-eda"))
+    ap.add_argument("--root", default=os.environ.get("BENCH_REPOS_EDA", os.path.expanduser("~/.cache/mesh-bench/eda")))
     ap.add_argument("--corpus", default=str(HERE / "corpus.json"))
     ap.add_argument("--binary", help="mesh-mcp binary to compare against the truth")
     ap.add_argument("--label", default="candidate", help="results/<label>/ for the comparison")

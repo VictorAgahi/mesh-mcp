@@ -1,1 +1,0 @@
-- tasks-eda-big `tool_check.py`: follows the tool's `offset` paging hint (up to 20 pages) and leaves the "unbound" answer blocks out of the noise figure; TOOL_CHECK.md records this post-hoc amendment and blind init run 2 (E6 strict recall 0.923 at 67 result lines per mention; E1-E5 unchanged). Bench tooling and docs only, no `SCHEMA_VERSION` change.

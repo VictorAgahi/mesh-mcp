@@ -1073,7 +1073,7 @@ impl GraphRenderer {
         ctx.setLineDash([]);
 
         ctx.font = '700 14px "JetBrains Mono", monospace';
-        const titleText = `🗂 ${{r.name}} (${{r.count}})`;
+        const titleText = `${{r.name}} (${{r.count}})`;
         const textWidth = ctx.measureText(titleText).width;
 
         ctx.fillStyle = 'rgba(11, 12, 16, 0.92)';
@@ -1101,7 +1101,7 @@ impl GraphRenderer {
 
         // Cluster Title Pill
         ctx.font = '600 12px "JetBrains Mono", monospace';
-        const titleText = `📦 ${{c.name}} (${{c.count}})`;
+        const titleText = `${{c.name}} (${{c.count}})`;
         const textWidth = ctx.measureText(titleText).width;
 
         ctx.fillStyle = 'rgba(11, 12, 16, 0.85)';

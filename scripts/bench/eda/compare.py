@@ -10,7 +10,7 @@ edges as sites (file, line, role, topic, confidence), drop test files with the s
 
 Recall is measured against a regex scan: a "mesh extra" may be a real site the scan missed (see notes/<repo>.md).
 
-usage: compare.py --binary BIN --label 9.0.0 [--root ~/bench-repos-eda] [--baseline results/<label>]
+usage: compare.py --binary BIN --label 9.0.0 [--root $BENCH_REPOS_EDA] [--baseline results/<label>]
                   [--config-extra FILE.toml] [--fail-on-loss] [repo ...]
 """
 import argparse
@@ -115,7 +115,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--binary", required=True)
     ap.add_argument("--label", required=True)
-    ap.add_argument("--root", default=os.path.expanduser("~/bench-repos-eda"))
+    ap.add_argument("--root", default=os.environ.get("BENCH_REPOS_EDA", os.path.expanduser("~/.cache/mesh-bench/eda")))
     ap.add_argument("--corpus", default=str(HERE / "corpus.json"))
     ap.add_argument("--baseline")
     ap.add_argument("--recipes", help="directory of per-repo recipes (<label>.toml, regex patterns / declared calls) appended to the config of that repo")

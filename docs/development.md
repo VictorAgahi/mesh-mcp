@@ -21,8 +21,7 @@ Building, testing and extending MeshMCP. New to the project or to Rust? Read the
   macOS determinism and release smoke checks every Monday and on demand; it never blocks a merge.
   Platform-only code (`cfg(target_os)` QoS and `nice`, Windows path handling) is therefore not
   built per pull request: say so in the PR when you touch it. Pull requests that only change
-  `docs/**`, `*.md`, `changelog.d/**`, `scripts/bench/eda/**`, `scripts/dev/**` or
-  `.claude/skills/**` skip the Rust jobs; a new push cancels the run still going for the same ref.
+  `docs/**`, `*.md`, `scripts/bench/eda/**` or `scripts/dev/**` skip the Rust jobs; a new push cancels the run still going for the same ref.
 
 ---
 
@@ -77,11 +76,10 @@ loop. The root `Makefile` is the interface (`make help` lists every target):
 | `make symbols Q=name` | symbol lookup with our own `smart_search` (decapitated bodies) instead of reading a 4k-line file |
 | `make ci-local` | what the Linux PR CI runs (slow, rarely needed) |
 
-`make symbols` needs the stable tool binary `~/cargo-targets/dev-tools/mesh-mcp` (`make tools-refresh`, run on a
-fresh `p9/base`). An MCP session's own `smart_search` indexes whatever checkout its server was started on, so it
+`make symbols` needs the stable tool binary `$MESH_DEV_DIR/dev-tools/mesh-mcp` (`make tools-refresh`, run on a
+fresh checkout of the default branch; `MESH_DEV_DIR` defaults to `~/.cache/mesh-mcp-dev`). An MCP session's own `smart_search` indexes whatever checkout its server was started on, so it
 may not see your branch; `make symbols` indexes the current worktree. The Rust parser is weaker than the
-others: a file with a line over 1 KB is not indexed, use `rg` and `Read` for those. Per-area playbooks (key files,
-exact commands, invariants, traps, fixtures) are in [`docs/dev/areas/`](dev/areas/); agent skills in `.claude/skills/`.
+others: a file with a line over 1 KB is not indexed, use `rg` and `Read` for those. Agent skills for each area (key files, invariants, traps) are in `.agents/skills/`.
 
 `[profile.dev] debug = "line-tables-only"` (root `Cargo.toml`) cut a cold `cargo test --workspace --no-run`
 from 64 s to 46 s and the target dir from 5.8 GB to 5.1 GB; backtraces keep file and line, a debugger loses local
@@ -239,18 +237,18 @@ What it actually checks:
   permissions, orphaned socket, daemon version drift, daemon seccomp confinement (Linux),
   legacy machine-wide cache, corrupt workspace cache, orphaned per-version cache directories, and
   audit-chain verification (reported, never repaired).
-- **Daemon config** (7.1.7): `meshd` records which config hash it serves
+- **Daemon config**: `meshd` records which config hash it serves
   (`<cache>/meshd/<workspace_id>.config.json`); doctor warns when the file on disk differs or the
-  daemon refused it (only while the refused bytes are still on disk), or, for a pre-7.1.7 daemon
+  daemon refused it (only while the refused bytes are still on disk), or, for a daemon
   with no record, when the config is newer than the daemon's `.meta` file, with the remedy. It also
-  shows the last reload (kind, duration, age; 7.1.9). When the config does not parse, doctor says
+  shows the last reload (kind, duration, age). When the config does not parse, doctor says
   so and adds that the daemon still serves its previous config (hash and age), or that no daemon
   is running.
-- **`[workspace.http_prefixes]`** (7.1.9): a key that matches no root is a warning.
-- **Workspace root** (7.1.7): an error when the workspace resolves to `/`, a drive root or HOME
+- **`[workspace.http_prefixes]`**: a key that matches no root is a warning.
+- **Workspace root**: an error when the workspace resolves to `/`, a drive root or HOME
   with no config file (`mesh_core::guard_workspace_root`); the index-health scan is then skipped.
 
-### The daemon follows its config (7.1.7)
+### The daemon follows its config
 
 `meshd` serves a `WorkspaceHost` (`crates/mesh-daemon/src/host.rs`) instead of a fixed `AppState`
 (`config` and `allowed_roots` are immutable, only the snapshot hot-swaps). Per request (at most
@@ -268,7 +266,7 @@ touch `~/.cache/mesh-mcp`. Only the main toml is followed. Tests:
 `host::tests` edit a config on disk and observe the state change, and an invalid edit keep the old
 state.
 
-### What a config edit costs (7.1.9)
+### What a config edit costs
 
 A reload is classified before it runs (`mesh_core::reload_kind`, `ReloadKind`):
 

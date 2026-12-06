@@ -1,1 +1,0 @@
-- Add arm F to `scripts/bench/agent-ab/run.py`: arm B with one fixed sentence naming the MeshMCP tools appended to the prompt, so an A/F campaign measures what the tool is worth once used, apart from routing. No behaviour change of the product.

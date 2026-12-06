@@ -2,10 +2,10 @@
 # make verify: release build + the golden event scorer run twice (trace_flow chains); the two runs
 # must be byte-identical. EXPECT (optional, first 12 hex of shasum) is the hash the base produces:
 # it is passed in, never hard-coded, because it changes with every extraction change.
-# usage: verify.sh [WT=<worktree>] TARGET=<target dir name under ~/cargo-targets> [EXPECT=<sha12>]
+# usage: verify.sh [WT=<worktree>] TARGET=<target dir name under $MESH_DEV_DIR> [EXPECT=<sha12>]
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-WT="${WT:-$ROOT}"; TARGET="${TARGET:?TARGET=<name under ~/cargo-targets>}"; EXPECT="${EXPECT:-}"
-TGT="$HOME/cargo-targets/$TARGET"; BIN="$TGT/release/mesh-mcp"
+WT="${WT:-$ROOT}"; TARGET="${TARGET:?TARGET=<name under $MESH_DEV_DIR>}"; EXPECT="${EXPECT:-}"
+TGT="$MESH_DEV_DIR/$TARGET"; BIN="$TGT/release/mesh-mcp"
 CARGO_TARGET_DIR="$TGT" cargo build --release -p mesh-server --manifest-path "$WT/Cargo.toml" 2>&1 | tail -2
 for i in 1 2; do
   HOME_TMP="$(mktemp -d)"

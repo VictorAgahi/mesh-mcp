@@ -2580,7 +2580,7 @@ export class Seed {
                     .is_some_and(|m| !m.starts_with(['=', '~']))));
     }
 
-    /// Volontariapp 7.0.6 report, defect 9: a barrel (`export * from …`) and
+    /// Shopapp 7.0.6 report, defect 9: a barrel (`export * from …`) and
     /// a spec made only of `describe` calls have no declaration, so their
     /// imports had no node to hang on and `find_dependents` never listed them.
     #[test]
@@ -2588,19 +2588,19 @@ export class Seed {
         let mut graph = ContractGraph::new();
         crate::languages::PolyglotIndexer::index_file(
             Path::new("npm-packages/packages/bridge/src/index.ts"),
-            "export * from '@volontariapp/config';\nexport * from './bridge';\n",
+            "export * from '@shopapp/config';\nexport * from './bridge';\n",
             0,
             &mut graph,
         );
         crate::languages::PolyglotIndexer::index_file(
             Path::new("svc/test/users-trigger.int.spec.ts"),
-            "import { Streams } from '@volontariapp/config';\n\ndescribe('trigger', () => {\n  it('emits', () => expect(Streams).toBeDefined());\n});\n",
+            "import { Streams } from '@shopapp/config';\n\ndescribe('trigger', () => {\n  it('emits', () => expect(Streams).toBeDefined());\n});\n",
             1,
             &mut graph,
         );
         graph.reconcile_edges();
         let files: Vec<String> = graph
-            .find_dependents("@volontariapp/config")
+            .find_dependents("@shopapp/config")
             .iter()
             .map(|n| n.file_path.display().to_string())
             .collect();
@@ -2619,7 +2619,7 @@ export class Seed {
         );
     }
 
-    /// Volontariapp 7.0.6 report, defects 1 and 2: the gateway's call to
+    /// Shopapp 7.0.6 report, defects 1 and 2: the gateway's call to
     /// `CreateEvent` goes through a field bound in a base class of another
     /// file, and a neighbour RPC (`CreateEventNode`) must not be traced as it.
     #[test]
@@ -2757,7 +2757,7 @@ export class Plain {
     #[test]
     fn test_ts_extractor() {
         let code = r#"
-import { UserAuthRequest } from '@volontariapp/domain-user';
+import { UserAuthRequest } from '@shopapp/domain-user';
 
 @Controller('auth')
 export class AuthController {
@@ -2783,9 +2783,7 @@ export class AuthController {
         // One module-path-level entry plus one entry per named specifier
         // (here just `UserAuthRequest`).
         assert_eq!(imports.len(), 2);
-        assert!(imports
-            .iter()
-            .any(|(_, t)| t == "@volontariapp/domain-user"));
+        assert!(imports.iter().any(|(_, t)| t == "@shopapp/domain-user"));
         assert!(imports.iter().any(|(_, t)| t == "UserAuthRequest"));
         assert!(nodes.iter().any(|n| n.name == "AuthController"));
         assert!(nodes

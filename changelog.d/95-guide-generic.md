@@ -1,1 +1,0 @@
-- The agent guide (`mesh-mcp agent-guide`, the `mesh-mcp-setup` skill) no longer cites an identifier of a benchmark system in an example, and a test keeps saleor, novu and vendure identifiers out of it (they are the systems the blind init runs are measured on).

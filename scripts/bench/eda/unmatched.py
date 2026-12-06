@@ -7,7 +7,7 @@ what they miss. Expect noise: rows are clustered by idiom so a reader judges a c
 
 A call/annotation/interface line is "covered" when a truth site sits within COVER lines in the same file.
 
-usage: unmatched.py LABEL [--root ~/bench-repos-eda] [--dir CLONE_DIR_NAME] [--out FILE] [--top 40]
+usage: unmatched.py LABEL [--root $BENCH_REPOS_EDA] [--dir CLONE_DIR_NAME] [--out FILE] [--top 40]
 """
 import argparse
 import json
@@ -126,7 +126,7 @@ def render(label, clusters, top):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("label")
-    ap.add_argument("--root", default=os.path.expanduser("~/bench-repos-eda"))
+    ap.add_argument("--root", default=os.environ.get("BENCH_REPOS_EDA", os.path.expanduser("~/.cache/mesh-bench/eda")))
     ap.add_argument("--dir", help="clone directory name when it differs from the label")
     ap.add_argument("--out")
     ap.add_argument("--top", type=int, default=40)

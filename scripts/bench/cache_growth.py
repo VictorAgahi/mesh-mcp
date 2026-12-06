@@ -96,7 +96,7 @@ def boot(binary, ws, home, sock):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("binary")
-    ap.add_argument("--corpus", default=os.path.expanduser("~/bench-repos/mesh-synth-5k"))
+    ap.add_argument("--corpus", default=os.path.join(os.environ.get("BENCH_REPOS", os.path.expanduser("~/.cache/mesh-bench/repos")), "mesh-synth-5k"))
     ap.add_argument("--seed", type=int, default=44)
     ap.add_argument("--json")
     ap.add_argument("--max-size-mb", type=int)

@@ -15,10 +15,8 @@ on:
     paths-ignore:
       - "docs/**"
       - "**/*.md"
-      - "changelog.d/**"
       - "scripts/bench/eda/**"
       - "scripts/dev/**"
-      - ".claude/skills/**"
 
 concurrency:
   group: golden-${{ github.ref }}
@@ -39,8 +37,6 @@ jobs:
         run: |
           python3 -I scripts/golden/test_score_events.py
           python3 -I scripts/bench/agent-ab/test_run.py
-          python3 -I scripts/bench/agent-ab/tasks-multi2/test_tasks.py
-          python3 -I scripts/bench/agent-ab/tasks-eda-big/test_tasks.py
 
       - name: "Install Rust stable"
         uses: dtolnay/rust-toolchain@stable

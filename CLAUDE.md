@@ -8,8 +8,6 @@
 
 ## 1. Quick Command Reference
 
-All CLI commands are optimized through the **RTK (Rust Token Killer)** proxy hook for token savings.
-
 ### Essential Build & Test Commands
 ```bash
 # Build workspace in debug mode
@@ -29,14 +27,6 @@ cargo run -p mesh-server -- doctor
 
 # Run MCP server locally over stdio
 cargo run -p mesh-server -- run
-```
-
-### RTK Meta Commands
-```bash
-rtk gain              # Display token savings analytics
-rtk gain --history    # Show command usage history with savings
-rtk discover          # Analyze command history for optimization opportunities
-rtk proxy <cmd>       # Execute raw command without filtering (debugging only)
 ```
 
 ---
@@ -97,7 +87,7 @@ Claude Code must strictly enforce these invariants on every edit:
 
 - **Pure Rust**: No mock code, no stubs (`todo!()`, `unimplemented!()`).
 - **Zero Unwrap in Production**: Use `?` operator and `thiserror` for error management. `unwrap()` is strictly forbidden outside `#[cfg(test)]`.
-- **AST Decapitation**: Strip function bodies into `{ /* stripped */ }` or `...` to minimize token consumption (the reduction depends on the file; no general figure is claimed until the pilot A/B in `docs/pilot-scorecard.md` measures agent token use).
+- **AST Decapitation**: Strip function bodies into `{ /* stripped */ }` or `...` to minimize token consumption (the reduction depends on the file; no general figure is claimed; see `docs/benchmarks.md` for how agent token use is measured).
 - **Markdown Payloads**: Format tool outputs in dense GitHub Flavored Markdown rather than raw JSON (avoids escaping overhead).
 
 ---

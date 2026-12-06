@@ -3,7 +3,7 @@
 instead of reading a 4k-line file. Starts `mesh-mcp run --standalone` with an isolated HOME and audit DB, a
 config generated in a temp dir (roots = the current worktree), asks one question, prints the answer, exits.
 
-Binary: ~/cargo-targets/dev-tools/mesh-mcp (override with MESH_DEV_BIN). Refresh it with
+Binary: $MESH_DEV_DIR/dev-tools/mesh-mcp (override with MESH_DEV_BIN). Refresh it with
 `make tools-refresh` from a worktree that is on a fresh p9/base (release build, then copy).
 
 Limits: the session's MCP `smart_search` indexes the MAIN checkout (8.0.1) and cannot see 9.0 code; this
@@ -32,7 +32,7 @@ def main():
     ap.add_argument("--limit", type=int, default=10)
     ap.add_argument("--root", help="workspace root to index (default: the git worktree of the cwd)")
     a = ap.parse_args()
-    binary = Path(os.environ.get("MESH_DEV_BIN", Path.home() / "cargo-targets/dev-tools/mesh-mcp"))
+    binary = Path(os.environ.get("MESH_DEV_BIN", Path(os.environ.get("MESH_DEV_DIR", Path.home() / ".cache/mesh-mcp-dev")) / "dev-tools/mesh-mcp"))
     if not binary.is_file():
         sys.exit(f"symbols: no tool binary at {binary}; build it: make tools-refresh")
     root = Path(a.root or subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()).resolve()

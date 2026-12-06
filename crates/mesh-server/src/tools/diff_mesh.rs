@@ -3049,7 +3049,7 @@ func Connect(conn any) {
         assert_eq!(view.root(&roots[1]), "b/api");
     }
 
-    // --- NestJS gateway fixture (the Volontariapp field patterns) ----------
+    // --- NestJS gateway fixture (the Shopapp field patterns) ----------
 
     const NEST_PROTO: &str = r#"syntax = "proto3";
 package demo.v1;

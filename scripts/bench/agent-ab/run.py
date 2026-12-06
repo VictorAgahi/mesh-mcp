@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless agent A/B runner (protocol: docs/pilot-scorecard.md).
+"""Headless agent A/B runner (protocol: README.md in this directory).
 
 Runs a frozen task list through `claude -p` in two to five arms and appends one JSON
 line per run to a results file:
@@ -12,11 +12,11 @@ line per run to a results file:
   T = F with the search tools removed from the child (--disallowedTools Grep,Glob,Bash,Agent; Read and Write stay): the agent
       cannot fall back to grep, so T against A measures what the tool alone gives, and T's rows say whether it can be used
   H = A plus the context a coding hook would inject: the task's `context` field (the verbatim output of one MeshMCP call, generated
-      beforehand, tasks-change) is put before the task text. No MeshMCP server is loaded, the shell is as in A: H against A measures
+      beforehand) is put before the task text. No MeshMCP server is loaded, the shell is as in A: H against A measures
       what the context alone gives
   M = memorisation control: no tool at all (--tools ""), no MCP server, the answer comes from the model's memory. The runner
       writes the final message to ANSWER.txt so the task's success_cmd scores it like any arm. A task whose M row scores
-      F1 >= 0.5 is dropped (protocol, tasks-eda-big README). A valid M row has tool_calls == 0.
+      F1 >= 0.5 is dropped. A valid M row has tool_calls == 0.
 
 The shell (Amendment 2.3 of the decisive test, --shell): `unrestricted` (default) allows every Bash command in arms A, B, C and F
 (`--allowedTools Bash`, compound commands and programs included) and, with it, the mesh-mcp tools in arms B, C, F and T; arm T keeps
@@ -608,7 +608,7 @@ def main():
     ap.add_argument("--reps", type=int, default=3)
     ap.add_argument("--mesh-binary")
     ap.add_argument("--mesh-config")
-    ap.add_argument("--warm-home", help="a scratch HOME whose .cache/mesh-mcp holds the pre-warmed index (tasks-k8s/README.md); "
+    ap.add_argument("--warm-home", help="a scratch HOME whose .cache/mesh-mcp holds the pre-warmed index; "
                     "copied into each arm B/C/F/T run's own HOME, so those runs start warm instead of cold")
     ap.add_argument("--model")
     ap.add_argument("--claude", default="claude")

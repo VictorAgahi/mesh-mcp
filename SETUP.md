@@ -1,7 +1,14 @@
 # Setting up MeshMCP
 
-This guide takes you from nothing to an AI agent that understands your architecture. Budget
-about 20 minutes: five to install, fifteen to write a config that actually reflects your repo.
+This guide takes you from nothing to a verified index of your workspace that a person, a CI job
+or an AI agent can query. The time it takes depends on how much of your repo the config has to describe.
+
+**What to expect.** MeshMCP maps event and job flows, gRPC contracts, routes and dependencies,
+with a `path:line` on every row. It is useful for `diff_mesh` in CI, gRPC checks and inventories
+of producers and consumers. Measurements show it does not make a coding agent faster, cheaper or
+more complete on questions that already name the job or the event, and that zero-configuration
+recall is about half of the sites on public repositories ([docs/quality.md](docs/quality.md)).
+Step 4 and `mesh-mcp coverage` tell you how much of your own code it reads.
 
 If you only want to see it work, jump to [Step 1](#step-1--install) then
 [the demo](#try-it-on-the-bundled-demo).
@@ -37,7 +44,7 @@ exec $SHELL
 mesh-mcp --version
 ```
 
-`install.sh` downloads the latest tagged release (`MESH_VERSION=vX.Y.Z` pins another one; a lower number is accepted, so a rollback to 8.0.1 works) for macOS
+`install.sh` downloads the latest tagged release (`MESH_VERSION=vX.Y.Z` pins another one) for macOS
 (Apple Silicon and Intel), Linux x86-64 and Windows x86-64. On other platforms (Linux arm64, for
 example) it falls back to `cargo install` from the repository, which needs a Rust toolchain.
 
@@ -81,13 +88,13 @@ confirmation — merging into `.cursor/mcp.json` and `.vscode/mcp.json` without 
 servers, and keeping an existing `.agents/mesh-mcp.toml` byte-for-byte — then checks the result
 with `mesh-mcp doctor --json` and fails loudly on any `error` check. It never downloads anything.
 
-During the pilot, `mesh-mcp stats --since all` reports calls per session (one per agent
+To see how it is used, `mesh-mcp stats --since all` reports calls per session (one per agent
 connection; `--session <id>` keeps one), per-tool latency p50/p95 (p95 from 20 timed calls on),
 the `isError` rate, the index cache hit rate and `meshd` restarts from the local audit database;
 `--json` prints the same summary on stdout. Failed calls are listed with their three most frequent
-sanitized error messages per tool (since 7.1.8; older rows have none). Point `MESH_AUDIT_DB` (or `stats --db`) at a
+sanitized error messages per tool (rows recorded by older versions have none). Point `MESH_AUDIT_DB` (or `stats --db`) at a
 dedicated file to keep pilot calls apart from any other use of MeshMCP on the machine. The A/B
-measurement protocol is in [`docs/pilot-scorecard.md`](docs/pilot-scorecard.md).
+measurement protocol is in [`scripts/bench/agent-ab/README.md`](scripts/bench/agent-ab/README.md).
 
 ### Try it on the bundled demo
 
@@ -266,22 +273,22 @@ mesh-mcp doctor
 Abridged output (the exact lines depend on the platform and configuration):
 
 ```
-Running MeshMCP Diagnostic Healthcheck (v8.0.0, commit: ...)...
+Running MeshMCP Diagnostic Healthcheck (v1.0.0, commit: ...)...
 
-✔ Config syntax: valid (.agents/mesh-mcp.toml)
-ℹ Project skills: none configured ([engines.policy.skills])
-✔ Jailed roots: 6 allowed root(s) resolved
-✔ Root overlap: 6 root(s), none overlapping
-✔ Symlink invariants: follow_links=false verified (crawler rejects symlink traversal)
-✔ Secret redaction engine: active (test secrets masked)
-✔ Tree-sitter parsers: initialized (Java, Go, Python, TypeScript, TSX, JavaScript, Rust, C++, Kotlin, C#, Ruby, PHP, Swift, Scala, Protobuf)
-✔ Toolchain utilities: git and ripgrep detected
-⚠ Index health: ... file(s) scanned, ... indexed, ... not indexed, first 10 listed
+[ok] Config syntax: valid (.agents/mesh-mcp.toml)
+[info] Project skills: none configured ([engines.policy.skills])
+[ok] Jailed roots: 6 allowed root(s) resolved
+[ok] Root overlap: 6 root(s), none overlapping
+[ok] Symlink invariants: follow_links=false verified (crawler rejects symlink traversal)
+[ok] Secret redaction engine: active (test secrets masked)
+[ok] Tree-sitter parsers: initialized (Java, Go, Python, TypeScript, TSX, JavaScript, Rust, C++, Kotlin, C#, Ruby, PHP, Swift, Scala, Protobuf)
+[ok] Toolchain utilities: git and ripgrep detected
+[warn] Index health: ... file(s) scanned, ... indexed, ... not indexed, first 10 listed
     (... non-source file(s) skipped: images, fonts, archives, lockfiles, bundles)
     Searches cannot return these files; read them directly.
 
-✔ Socket permissions: socket 0600, directory 0700 (owner-only)
-✔ Audit trail: quick_check and hash chain: ok
+[ok] Socket permissions: socket 0600, directory 0700 (owner-only)
+[ok] Audit trail: quick_check and hash chain: ok
 ```
 
 `mesh-mcp doctor --json` prints every one of these checks as a JSON array on stdout; the last
@@ -338,8 +345,9 @@ It also writes a short routing section into `CLAUDE.md` and `AGENTS.md` at the w
 (the questions an agent asks and the tool that answers each, results as a verifiable `path:line` starting point, and a
 `ToolSearch select:` line in `CLAUDE.md` only), between `<!-- mesh-mcp:begin … -->` and
 `<!-- mesh-mcp:end -->`. Re-running replaces the section in place and leaves the rest of each file
-alone; a half-marked file is left untouched with a warning. In one small bench (`CHANGELOG.md` 7.0.19) a project file
+alone; a half-marked file is left untouched with a warning. In one small bench a project file
 was followed where the server's own `initialize.instructions` were not; one data point, not a rule.
+In the 2026-12-05 agent benchmark the same routing text in `CLAUDE.md` was followed in 0 of 27 runs.
 
 ### Verify by hand
 
@@ -416,12 +424,12 @@ they find the same daemon.
   hits instead of re-parsing. Records are shared between worktrees running the same mesh-mcp
   version. RAM still holds one graph per active view.
 - **Outside Git** nothing changes: one daemon per directory and config file.
-- **After upgrading from 7.x.** An 8.0 `mesh-mcp` and `meshd` always come as a pair and never talk
-  to a 7.x daemon (the socket name differs), so stale 7.x daemons simply idle out. The first start
-  re-parses everything once because the cache schema changed. Run `mesh-mcp doctor --fix` in each
-  worktree you still use to remove its old 7.x cache directory; the directory of a worktree you
-  already deleted is not recognised and can be removed by hand from
-  `~/.cache/mesh-mcp/workspaces/`.
+- **After reinstalling over an earlier release (8.x and before were removed).** `mesh-mcp` and
+  `meshd` always come as a pair and never talk to a daemon of another version (the socket name
+  differs), so stale daemons simply idle out. The first start re-parses everything once because the
+  cache schema changed. Run `mesh-mcp doctor --fix` in each worktree you still use to remove its old
+  cache directory; the directory of a worktree you already deleted is not recognised and can be
+  removed by hand from `~/.cache/mesh-mcp/workspaces/`.
 
 To manage a workspace's daemon explicitly:
 
@@ -430,7 +438,7 @@ meshd --idle-timeout-minutes 30    # foreground, indexes the cwd's workspace
 pkill meshd                        # stop all daemons; the next `mesh-mcp run` respawns one per repository
 ```
 
-If you're upgrading from a version before P0 step 1.8 and see more than one `meshd` process, or
+If you're upgrading from an older version and see more than one `meshd` process, or
 a socket at the old shared path (`~/.cache/mesh/meshd.sock`), it's safe to `pkill meshd` once —
 every `mesh-mcp run` afterward resolves and (re)spawns the correct per-workspace daemon on its
 own.
@@ -494,7 +502,7 @@ by type), so a declarative match is a lead to verify, not a fact. Set `confidenc
 on a pattern only when it captures the literal topic string. Any other value, or an unknown
 key, is rejected when the config is loaded, and `mesh-mcp doctor` flags a `confidence` set on a
 `saga` or `rpc` pattern (it has no effect there) and warns once while any topic pattern has no
-explicit `confidence`. Before 7.1.8 every pattern edge was `exact`.
+explicit `confidence`.
 
 Producers and consumers naming the same topic get linked automatically, which is what makes
 `analyze_impact` able to trace an event end to end.
@@ -672,14 +680,14 @@ mesh-mcp doctor
 ```
 
 ```
-✔ Project skills: 3 configured, all files found
+[ok] Project skills: 3 configured, all files found
 ```
 
 If a path is wrong, `doctor` names the offending key — without this check, a typo would just
 silently never recommend anything:
 
 ```
-✖ Project skills: 1 of 3 file(s) missing — these keys will never recommend anything:
+[error] Project skills: 1 of 3 file(s) missing — these keys will never recommend anything:
     proto-registry -> .agents/skills/typo.md
 ```
 
@@ -735,10 +743,10 @@ Every key below changes behaviour.
 | `[workspace]` `name`, `version`, `workspace_root`, `roots`, `exclude_patterns` | **wired** |
 | `[workspace]` `crawl_max_depth` | **wired** — directory levels every crawl reads below a root (default 24, range 1 to 64, was a fixed 10 before); a change rebuilds the index; `doctor` warns when directories sit at the limit |
 | `[workspace]` `http_prefix` | **wired** — global HTTP route prefix (`"/api/v1"`) shown on routes and accepted optionally when matching |
-| `[workspace.http_prefixes]` | **wired** — per-root override of `http_prefix`, keyed by root directory name, path relative to the workspace root, or a glob on either (7.1.9) |
+| `[workspace.http_prefixes]` | **wired** — per-root override of `http_prefix`, keyed by root directory name, path relative to the workspace root, or a glob on either |
 | `[workspace.mount_aliases]` | **wired** — translates container bind-mount paths (e.g. `/workspace`) to local host roots |
 | `[engines.docs]` `enabled`, `paths`, `aliases`, `stop_words`, `exact_phrase_boost`, `fuzzy_fallback`, `sanitize_prompt_injections` | **wired** — `enabled` toggles doc indexing, `paths` restricts doc scope (`"docs/**"` or `"${workspace_root}/docs/**"`), `fuzzy_fallback` controls full-text fallback |
-| `[[engines.contracts.patterns]]` `name`, `kind`, `file_pattern`, `regex`, `target_group`, `topic`, `consumer_group`, `confidence` | **wired** — `topic` (a fixed topic for every match, instead of a captured `target_group`; not empty, not combined with a `target_group` other than 1) binds a call through a handle such as `reportQueue.add(`; `confidence` (`exact` or `heuristic`, topic patterns only, default `heuristic` since 7.1.8) is the confidence of the edges the pattern creates; editing a pattern re-extracts only the files it applies to |
+| `[[engines.contracts.patterns]]` `name`, `kind`, `file_pattern`, `regex`, `target_group`, `topic`, `consumer_group`, `confidence` | **wired** — `topic` (a fixed topic for every match, instead of a captured `target_group`; not empty, not combined with a `target_group` other than 1) binds a call through a handle such as `reportQueue.add(`; `confidence` (`exact` or `heuristic`, topic patterns only, default `heuristic`) is the confidence of the edges the pattern creates; editing a pattern re-extracts only the files it applies to |
 | `[engines.contracts.grpc]` `proto_dirs`, `controller_annotations`, `canonical_fqcn_projection` | **wired** — scopes `.proto` dirs, configures controller annotations (e.g. `@GrpcMethod`), and controls canonical FQCN projection |
 | `[engines.contracts.spring]` `enabled`, `property_files`, `resolve_placeholders`, `auto_redact_secrets` | **wired** — scopes property files, resolves `${...}` placeholders, and masks sensitive secrets |
 | `[engines.contracts.openapi]` `enabled`, `spec_files` | **wired** — scopes OpenAPI spec detection |
@@ -760,9 +768,8 @@ a 150 ms debounce, and the audit log path is fixed at `~/.cache/mesh-mcp/audit.d
 
 The parse cache is a disposable performance cache, one SQLite file per workspace (same
 `workspace_id` as the daemon socket, so it also changes with the binary version). Deleting it is
-always safe: the next boot re-parses everything. Versions up to 6.0.1 used a single
-machine-wide `~/.cache/mesh-mcp/index-cache.db`; it is no longer read, and
-`mesh-mcp doctor --fix` removes it.
+always safe: the next boot re-parses everything. An older single machine-wide
+`~/.cache/mesh-mcp/index-cache.db` is no longer read, and `mesh-mcp doctor --fix` removes it.
 
 A complete annotated example lives in [`mesh-mcp.toml`](mesh-mcp.toml) at the repo root.
 

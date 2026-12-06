@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "note": "Repos live outside the tree (default ~/bench-repos-eda/<name>), shallow-cloned and pinned at `sha`. kind: eda = event-driven, control = expected zero events, scale = size/RSS only.",
+  "note": "Repos live outside the tree (default $BENCH_REPOS_EDA/<name>), shallow-cloned and pinned at `sha`. kind: eda = event-driven, control = expected zero events, scale = size/RSS only.",
   "repos": [
     {"name": "eShop", "url": "https://github.com/dotnet/eShop", "sha": "3c6e531a6063676ece317644f72172fb42a935b3", "kind": "eda", "stacks": ["csharp"]},
     {"name": "ftgo-application", "url": "https://github.com/microservices-patterns/ftgo-application", "sha": "558dfc53b11d30a5f1d995c0c6d58d5106c28189", "kind": "eda", "stacks": ["java"]},

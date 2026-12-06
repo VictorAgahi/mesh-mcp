@@ -37,7 +37,7 @@ fn fixtures() -> Vec<PathBuf> {
     vec![
         determinism_fixture(),
         manifest_dir().join("../../examples/polyglot-shop"),
-        manifest_dir().join("../../examples/volontariapp-fixture"),
+        manifest_dir().join("../../examples/shopapp-fixture"),
     ]
 }
 

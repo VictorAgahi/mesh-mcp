@@ -21,7 +21,7 @@ impl HooksCommand {
 
         if !git_hooks_dir.exists() {
             eprintln!(
-                "✖ Error: .git/hooks directory not found. Please run inside a Git repository root."
+                "[error] Error: .git/hooks directory not found. Please run inside a Git repository root."
             );
             return Ok(());
         }
@@ -37,9 +37,9 @@ impl HooksCommand {
             let _ = fs::set_permissions(&pre_commit_path, fs::Permissions::from_mode(0o755));
         }
 
-        eprintln!("✔ Successfully installed MeshMCP pre-commit hook in .git/hooks/pre-commit");
+        eprintln!("[ok] Successfully installed MeshMCP pre-commit hook in .git/hooks/pre-commit");
         eprintln!(
-            "✔ Contract-first cascade CI active governance physically enforced at the OS level."
+            "[ok] Contract-first cascade CI active governance physically enforced at the OS level."
         );
 
         Ok(())
@@ -100,9 +100,9 @@ impl HooksCommand {
 HAS_SERVICES=$(echo "$STAGED_FILES" | grep -E '\.(go|rs|java|kt|ts|tsx|py|cpp|cs|php|rb|swift|scala)$' || true)
 
 if [ -n "$HAS_CONTRACTS" ] && [ -n "$HAS_SERVICES" ]; then
-    echo "🛑 [MeshMCP GOVERNANCE BLOCKED: CONTRACT_FIRST_CASCADE_CI]"
+    echo "[stop] [MeshMCP GOVERNANCE BLOCKED: CONTRACT_FIRST_CASCADE_CI]"
     echo "Cross-boundary mutation detected: Interface contracts (*.proto) must be committed and CI-propagated BEFORE mutating service implementations."
-    echo "👉 Required Action: Unstage service implementation files and commit contract definitions exclusively."
+    echo "Required Action: Unstage service implementation files and commit contract definitions exclusively."
     exit 1
 fi
 

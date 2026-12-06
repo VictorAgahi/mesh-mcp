@@ -12,7 +12,7 @@ Synthetic tier (corpus generated if missing, `init --auto` config inside it):
                 [--budget-json scripts/bench/budgets-50k.json] [--propose]
 
 Real repository, read-only (config written outside it, reload probe off):
-  tier_bench.py --repo ~/bench-repos/kubernetes --workdir /tmp/mesh-real [--runs 3]
+  tier_bench.py --repo $BENCH_REPOS/kubernetes --workdir /tmp/mesh-real [--runs 3]
 
 --wait-calm S waits (up to S seconds per run) until no `rustc` runs and the
 1-minute load average is below --calm-load, and records whether it got there:

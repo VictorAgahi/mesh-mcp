@@ -17,7 +17,7 @@ cross-service effects, `search_docs` for the docs. Reading a whole large file is
 not the first move. If the tools are not good enough to navigate this repository, that is a bug
 worth reporting.
 
-This repository's own config is `.agents/mesh-mcp.toml`
+To index this repository with itself, run `mesh-mcp init --auto` at its root: it writes `.agents/mesh-mcp.toml`
 (`roots = ["../crates/*", "../deploy*", "../docs", "../k8s*"]`). The repository root is not a
 root itself, but `smart_search` treats an omitted `scope`, `"."`, `"*"` or the exact workspace
 root as "all configured roots". Any other path outside the roots is rejected by the

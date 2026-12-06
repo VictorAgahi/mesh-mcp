@@ -402,7 +402,7 @@ impl MarkdownFormatter {
 
         let guidance = format!(
             "\n[PAYLOAD TRUNCATED at 48 KB: {displayed_count} matches displayed out of {total_count} total matches]\n\n\
-            💡 GUIDANCE TO PREVENT TOKEN OVERFLOW:\n\
+            GUIDANCE TO PREVENT TOKEN OVERFLOW:\n\
             - Your query matched broadly across multiple sub-directories.\n\
             - Top sub-scopes detected:\n"
         );
@@ -413,7 +413,7 @@ impl MarkdownFormatter {
         }
 
         let action = format!(
-            "\n👉 ACTION REQUIRED: Repeat 'smart_search' targeting one specific sub-scope, e.g.:\n\
+            "\nHint: ACTION REQUIRED: Repeat 'smart_search' targeting one specific sub-scope, e.g.:\n\
                smart_search(query: \"{query}\", scope: \"{top_scope_name}\")\n"
         );
         output.push_str(&action);

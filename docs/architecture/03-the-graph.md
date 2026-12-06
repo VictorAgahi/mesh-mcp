@@ -99,7 +99,7 @@ differently still meet. A broker literal such as `orders.created` is kept whole.
 TypeScript, the extractor resolves literals, templates, constants and enums inside the file; an
 imported constant is passed to the graph as written to be reduced here.
 
-## Calls and chains (9.0)
+## Calls and chains
 
 A separate layer holds `Callable` nodes (a method or function) and `Calls` edges between them,
 derived after every reconcile from per-file call facts (`contracts/calls.rs`). Only the callables on
@@ -111,7 +111,7 @@ The chain engine (`contracts/flow.rs`) walks that layer: from an entry, a breadt
 continues at its consumers (one **event level** further), and `reverse` walks the callers instead.
 Each walk has a visited set (each callable once per walk, each topic once per trace), so a cyclic
 call graph or a cyclic event chain ends, and the answer says where. When no call path reaches a
-publish, the 8.x rule is the fallback: producers in the same file as the consumer, `heuristic`.
+publish, the fallback is the same-file rule: producers in the same file as the consumer, `heuristic`.
 `trace_flow` renders the hops; `analyze_impact` with `depth > 1` lists the same producers, topics
 and consumers as matrix rows.
 

@@ -155,10 +155,10 @@ Read it before proposing changes here.
 A mistyped path would never fire, so `mesh-mcp doctor` checks every configured skill file:
 
 ```
-✔ Project skills: 3 configured, all files found
+[ok] Project skills: 3 configured, all files found
 ```
 ```
-✖ Project skills: 1 of 3 file(s) missing — these keys will never recommend anything:
+[error] Project skills: 1 of 3 file(s) missing — these keys will never recommend anything:
     proto-registry -> .agents/skills/typo.md
 ```
 
