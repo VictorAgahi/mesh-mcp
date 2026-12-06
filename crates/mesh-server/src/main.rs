@@ -168,7 +168,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 HooksCommand::run(&config)?;
             } else {
                 eprintln!(
-                    "✖ Skipped: [engines.policy] enforce_git_hooks = false — hook installation disabled by config."
+                    "[error] Skipped: [engines.policy] enforce_git_hooks = false — hook installation disabled by config."
                 );
             }
         }

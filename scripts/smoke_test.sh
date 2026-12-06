@@ -20,4 +20,4 @@ echo "==> Running doctor on examples/volontariapp-fixture..."
 echo "==> Running graph on examples/polyglot-shop..."
 (cd examples/polyglot-shop && "../../$BINARY" graph)
 
-echo "✔ All smoke tests passed successfully!"
+echo "[ok] All smoke tests passed successfully!"

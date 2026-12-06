@@ -434,7 +434,7 @@ impl McpTool for FindDependentsTool {
         let mut text = String::new();
         if resolved.how == DependentsMatch::Substring {
             text.push_str(&format!(
-                "> ⚠ Nothing imports, declares or calls `{}` exactly. The results below are import strings that merely *contain* it (heuristic): check each one.\n\n",
+                "> [warn] Nothing imports, declares or calls `{}` exactly. The results below are import strings that merely *contain* it (heuristic): check each one.\n\n",
                 args.target
             ));
         }

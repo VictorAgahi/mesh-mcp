@@ -79,10 +79,10 @@ impl DoctorCheck {
     }
     fn icon(&self) -> &'static str {
         match self.status {
-            "ok" => "✔",
-            "warn" => "⚠",
-            "error" => "✖",
-            _ => "ℹ",
+            "ok" => "[ok]",
+            "warn" => "[warn]",
+            "error" => "[error]",
+            _ => "[info]",
         }
     }
 }
@@ -955,7 +955,7 @@ impl DoctorCommand {
     ) -> Result<(), Box<dyn std::error::Error>> {
         if !json {
             eprintln!(
-                "🔍 Running MeshMCP Diagnostic Healthcheck (v{}, commit: {})...\n",
+                "Running MeshMCP Diagnostic Healthcheck (v{}, commit: {})...\n",
                 env!("CARGO_PKG_VERSION"),
                 option_env!("GIT_HASH").unwrap_or("dev")
             );
@@ -1062,12 +1062,12 @@ impl DoctorCommand {
         eprintln!();
         if total_errors > 0 {
             eprintln!(
-                "✖ Diagnostic check failed: {total_errors} error(s), {total_warnings} warning(s)."
+                "[error] Diagnostic check failed: {total_errors} error(s), {total_warnings} warning(s)."
             );
         } else if total_warnings > 0 {
-            eprintln!("⚠ No errors, {total_warnings} warning(s).");
+            eprintln!("[warn] No errors, {total_warnings} warning(s).");
         } else {
-            eprintln!("✔ No errors, no warnings.");
+            eprintln!("[ok] No errors, no warnings.");
         }
 
         Ok(())

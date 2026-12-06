@@ -21,14 +21,14 @@ impl InitCommand {
         let config_file = cur_dir.join(".agents").join("mesh-mcp.toml");
         if config_file.exists() && !force {
             eprintln!(
-                "ℹ Kept the existing .agents/mesh-mcp.toml (pass --force to regenerate it from the directory layout)."
+                "[info] Kept the existing .agents/mesh-mcp.toml (pass --force to regenerate it from the directory layout)."
             );
         } else {
             Self::write_generated_config(&cur_dir)?;
         }
 
         if write_ide_config {
-            eprintln!("\n🔌 Auto-Configuring IDEs (--write-ide-config):");
+            eprintln!("\nAuto-Configuring IDEs (--write-ide-config):");
             Self::configure_claude_code(&cur_dir)?;
             Self::configure_cursor(&cur_dir)?;
             Self::configure_vscode(&cur_dir)?;
@@ -43,7 +43,7 @@ impl InitCommand {
     }
 
     fn write_generated_config(cur_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
-        eprintln!("🔍 Scanning workspace tree for polyglot services and schemas...");
+        eprintln!("Scanning workspace tree for polyglot services and schemas...");
 
         let mut roots = Vec::new();
 
@@ -238,7 +238,7 @@ impl InitCommand {
             None
         };
         if let Some(p) = proto_dir {
-            stop_rules.push(format!("\"{p}\" = \"🛑 STOP CASCADE CI : Contract definitions in '{p}' generate polyglot stubs. Do not modify dependent services directly!\""));
+            stop_rules.push(format!("\"{p}\" = \"STOP CASCADE CI : Contract definitions in '{p}' generate polyglot stubs. Do not modify dependent services directly!\""));
         }
 
         let infra_dir = if cur_dir.join("k8s-infrastructure").exists() {
@@ -253,7 +253,7 @@ impl InitCommand {
             None
         };
         if let Some(infra) = infra_dir {
-            stop_rules.push(format!("\"{infra}\" = \"🛑 STOP INFRASTRUCTURE : Deployment manifests in '{infra}' require infrastructure review!\""));
+            stop_rules.push(format!("\"{infra}\" = \"STOP INFRASTRUCTURE : Deployment manifests in '{infra}' require infrastructure review!\""));
         }
 
         let stop_rules_section = if stop_rules.is_empty() {
@@ -293,7 +293,7 @@ cryptographic_audit_trail = true
         );
 
         fs::write(&config_file, toml_content)?;
-        eprintln!("\n✨ Generated .agents/mesh-mcp.toml with dynamic root expansion.");
+        eprintln!("\nGenerated .agents/mesh-mcp.toml with dynamic root expansion.");
         Ok(())
     }
 
@@ -317,7 +317,7 @@ cryptographic_audit_trail = true
         for (file, for_claude_code) in [("CLAUDE.md", true), ("AGENTS.md", false)] {
             let block = agent_guidance(for_claude_code, team_skill);
             if upsert_guidance(&cur_dir.join(file), &block)? {
-                eprintln!("  ✔ Agent guidance: MeshMCP routing section written to {file}");
+                eprintln!("  [ok] Agent guidance: MeshMCP routing section written to {file}");
             }
         }
         Ok(())
@@ -334,7 +334,7 @@ cryptographic_audit_trail = true
             .join("SKILL.md");
         if path.exists() && !force {
             eprintln!(
-                "  ℹ Kept the existing .claude/skills/mesh-mcp-setup/SKILL.md (pass --force to rewrite it)."
+                "  [info] Kept the existing .claude/skills/mesh-mcp-setup/SKILL.md (pass --force to rewrite it)."
             );
             return Ok(());
         }
@@ -342,7 +342,7 @@ cryptographic_audit_trail = true
             fs::create_dir_all(parent)?;
         }
         fs::write(&path, super::setup_skill())?;
-        eprintln!("  ✔ Claude Code skill: .claude/skills/mesh-mcp-setup/SKILL.md written");
+        eprintln!("  [ok] Claude Code skill: .claude/skills/mesh-mcp-setup/SKILL.md written");
         Ok(())
     }
 
@@ -353,7 +353,7 @@ cryptographic_audit_trail = true
         Self::upsert_mcp_server(&cur_dir.join(".mcp.json"), "mcpServers", entry, None).map(
             |written| {
                 if written {
-                    eprintln!("  ✔ Claude Code: Added 'mesh-mcp' entry to .mcp.json");
+                    eprintln!("  [ok] Claude Code: Added 'mesh-mcp' entry to .mcp.json");
                 }
             },
         )
@@ -386,7 +386,7 @@ cryptographic_audit_trail = true
         )
         .map(|written| {
             if written {
-                eprintln!("  ✔ Detected Cursor: Added 'mesh-mcp' entry to .cursor/mcp.json");
+                eprintln!("  [ok] Detected Cursor: Added 'mesh-mcp' entry to .cursor/mcp.json");
             }
         })
     }
@@ -403,7 +403,7 @@ cryptographic_audit_trail = true
         )
         .map(|written| {
             if written {
-                eprintln!("  ✔ Detected VS Code: Added 'mesh-mcp' entry to .vscode/mcp.json");
+                eprintln!("  [ok] Detected VS Code: Added 'mesh-mcp' entry to .vscode/mcp.json");
             }
         })
     }
@@ -430,7 +430,7 @@ cryptographic_audit_trail = true
                 Ok(v) if v.is_object() => v,
                 _ => {
                     eprintln!(
-                        "  ⚠ {} is not a valid JSON object; left unchanged. Add the 'mesh-mcp' server by hand.",
+                        "  [warn] {} is not a valid JSON object; left unchanged. Add the 'mesh-mcp' server by hand.",
                         path.display()
                     );
                     return Ok(false);
@@ -460,7 +460,7 @@ cryptographic_audit_trail = true
         let servers = obj.entry(root_key).or_insert_with(|| serde_json::json!({}));
         if !servers.is_object() {
             eprintln!(
-                "  ⚠ '{root_key}' in {} is not an object; left unchanged.",
+                "  [warn] '{root_key}' in {} is not an object; left unchanged.",
                 path.display()
             );
             return Ok(false);
@@ -553,7 +553,7 @@ fn upsert_guidance(path: &Path, block: &str) -> Result<bool, std::io::Error> {
         }
         _ => {
             eprintln!(
-                "  ⚠ {} has an incomplete mesh-mcp section; left unchanged.",
+                "  [warn] {} has an incomplete mesh-mcp section; left unchanged.",
                 path.display()
             );
             return Ok(false);

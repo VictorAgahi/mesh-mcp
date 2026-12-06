@@ -189,13 +189,13 @@ after section 7 by `mesh-mcp agent-guide` (also installed as the `mesh-mcp-setup
 mesh-mcp doctor          # human-readable; --json for the same checks as JSON
 ```
 
-- No `✖` line may remain. Fix each one (the message says what is wrong) and re-run.
+- No `[error]` line may remain. Fix each one (the message says what is wrong) and re-run.
 - Read **Index health**: `N file(s) scanned, M indexed, K not indexed`. Compare N with what you
   expect (for each root, `git -C <repo> ls-files | wc -l`, minus excluded paths). A root that
   resolves to nothing, or a scanned count far below expectations, means `roots` or
   `exclude_patterns` is wrong. Files listed as not indexed are oversized or binary: an agent must
   read those directly.
-- `⚠ Root overlap`, `⚠ Duplicated submodule` (the same git submodule checked out in several roots,
+- `[warn] Root overlap`, `[warn] Duplicated submodule` (the same git submodule checked out in several roots,
   indexed once per copy) or `matched 0 files — likely dead config` lines point at config mistakes.
 
 ### 5.2 Answers against ground truth

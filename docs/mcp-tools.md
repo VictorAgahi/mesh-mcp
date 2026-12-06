@@ -873,7 +873,7 @@ graph LR
   g9 -. "Consumes" .-> g4
 ​```
 *2271 contracts, 247 edges folded into 32 of 32 groups (grouping: one service per root).*
-👉 Zoom into one service: `visualize_mesh(service: "shipping")`.
+Hint: Zoom into one service: `visualize_mesh(service: "shipping")`.
 ```
 
 ---

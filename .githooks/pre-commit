@@ -18,4 +18,4 @@ cargo clippy --workspace --all-targets -- -D warnings
 echo "==> pre-commit: cargo test --workspace"
 cargo test --workspace
 
-echo "✔ pre-commit checks passed."
+echo "[ok] pre-commit checks passed."

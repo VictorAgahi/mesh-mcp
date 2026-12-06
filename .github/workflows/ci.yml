@@ -157,7 +157,7 @@ jobs:
           echo "Server Response: $RESPONSE"
           echo "$RESPONSE" | grep -q '"jsonrpc":"2.0"'
           echo "$RESPONSE" | grep -E -q '"name":"(mesh-mcp|meshd)"'
-          echo "✔ Stdio JSON-RPC protocol loopback verified successfully."
+          echo "[ok] Stdio JSON-RPC protocol loopback verified successfully."
 
   # ============================================================================
   # 4. Packaging & Enterprise Tooling Syntax Validation
@@ -177,11 +177,11 @@ jobs:
           test -f deploy/systemd/mesh-mcp.service
           grep -q "MemoryMax=256M" deploy/systemd/mesh-mcp.service
           grep -q "IOWeight=20" deploy/systemd/mesh-mcp.service
-          echo "✔ Systemd cgroups v2 unit validated."
+          echo "[ok] Systemd cgroups v2 unit validated."
 
       - name: "Validate macOS Launchd Plist Syntax"
         run: |
           test -f deploy/launchd/com.causalmesh.mcp.plist
           grep -q "<string>Background</string>" deploy/launchd/com.causalmesh.mcp.plist
           grep -q "LowPriorityIO" deploy/launchd/com.causalmesh.mcp.plist
-          echo "✔ macOS launchd plist validated."
+          echo "[ok] macOS launchd plist validated."

@@ -275,20 +275,20 @@ Abridged output (the exact lines depend on the platform and configuration):
 ```
 Running MeshMCP Diagnostic Healthcheck (v1.0.0, commit: ...)...
 
-✔ Config syntax: valid (.agents/mesh-mcp.toml)
-ℹ Project skills: none configured ([engines.policy.skills])
-✔ Jailed roots: 6 allowed root(s) resolved
-✔ Root overlap: 6 root(s), none overlapping
-✔ Symlink invariants: follow_links=false verified (crawler rejects symlink traversal)
-✔ Secret redaction engine: active (test secrets masked)
-✔ Tree-sitter parsers: initialized (Java, Go, Python, TypeScript, TSX, JavaScript, Rust, C++, Kotlin, C#, Ruby, PHP, Swift, Scala, Protobuf)
-✔ Toolchain utilities: git and ripgrep detected
-⚠ Index health: ... file(s) scanned, ... indexed, ... not indexed, first 10 listed
+[ok] Config syntax: valid (.agents/mesh-mcp.toml)
+[info] Project skills: none configured ([engines.policy.skills])
+[ok] Jailed roots: 6 allowed root(s) resolved
+[ok] Root overlap: 6 root(s), none overlapping
+[ok] Symlink invariants: follow_links=false verified (crawler rejects symlink traversal)
+[ok] Secret redaction engine: active (test secrets masked)
+[ok] Tree-sitter parsers: initialized (Java, Go, Python, TypeScript, TSX, JavaScript, Rust, C++, Kotlin, C#, Ruby, PHP, Swift, Scala, Protobuf)
+[ok] Toolchain utilities: git and ripgrep detected
+[warn] Index health: ... file(s) scanned, ... indexed, ... not indexed, first 10 listed
     (... non-source file(s) skipped: images, fonts, archives, lockfiles, bundles)
     Searches cannot return these files; read them directly.
 
-✔ Socket permissions: socket 0600, directory 0700 (owner-only)
-✔ Audit trail: quick_check and hash chain: ok
+[ok] Socket permissions: socket 0600, directory 0700 (owner-only)
+[ok] Audit trail: quick_check and hash chain: ok
 ```
 
 `mesh-mcp doctor --json` prints every one of these checks as a JSON array on stdout; the last
@@ -680,14 +680,14 @@ mesh-mcp doctor
 ```
 
 ```
-✔ Project skills: 3 configured, all files found
+[ok] Project skills: 3 configured, all files found
 ```
 
 If a path is wrong, `doctor` names the offending key — without this check, a typo would just
 silently never recommend anything:
 
 ```
-✖ Project skills: 1 of 3 file(s) missing — these keys will never recommend anything:
+[error] Project skills: 1 of 3 file(s) missing — these keys will never recommend anything:
     proto-registry -> .agents/skills/typo.md
 ```
 

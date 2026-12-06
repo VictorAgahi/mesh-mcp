@@ -918,7 +918,7 @@ impl Topology {
             if let Some(name) = example {
                 let quoted = serde_json::to_string(name).unwrap_or_else(|_| format!("\"{name}\""));
                 out.push_str(&format!(
-                    "\n👉 Zoom into one service: `visualize_mesh(service: {})`.\n",
+                    "\nHint: Zoom into one service: `visualize_mesh(service: {})`.\n",
                     quoted.replace('`', "'")
                 ));
             }

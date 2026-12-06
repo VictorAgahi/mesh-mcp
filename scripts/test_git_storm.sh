@@ -28,7 +28,7 @@ set -Eeuo pipefail
 
 on_err() {
   local rc=$? line=$1 cmd=$2
-  echo "✖ test_git_storm.sh: command failed (exit $rc) at line $line: $cmd" >&2
+  echo "[error] test_git_storm.sh: command failed (exit $rc) at line $line: $cmd" >&2
   exit "$rc"
 }
 trap 'on_err "$LINENO" "$BASH_COMMAND"' ERR
@@ -39,10 +39,10 @@ BIN="${MESH_MCP_BIN:-$REPO_ROOT/target/release/mesh-mcp}"
 FILES="${FILES:-3000}"
 
 case "$FILES" in
-  '' | *[!0-9]*) echo "✖ FILES must be a positive integer, got '$FILES'" >&2; exit 1 ;;
+  '' | *[!0-9]*) echo "[error] FILES must be a positive integer, got '$FILES'" >&2; exit 1 ;;
 esac
 if [[ ! -x "$BIN" ]]; then
-  echo "👉 Building release binary..."
+  echo "Building release binary..."
   cargo build --release -p mesh-server --manifest-path "$REPO_ROOT/Cargo.toml"
 fi
 case "$BIN" in
@@ -53,7 +53,7 @@ esac
 WORK="${1:-$(mktemp -d /tmp/mesh-git-storm.XXXXXX)}"
 mkdir -p "$WORK"
 if [[ -n "$(ls -A "$WORK")" ]]; then
-  echo "✖ work_dir $WORK is not empty" >&2
+  echo "[error] work_dir $WORK is not empty" >&2
   exit 1
 fi
 WORK="$(cd "$WORK" && pwd -P)"
@@ -63,7 +63,7 @@ mkdir -p "$HOME" "$REPO"
 
 git_() { git -C "$REPO" -c user.email=storm@test -c user.name=storm -c init.defaultBranch=main "$@"; }
 
-echo "👉 Generating $FILES files in $REPO"
+echo "Generating $FILES files in $REPO"
 python3 "$SCRIPT_DIR/bench/gen_synthetic.py" "$REPO" "$FILES" --services 30 --contracts >/dev/null
 printf '[workspace]\nname = "git-storm"\nversion = "1"\nroots = ["."]\n' > "$REPO/mesh-mcp.toml"
 git_ init -q
@@ -78,9 +78,9 @@ git_ add -A
 git_ commit -qm "feature"
 CHANGED="$(git_ diff --name-only main feature | wc -l | tr -d ' ')"
 git_ checkout -q main
-echo "👉 Checkout main → feature rewrites $CHANGED files"
+echo "Checkout main → feature rewrites $CHANGED files"
 if [[ "$CHANGED" -lt "$FILES" ]]; then
-  echo "✖ expected at least $FILES changed files, got $CHANGED" >&2
+  echo "[error] expected at least $FILES changed files, got $CHANGED" >&2
   exit 1
 fi
 
@@ -187,13 +187,13 @@ json.dump({"checkout_seconds": round(t1 - t0, 3), "events": events,
           open(summary_path, "w"))
 PY
 
-echo "👉 Checking out under load (smart_search loop against a live server)"
+echo "Checking out under load (smart_search loop against a live server)"
 python3 "$DRIVER" "$BIN" "$REPO" "$LOG" "$SUMMARY"
 
-echo "👉 Cold index of the arrival branch, same directory"
+echo "Cold index of the arrival branch, same directory"
 COLD="$WORK/cold.txt"
 if ! (cd "$REPO" && "$BIN" --config "$REPO/mesh-mcp.toml" graph --format fingerprint -o "$COLD" 2>"$WORK/cold.log"); then
-  echo "✖ cold fingerprint failed:" >&2
+  echo "[error] cold fingerprint failed:" >&2
   cat "$WORK/cold.log" >&2
   exit 1
 fi
@@ -229,12 +229,12 @@ if s["noted_answers"] == 0:
     fail.append("no tool answer carried the 'Git operation in progress' note")
 if fail:
     for f in fail:
-        print("✖", f)
+        print("[error]", f)
     sys.exit(1)
-print("✔ git storm: one generation after the checkout, none during it, fingerprint matches a cold index")
+print("[ok] git storm: one generation after the checkout, none during it, fingerprint matches a cold index")
 PY
 then
-  echo "✖ git storm failed; logs in $WORK" >&2
+  echo "[error] git storm failed; logs in $WORK" >&2
   exit 1
 fi
 
